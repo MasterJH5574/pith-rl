@@ -285,7 +285,9 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_size_variant_shapes_resolve_their_overrides(self):
         variants = {'gemm_mlp': 'm128_n14336_k4096', 'gemv_decode': 'm16_n4096_k14336',
-                    'silu_and_mul': 't512_d14336', 'add_rmsnorm': 't768_d7168', 'mxfp8_quantize': 't512_d14336'}
+                    'silu_and_mul': 't512_d14336', 'add_rmsnorm': 't768_d7168', 'mxfp8_quantize': 't512_d14336',
+                    'nvfp4_quantize': 't512_d14336', 'paged_gqa_decode': 'b64_hq32_hkv8_d128_p16',
+                    'gqa_window_attention': 's8192_hq4_hkv1_d256_w512'}
         self.assertEqual(set(task_registry.shape_controls()), set(variants.items()))
         shape_pins = task_registry.shape_file_pins()
         for name, label in variants.items():

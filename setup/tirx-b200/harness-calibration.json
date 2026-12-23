@@ -816,6 +816,21 @@
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_2048_stable_harness_v11 was, then move this entry into tasks"
+    },
+    "nvfp4_quantize_bf16_b200_512_14336_v1": {
+      "worker": "nvfp4_quantize_t512_d14336_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh nvfp4_quantize --shape t512_d14336 (control rl/controls/nvfp4_quantize_t512_d14336.py), then record it with rl/record_calibration.py"
+    },
+    "paged_gqa_decode_bf16_b200_64_32_8_128_p16_v1": {
+      "worker": "paged_gqa_decode_b64_hq32_hkv8_d128_p16_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh paged_gqa_decode --shape b64_hq32_hkv8_d128_p16 (control rl/controls/paged_gqa_decode_b64_hq32_hkv8_d128_p16.py), then record it with rl/record_calibration.py"
+    },
+    "gqa_window_attention_bf16_b200_8192_4_1_256_w512_v1": {
+      "worker": "gqa_window_attention_s8192_hq4_hkv1_d256_w512_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh gqa_window_attention --shape s8192_hq4_hkv1_d256_w512 (control rl/controls/gqa_window_attention_s8192_hq4_hkv1_d256_w512.py), then record it with rl/record_calibration.py"
     }
   }
 }

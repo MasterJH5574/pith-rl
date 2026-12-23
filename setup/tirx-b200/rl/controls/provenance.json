@@ -123,5 +123,20 @@
     "sha256": "d6e462e3d702c75a9dfcb0ccaff6e64ef479c28d6475c53a0530db85bbbb5096",
     "source": "written for this task: B rows by BF16 mma.sync.m16n8k16 (call and fragment layout as in rl/controls/gdn_prefill.py), both operands loaded from global memory straight into registers with one K order, K split over the warps of a block of 16 rows, partial sums merged through shared memory; rl/controls/gemv_decode.py with 32 rows of B per CTA and K in 8 slices",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "nvfp4_quantize_t512_d14336": {
+    "sha256": "7b5b690abe81d019ae9c7db75ed66b21e851c0ce1715772855ff055a8023e4a8",
+    "source": "rl/controls/nvfp4_quantize.py with this shape's constants",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "paged_gqa_decode_b64_hq32_hkv8_d128_p16": {
+    "sha256": "0ac1a2b6816e4c9043cf16337a72c6ec782f8fef64f4a49cc67b6a0915025146",
+    "source": "rl/controls/paged_gqa_decode.py adapted to the shape: 4 dims per lane, the 16 warps of a trip over 64 positions read four 16-position pages",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gqa_window_attention_s8192_hq4_hkv1_d256_w512": {
+    "sha256": "6ed78aec24de653975c671cd87e264b6f11b0e4134048d2ea25507b9299b08d3",
+    "source": "rl/controls/gqa_prefill_d256.py (after the instruction sequence of tirx_kernels 0.1.3 ported/flashattention/flash_attention4.py) with the sliding window of rl/controls/gqa_window_attention.py: five 128-key tiles per query tile, masked per element",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

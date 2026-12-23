@@ -189,7 +189,8 @@ def key_spikes(rng, shape, kind):
     for g in range(HKV):
         probes = []
         for i in (rows if future else rows[::-1]):
-            shift = (i % 16 + i // 16 + g) % 6
+            # Two groups alternate which rows get an odd offset; a single group alternates every 64 rows.
+            shift = (i % 16 + i // 16 + (g if HKV > 1 else i // 64)) % 6
             f = i + 1 + shift if future else i - W - shift
             if 0 <= f < S:
                 probes.append((int(i), g * group + (i // 16 + i // 64) % group, int(f)))

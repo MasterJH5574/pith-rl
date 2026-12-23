@@ -2,8 +2,8 @@
 # Recalibrate every calibrated registry task shape through the production evaluator after a change to
 # the judge's measure path (here: the staged measure, kcoral_evaluator.STAGED_MEASURE). Each shape is
 # calibrate_registry_task.sh: nine serial judge requests of its control (rl/controls), CPU gate and
-# our build first, evidence under workspace/harness-timing/<job>.<step>-<task>-<shape or default>/; 23 shapes,
-# 207 requests. Run it only after validate_staged_measure.py showed parity, inside the authorized
+# our build first, evidence under workspace/harness-timing/<job>.<step>-<task>-<shape or default>/; 27 shapes,
+# 243 requests. Run it only after validate_staged_measure.py showed parity, inside the authorized
 # allocation (a CPU step on the executor's node), and only while the judge has room.
 #
 # The staged measure changes no pinned hash (task_worker.py, the entries, the oracles, gpu_timing.py
@@ -19,8 +19,10 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 SHAPES=(
   add_rmsnorm add_rmsnorm:t768_d7168 fp8_blockwise_gemm gdn_decode gdn_prefill gdn_verify
   gemm_mlp gemm_mlp:m128_n14336_k4096 gemm_swiglu gemv_decode gemv_decode:m16_n4096_k14336
-  gqa_causal_prefill gqa_prefill_d256 gqa_window_attention grouped_fp8_gemm grouped_gemm
+  gqa_causal_prefill gqa_prefill_d256 gqa_window_attention gqa_window_attention:s8192_hq4_hkv1_d256_w512
+  grouped_fp8_gemm grouped_gemm
   kda_decode kda_prefill mxfp8_quantize mxfp8_quantize:t512_d14336 nvfp4_quantize
+  nvfp4_quantize:t512_d14336 paged_gqa_decode paged_gqa_decode:b64_hq32_hkv8_d128_p16
   silu_and_mul silu_and_mul:t512_d14336
 )
 (( $# )) && SHAPES=("$@")

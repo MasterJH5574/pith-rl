@@ -2055,18 +2055,30 @@ class Mxfp8T512D14336Tests(Mxfp8Tests):
     CALIBRATED = True
 
 
+class Nvfp4T512D14336Tests(Nvfp4Tests):
+    SHAPE = 't512_d14336'
+
+
 class ShapeOracleCopyTests(unittest.TestCase):
     """Each size variant's oracle is its base module statement for statement, except the docstring
-    and the assignments that name the shape: its constants, TASK_ID, ENTRY and TOLERANCE."""
+    and the assignments that name the shape: its constants, TASK_ID, ENTRY and TOLERANCE. OWN names what
+    a variant defines itself besides."""
     COPIES = {('gemm_mlp', 'm128_n14336_k4096'): ('gemm_mlp_reference', {'M': 128, 'N': 14336, 'K': 4096}),
               ('gemv_decode', 'm16_n4096_k14336'): ('gemm_mlp_reference', {'M': 16, 'N': 4096, 'K': 14336}),
               ('silu_and_mul', 't512_d14336'): ('silu_mul_reference', {'T': 512, 'D': 14336}),
               ('add_rmsnorm', 't768_d7168'): ('add_rmsnorm_reference', {'T': 768, 'D': 7168, 'PAD': 64}),
-              ('mxfp8_quantize', 't512_d14336'): ('mxfp8_reference', {'T': 512, 'D': 14336, 'BLOCK': 32})}
+              ('mxfp8_quantize', 't512_d14336'): ('mxfp8_reference', {'T': 512, 'D': 14336, 'BLOCK': 32}),
+              ('nvfp4_quantize', 't512_d14336'): ('nvfp4_reference', {'T': 512, 'D': 14336, 'BLOCK': 16}),
+              ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'): (
+                  'paged_gqa_decode_reference', {'B': 64, 'HQ': 32, 'HKV': 8, 'D': 128, 'PAGE': 16}),
+              ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512'): (
+                  'gqa_window_attention_reference', {'S': 8192, 'HQ': 4, 'HKV': 1, 'D': 256, 'W': 512})}
+    OWN = {'gqa_window_attention': {'PERIOD'},
+           'paged_gqa_decode': {'MAXP', 'P', 'MIN_LEN', 'MAX_LEN', 'TOKENS', 'TIMED_LENGTHS', '_lengths'}}
     NAMED = {'TASK_ID', 'ENTRY', 'TOLERANCE'}
 
     @staticmethod
-    def statements(module):
+    def statements(module, own=frozenset()):
         import ast
         tree = ast.parse((BASE / f'{module}.py').read_text())
         body = tree.body[1:] if isinstance(tree.body[0], ast.Expr) else tree.body
@@ -2076,9 +2088,13 @@ class ShapeOracleCopyTests(unittest.TestCase):
             targets = [t.id for t in getattr(node, 'targets', []) if isinstance(t, ast.Name)]
             elements = [e.id for t in getattr(node, 'targets', []) if isinstance(t, ast.Tuple)
                         for e in t.elts if isinstance(e, ast.Name)]
+            if own & {*targets, *elements, getattr(node, 'name', None)}:
+                continue
             if isinstance(node, ast.Assign) and (set(targets) & ShapeOracleCopyTests.NAMED
-                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK'})):
-                named[tuple(targets or elements)] = ast.literal_eval(node.value)
+                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK', 'B', 'HQ', 'HKV', 'PAGE', 'S', 'W'})):
+                value = node.value
+                named[tuple(targets or elements)] = (ast.unparse(value) if isinstance(value, ast.BinOp)
+                                                     else ast.literal_eval(value))
             else:
                 rest.append(ast.dump(node))
         return named, rest
@@ -2090,8 +2106,9 @@ class ShapeOracleCopyTests(unittest.TestCase):
         for (task, label), (base, constants) in self.COPIES.items():
             with self.subTest(task=task, shape=label):
                 shape = task_registry.get_task(task).shape(label)
-                copy, copy_rest = self.statements(shape.oracle['module'].removesuffix('.py'))
-                original, base_rest = self.statements(base)
+                own = self.OWN.get(task, frozenset())
+                copy, copy_rest = self.statements(shape.oracle['module'].removesuffix('.py'), own)
+                original, base_rest = self.statements(base, own)
                 self.assertEqual(copy_rest, base_rest)
                 self.assertEqual(copy[tuple(constants)], tuple(constants.values()))
                 self.assertEqual(copy[('TASK_ID',)], shape.task_id)
