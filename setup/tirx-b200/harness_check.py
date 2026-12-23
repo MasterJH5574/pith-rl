@@ -1202,6 +1202,37 @@ def outside_branches(exc, path):
     return list(lines)
 
 
+# "operand 'addr' is a generic address but got a shared-scope pointer" does not say that the address space is part of the
+# instruction's name: a blockwise FP8 episode looked for a conversion of the pointer for 12 turns.
+SPACE_MISMATCH = re.compile(r"(\w+): operand '(\w+)' is a ([\w:]+) address but got a shared-scope pointer")
+SPACE_OF_FORM = {
+    'named': "the address space of '{operand}' is the modifier .{space} of the instruction",
+    'unnamed': "an address-space modifier in the instruction gives the address space of '{operand}'; without one, as here, "
+               'it is a generic address',
+    'fixed': "'{operand}' of this instruction is always a {space} address"}
+SPACE_CHOICES = '. The instruction takes the address-space modifier{s} {choices}.'
+
+
+def address_space(message):
+    """Which address space the form that rejected a pointer to shared memory takes, and which ones its instruction can
+    name, from the instruction table; None for another message."""
+    found = SPACE_MISMATCH.search(message)
+    if not found:
+        return None
+    from tvm_tirx.backend.cuda.ptx.table import TABLE
+    entry, name, space = TABLE.get(found[1]), found[2], found[3]
+    slot = next((one for one in entry.operands if one.name == name), None) if entry else None
+    if slot is None:
+        return None
+    fixed = getattr(slot, 'space', None)
+    choices = next((one.choices for one in entry.slots if one.name == 'space'), ())
+    if not fixed and not choices:
+        return None
+    text = SPACE_OF_FORM['fixed' if fixed else 'unnamed' if space == 'generic' else 'named'].format(operand=name, space=space)
+    return text + ('.' if fixed else SPACE_CHOICES.format(s='' if len(choices) == 1 else 's',
+                                                         choices=', '.join('.' + one for one in choices)))
+
+
 LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '
                      'indexing (the buffer_load / buffer_store above); element reads and writes apply to local '
                      'tensors, and .ptr_to([...]) of a global or shared tensor is an address, not a read.')
@@ -1414,7 +1445,7 @@ def explain_trace(source, exc, path):
     cause = trace_cause(source, exc, path)
     if cause:
         return cause
-    rule = next((text for key, text in TRACE_RULES if key in message), None)
+    rule = next((text for key, text in TRACE_RULES if key in message), None) or address_space(message)
     if rule and 'ThenFrame or ElseFrame' in message:
         found = outside_branches(exc, path)
         if found:

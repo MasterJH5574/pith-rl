@@ -1,5 +1,12 @@
 """What the model's own checks say about a check that stopped, and about compile and trace errors whose own text names
 neither the kernel line nor the fact behind them. Sources: the blockwise FP8 median-start episodes (run 5486805.252)."""
+from pathlib import Path
+import sys
+import tempfile
+import types
+
+from unittest import mock
+
 from .test_harness_messages import HarnessTool
 
 class CompileCauseTests(HarnessTool):
@@ -28,3 +35,40 @@ class CompileCauseTests(HarnessTool):
             'the instruction takes the address of a tensor map (a const void *), which is txl.address_of(a_map). The same at '
             'line 6.\n'))
         self.assertEqual(self.cause('helper()\n', message), '')
+
+
+class TraceCauseTests(HarnessTool):
+    def raised(self, source, names, exc=None):
+        """explain_trace's text for the error that running `source` as the kernel file raises."""
+        with self.tool() as tool, tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            path.write_text(source)
+            try:
+                exec(compile(source, str(path), 'exec'), names)
+            except Exception as error:
+                return tool.explain_trace(source, error, str(path))
+
+    def test_the_address_space_of_a_form(self):
+        def fail(name, space):
+            raise ValueError(f"{name}: operand 'addr' is a {space} address but got a shared-scope pointer")
+        slot = types.SimpleNamespace
+        entry = lambda space, choices, fixed='': slot(  # noqa: E731
+            name='x', mnemonic='mbarrier.arrive.expect_tx', operands=[slot(name='addr', space=fixed)],
+            slots=[slot(name='space', choices=choices)] if choices else [])
+        table = types.ModuleType('table')
+        table.TABLE = {'optional': entry('', ('shared', 'shared::cta')), 'named': entry('', ('global',)),
+                       'fixed': entry('', (), 'global'), 'silent': entry('', ())}
+        with mock.patch.dict(sys.modules, {'tvm_tirx': types.ModuleType('a'), 'tvm_tirx.backend': types.ModuleType('b'),
+                                           'tvm_tirx.backend.cuda': types.ModuleType('c'),
+                                           'tvm_tirx.backend.cuda.ptx': types.ModuleType('d'),
+                                           'tvm_tirx.backend.cuda.ptx.table': table}):
+            for name, space, rule in (
+                    ('optional', 'generic', "an address-space modifier in the instruction gives the address space of 'addr'; without "
+                     'one, as here, it is a generic address. The instruction takes the address-space modifiers .shared, '
+                     '.shared::cta.'),
+                    ('named', 'global', "the address space of 'addr' is the modifier .global of the instruction. "
+                     'The instruction takes the address-space modifier .global.'),
+                    ('fixed', 'global', "'addr' of this instruction is always a global address."), ('silent', 'generic', None)):
+                text = self.raised(f'fail("{name}", "{space}")\n', {'fail': fail})
+                self.assertTrue(text.startswith(f'line 1: `fail("{name}", "{space}")`: {name}: operand'), text)
+                self.assertEqual(text.partition('\nRule: ')[2] or None, rule)
