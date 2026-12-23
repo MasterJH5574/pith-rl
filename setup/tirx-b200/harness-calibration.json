@@ -571,7 +571,7 @@
       "reference_ms": 3.0728635,
       "worker": "gdn_prefill_worker.py",
       "worker_sha256": "71a760b3064b87ef75602e033d10ebc822561bcb4263132ec9b1d814eaf6e044",
-      "reference_sha256": "06119ee3149be24815ef76a25629899432346d97f65ac56d08bca629dba7d888",
+      "reference_sha256": "3c64824d627826274b836cc49ff565c9a3f4b244d5c96033ad4133db3bc37776",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -613,7 +613,7 @@
       "reference_ms": 2.368434,
       "worker": "kda_prefill_worker.py",
       "worker_sha256": "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
-      "reference_sha256": "d4c3196591b0d6912a6de297c956951afa3cc2b5d3adb3d15d0fef3fb492fdf6",
+      "reference_sha256": "6f5ddcb768bf1be3929386e1179955b195c1bf5a2002ce598b6b335128f514e3",
       "timing_backends": [
         "cupti",
         "cupti",

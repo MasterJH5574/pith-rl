@@ -46,6 +46,17 @@ NS, H, D = 3, 16, 128
 LENGTHS = (1000, 2048, 1048)
 TT = sum(LENGTHS)
 CU = (0, 1000, 3048, 4096)
+# The control input synccheck and racecheck run a kernel on first (public_case.control_inputs), 384 tokens in place of
+# 4096. Racecheck names a shared-memory access by an 18-bit index of its CTA's operations; past those 262,143 (a v4
+# load is four) it keeps a 48-byte record of every lane's access to the end of the launch. A correct kernel with its
+# state in shared memory got there after 78 tokens and grew by 4.8 MB a token and CTA from then on.
+# The first sequence is one partial chunk of 128 tokens, the second is empty, and the third has three chunks of 128
+# (two of 256), the last one partial: enough to come back to the first of two buffers. Every start and length equals
+# CU's modulo 128. No case has these lengths and a kernel need not accept them, so an error found on them counts only
+# if CU gives one too.
+# Not seen: what a kernel does only between chunks of 280 tokens or more, since each of these sequences is one such
+# chunk. A race there shows only on CU's lengths, and a kernel clean here is not run on those.
+CHECK_INPUTS = {'CU_SEQLENS': (0, 104, 104, 384)}
 OUTPUT_BYTES = TT * H * D * 2
 OUT_BYTES = OUTPUT_BYTES + NS * H * D * D * 4
 SCALE = D ** -0.5

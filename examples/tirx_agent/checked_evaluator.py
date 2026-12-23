@@ -427,7 +427,7 @@ class CheckedEvaluator:
                 raise RuntimeError('CPU checker/source identity mismatch')
             for item in checks.values():
                 if 'report' in item:
-                    item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'analysis_normalization') if k in item['report']}
+                    item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'inputs', 'analysis_normalization') if k in item['report']}
             clean = all(check_passed(checks.get(name, {})) for name in ('synccheck', 'racecheck'))
             if clean:
                 self.cpu_cache[source_hash] = checks, stem.name

@@ -2024,6 +2024,59 @@ def run_numsim(case, func, normalized, inputs):
     return case.report({buffer: np.asarray(result.outputs[name]) for name, buffer in written.items()})
 
 
+# The dtypes of an input that can steer a kernel: lengths, offsets, page numbers, group indices. An 8-bit input
+# holds FP8, FP4 or scale codes, and a uint16 buffer in NumSim BF16 bits: data, which stays zero.
+CONTROL_DTYPES = ('int32', 'uint32', 'int64', 'uint64')
+INPUTS_CHECKED = 'Checked with {values}; every other buffer holds zeros.'
+
+
+def control_input_runs(func, spec, zeros):
+    """[(inputs, note)]: the inputs synccheck and racecheck run the kernel on, in order, and what the report says of
+    them. `zeros` for a kernel without an integer parameter, whose check ends there: what it was.
+
+    Which code a kernel runs depends on the task's control inputs (public_case.control_inputs): with lengths of 0
+    its loops over them never run, and a race inside them was called clean. Its last inputs have the public case's
+    values. A task may have smaller ones for a first run, which only a kernel without an error there ends with
+    (checked_on). The task's entry takes its buffers by position, as the GPU evaluation passes them; a test kernel
+    (--entry) takes those it declares under the task's name. Either way the dtype and element count must be the
+    buffer's: any other parameter keeps the zeros."""
+    task = registry_task() if any(str(param.dtype) in CONTROL_DTYPES for param in func.params) else None
+    if task is None:
+        return [(zeros, None)]
+    from public_case import control_inputs
+    runs = []
+    for short in (True, False):
+        inputs, given = dict(zeros), []
+        for position, buffer, array in control_inputs(task, CONTROL_DTYPES, short):
+            for i, param in enumerate(func.params):
+                name = str(param.name)
+                if ((i == position if spec['parameters'] else name == buffer)
+                        and str(param.dtype) == str(array.dtype) and zeros[name].size == array.size):
+                    inputs[name] = array.reshape(zeros[name].shape).copy()
+                    given.append(f'{name} = {array.tolist()}' if short else name)
+        if given:
+            values = ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
+            runs.append((inputs, INPUTS_CHECKED.format(values=values)))
+    return runs or [(zeros, None)]
+
+
+def checked_on(runs, check):
+    """(report, note) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
+    unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last. A
+    review report with a finding that kept the check from finishing (finding_class) is an unfinished check too. A
+    run killed for its memory ends the check here: the next inputs are larger and would need more."""
+    for inputs, note in runs[:-1]:
+        try:
+            report = check(inputs)
+        except Exception:
+            continue
+        if report.get('verdict') in ('clean', 'review') and not any(
+                finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings', [])):
+            return report, note
+    inputs, note = runs[-1]
+    return check(inputs), note
+
+
 def check_registry_task(path, mode, spec):
     """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
@@ -2049,9 +2102,12 @@ def check_registry_task(path, mode, spec):
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report = (representative_check(mode, normalized, inputs, normalization)
-                      or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
+            report, note = checked_on(control_input_runs(func, spec, inputs), lambda inputs: (
+                representative_check(mode, normalized, inputs, normalization)
+                or getattr(tirx_harness, mode)(normalized, inputs).to_dict()))
             report['analysis_normalization'] = normalization
+            if note:
+                report['inputs'] = note
             note_tensor_maps(report, func, path, source)
         elif mode == 'numsim':
             from public_case import registry_case
@@ -3290,7 +3346,8 @@ def stop_text_growth(result):
     return grown
 
 
-PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'analysis_normalization')
+PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'inputs',
+                'analysis_normalization')
 
 
 # A check stopped_unproven has the error that stopped it and up to 65,536 notes from before it, the checker's cap: their
