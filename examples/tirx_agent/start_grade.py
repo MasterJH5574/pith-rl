@@ -19,9 +19,11 @@ names neither its GPU driver nor kcoral's own version, so a change of those is n
 compares with the variant's recorded latency_ms. A timing more than TIMING_TOLERANCE off it is not stored,
 and is repeated once: if the repeat is off too, the judge has drifted, and the faster of the two is what the
 group's rewards compare with instead (reward_reference) and what an evaluate of the unchanged kernel
-returns. A group keeps the outcome it began with, so its episodes share one reference. When the first episode of a group starts and no
+returns. A repeat that fails leaves the kernel untimed: a single odd timing is no reference. A group keeps the
+outcome it began with, so its episodes share one reference. A stored timing serves the groups that start within
+TIMING_SECONDS of it, so a drift that begins later is noticed. When the first episode of a group starts and no
 timing fits, one background request only times the kernel (KcoralEvaluator.time_only: no CPU gate, no test
-case) and saves it for every later group and run. No episode waits for it, except one that evaluates the
+case) and saves it for the groups and runs of the next hour. No episode waits for it, except one that evaluates the
 unchanged start kernel meanwhile: it waits for that same request, outside the model's time. If the timing
 fails, the kernel is evaluated in the episode as any other.
 
@@ -75,6 +77,8 @@ TIMING = ('task_id', 'sha256', 'reference_sha256', 'timer_id', 'compiler_version
 POLL_SECONDS = 5
 # The most one process spends on a timing, waiting for another's or measuring (its judge queue included).
 PENDING_SECONDS = 3600
+# How long a timing serves groups that start; the groups it already serves keep it.
+TIMING_SECONDS = 3600
 # A failed or refused timing is tried again for the first group that starts this long after it.
 FAILED_SECONDS = 1800
 
@@ -160,33 +164,37 @@ def check_timing(variant, report):
                         f'latency_ms, {variant.latency_ms} ms')
 
 
+def _age(timing):
+    """Seconds since the timing was measured."""
+    return time.time() - datetime.fromisoformat(timing['timed_at']).timestamp()
+
+
 def read_timing(path, variant, identity):
-    """The stored timing, or None when there is none that is whole and valid."""
+    """The stored timing, or None when there is none that is whole, valid and under TIMING_SECONDS old."""
     try:
         timing = json.loads(path.read_text())
         if timing['schema'] != TIMING_SCHEMA or timing['identity'] != identity or not isinstance(timing['timed_at'], str):
             return None
         check_timing(variant, timing['report'])
-        return timing
+        return timing if _age(timing) < TIMING_SECONDS else None
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return None
 
 
 async def measure_timing(variant, measure):
     """(a timing report, None), or (the faster of two, why they are off): one glitch must not become the
-    group's reference, and the faster one never makes the unchanged kernel look improved."""
-    off, reason = [], None
+    group's reference, and the faster one never makes the unchanged kernel look improved. Raises when either
+    request fails: a timing that is off counts only once it is repeated."""
+    off = []
     for _ in range(2):
+        report = await measure()
         try:
-            report = await measure()
             check_timing(variant, report)
             return report, None
         except TimingOff as error:
             off.append(report)
             reason = str(error)
-        except Exception:
-            if not off:
-                raise
+            print(f'{variant.id}: start kernel {reason}', flush=True)
     return min(off, key=lambda report: report['latency_ms']), reason
 
 
@@ -250,15 +258,15 @@ async def time_kernel(variant, large_compile, image, runtime, judge_url, directo
             return report
 
 
-# event loop -> ({(store, identity): the task that finds or measures it}, {the same key: when it failed or was
-# refused}, {(key, group): the group's task})
+# event loop -> ({(store, identity): the task that finds or measures it}, {the same key: until when it
+# serves new groups}, {(key, group): the group's task})
 _timings = weakref.WeakKeyDictionary()
 
 
 def begin_timing(store, variant, identity, versions, measure, group=None):
     """The task, one per process, whose result is (timing, None) or (None, why not). It belongs to no episode:
     it runs in an empty context, so its waits are on no episode's clock, and outlives the one that began it.
-    versions: the judge's (judge_versions), read once, so a run keeps its timing if the judge restarts.
+    versions: the judge's (judge_versions), read once for a timing.
     group: every episode of a group gets the task its first one got, whatever is timed again since."""
     async def find():
         full = {**identity, 'judge_versions': _digest(await versions())}
@@ -271,19 +279,21 @@ def begin_timing(store, variant, identity, versions, measure, group=None):
             if 'off' in timing:
                 print(f"{variant.id}: start kernel {timing['off']}; the rewards compare with "
                       f"{timing['report']['latency_ms']} ms", flush=True)
-                failed[key] = time.monotonic()
+                until[key] = time.monotonic() + FAILED_SECONDS
+            else:
+                until[key] = time.monotonic() + TIMING_SECONDS - _age(timing)
             return timing, None
         except Exception as error:  # noqa: BLE001 (the episodes then evaluate the kernel themselves)
             print(f'{variant.id}: start kernel not timed: {type(error).__name__}: {error}', flush=True)
-            failed[key] = time.monotonic()
+            until[key] = time.monotonic() + FAILED_SECONDS
             return None, f'not timed: {type(error).__name__}'
     loop = asyncio.get_running_loop()
-    tasks, failed, groups = _timings.setdefault(loop, ({}, {}, {}))
+    tasks, until, groups = _timings.setdefault(loop, ({}, {}, {}))
     key = store, _digest(identity)
     if group is not None and (key, group) in groups:
         return groups[key, group]
-    if key in failed and time.monotonic() - failed[key] >= FAILED_SECONDS:
-        del tasks[key], failed[key]
+    if key in until and time.monotonic() >= until[key]:
+        del tasks[key], until[key]
     if key not in tasks:
         tasks[key] = contextvars.Context().run(loop.create_task, run())
     if group is not None:
