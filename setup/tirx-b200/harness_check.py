@@ -391,6 +391,10 @@ NEXT_STEPS = {
                           'many of them have the same value as before the launch. numsim is a test you can use, on one '
                           'case; evaluate runs other cases on the GPU.',
 }
+# An analysis that ended at a limit of the checker, which records its name: NVFP4 episode 11 read "analysis incomplete
+# (no kernel.py line recorded...)" and looked for an operation of its kernel that the checker does not know.
+LIMIT_REACHED = ('The checker reached its own limit ({limit}) before it finished the analysis. This says nothing about the '
+                 'kernel.')
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.
@@ -413,6 +417,27 @@ NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffe
                   'dump, synccheck, racecheck or probe for a test kernel')
 
 
+def limit_reached(finding):
+    """LIMIT_REACHED of an analysis_incomplete finding that names the checker's limit it ended at, else None."""
+    details = finding.get('details') if isinstance(finding, dict) else None
+    if (not isinstance(details, dict) or finding.get('kind') != 'analysis_incomplete'
+            or details.get('reason') != 'resource_limit' or not isinstance(details.get('resource'), str)):
+        return None
+    limit = details.get('limit') if isinstance(details.get('limit'), dict) else {}
+    value = '' if limit.get('value') is None else f": {limit['value']}" + (' ms' if limit.get('kind') == 'milliseconds' else '')
+    return LIMIT_REACHED.format(limit=details['resource'] + value)
+
+
+def limit_stop(result):
+    """LIMIT_REACHED of an unsupported check whose first finding is such a limit (of a probe, its last step that did not
+    pass), else None."""
+    report = result.get('report') if isinstance(result.get('report'), dict) else {}
+    if isinstance(report.get('steps'), dict):
+        return limit_stop(last_not_passed(report) or {})
+    findings = report.get('findings')
+    return limit_reached(findings[0]) if result.get('failure_kind') == 'checker_unsupported' and findings else None
+
+
 def with_next_steps(result, entry=None, source=''):
     """The result with next_step on it and on each probe step (from its failure_kind, or no_verdict_stop's text where it
     has one); entry: main's --entry."""
@@ -422,7 +447,8 @@ def with_next_steps(result, entry=None, source=''):
     if 'failure_kind' in result:
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
-        result['next_step'] = no_verdict_stop(result, source) or race_next_step(result) or NEXT_STEPS.get(
+        result['next_step'] = no_verdict_stop(result, source) or limit_stop(result) or race_next_step(
+            result) or NEXT_STEPS.get(
             result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
@@ -2718,7 +2744,7 @@ def with_where(result, source):
     if isinstance(findings, list):
         lines, operations, late = source.splitlines(), operation_lines(findings), after_commit(source)
         def cause(finding):
-            text = late if late and past_shared_memory(finding) else initialized_again(finding)
+            text = limit_reached(finding) or (late if late and past_shared_memory(finding) else initialized_again(finding))
             return {'cause': text} if text else {}
         report['findings'] = [{**{k: f[k] for k in ('status', 'kind') if k in f},
                                'where': finding_where(f, lines, operations), **cause(f), **f}
@@ -3305,6 +3331,8 @@ def reason_of(result):
         reason = stop_note(result['next_step'])
     elif findings:
         first = findings[0]
+        if limit_reached(first):
+            return 'no verdict: ' + limit_reached(first)
         count = max(len(findings), _int(report.get('findings_total')) or 0)
         # The place last and whole, so a long message is cut, not the place.
         place = _line(str(first.get('where', NO_LINE)), 120)

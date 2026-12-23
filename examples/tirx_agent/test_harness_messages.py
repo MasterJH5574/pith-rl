@@ -251,6 +251,32 @@ class MessageTests(HarnessTool):
                          'functions defined: helper, quantize. The file ends at line 14, inside `def quantize(...)`.')
         self.assertEqual(plain['error'], 'Export mxfp8_quantize = native_factory(...)')
 
+    def test_a_limit_of_the_checker_is_named_and_leaves_the_grade(self):
+        finding = {'status': 'incomplete', 'kind': 'analysis_incomplete', 'message': 'analysis incomplete', 'details': {
+            'kind': 'analysis_incomplete', 'reason': 'resource_limit', 'resource': 'backtrack_nodes',
+            'limit': {'kind': 'count', 'value': 100000}, 'usage': {'kind': 'count', 'value': 317312}}}
+        text = ('The checker reached its own limit (backtrack_nodes: 100000) before it finished the analysis. This says '
+                'nothing about the kernel.')
+        with self.tool() as tool:
+            result = {'tool': 'synccheck', 'report': {'verdict': 'incomplete', 'findings': [finding], 'findings_total': 1,
+                                                       'summary': 's'}}
+            result.update(tool.diagnostic(result))
+            graded = {k: result[k] for k in ('failure_kind', 'status', 'stage')}
+            self.assertEqual(graded['failure_kind'], 'checker_unsupported')
+            shown = tool.one_shape(tool.with_where(tool.with_next_steps(tool.with_facts(result, '')), ''))
+            self.assertEqual({k: shown[k] for k in graded}, graded)
+            self.assertEqual(shown['reason'], 'no verdict: ' + text)
+            self.assertEqual(shown['next_step'], text)
+            self.assertEqual(shown['report']['findings'][0]['cause'], text)
+            step = {**result, **graded}
+            probe = {'tool': 'probe', **graded, 'report': {'ok': False, 'steps': {'synccheck': step}}}
+            self.assertEqual(tool.with_next_steps(probe)['next_step'], text)
+            slow = {**finding, 'details': {**finding['details'], 'resource': 'wall_time',
+                                           'limit': {'kind': 'milliseconds', 'value': 5000}}}
+            self.assertIn('(wall_time: 5000 ms)', tool.limit_reached(slow))
+            for other in ({**finding, 'details': {'reason': 'native_frontend_unsupported'}}, {'kind': 'data_race'}, None):
+                self.assertIsNone(tool.limit_reached(other))
+
     def test_a_quoted_line_loses_its_comment_and_no_string(self):
         with self.tool() as tool:
             for line, code in (('x = 1  # one', 'x = 1'), ("p = f('a#b', 1)  # c", "p = f('a#b', 1)"),

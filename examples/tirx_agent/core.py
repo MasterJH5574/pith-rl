@@ -486,6 +486,7 @@ MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory while analyzing 
                    'grows with the launch (the number of CTAs they simulate and the memory those CTAs access) and '
                    'with the program generated for the checks.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
+CHECKER_LIMIT = 'The CPU safety checker reached its own limit ({limit}) before it finished the analysis.'
 # A gate run that crashed, whose repeat gave no verdict either (checked_evaluator._ungraded_retry,
 # report['retry_outcome']): what happened to each run, under every message version. The failure_kind and
 # grade are those of the first run.
@@ -538,7 +539,13 @@ def unsupported_operation(check):
     line = None
     if str(span.get('source_name', '')).endswith('kernel.py') and span.get('line'):
         line = f"kernel.py:{span['line']}"
-    shown = {'operation': operation, 'line': line, 'reason': reason, 'finding': _clip(message, FINDING_CHARS)}
+    limit = details.get('limit') if isinstance(details.get('limit'), dict) else {}
+    if reason == 'resource_limit' and isinstance(details.get('resource'), str):  # a limit of the checker, no operation
+        limit = details['resource'] + ('' if limit.get('value') is None else f": {limit['value']}" + (
+            ' ms' if limit.get('kind') == 'milliseconds' else ''))
+    else:
+        limit = None
+    shown = {'operation': operation, 'line': line, 'reason': reason, 'limit': limit, 'finding': _clip(message, FINDING_CHARS)}
     return {k: v for k, v in shown.items() if v}
 
 
@@ -705,7 +712,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
             unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
                            else None)
-            if unsupported:
+            if unsupported and unsupported.get('reason') == 'resource_limit':
+                shown['message'] = CHECKER_LIMIT.format(limit=unsupported.get('limit', 'resource_limit')) + NOT_GRADED
+                details['unsupported'] = unsupported
+            elif unsupported:
                 shown['message'] = UNSUPPORTED.format(
                     operation=f"`{unsupported['operation']}`" if unsupported.get('operation') else 'an operation',
                     where=f" at {unsupported['line']}" if unsupported.get('line') else '',

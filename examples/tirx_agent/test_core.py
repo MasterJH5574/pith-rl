@@ -713,6 +713,17 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                           'reason': 'integer_address_without_binding'})
         self.assertLessEqual(len(shown['details']['unsupported']['finding']), 400)
 
+    def test_a_limit_of_the_checker_is_named_as_such(self):
+        # NVFP4 5483315.1043 episode 11: "analysis incomplete", with no operation of the kernel to look for.
+        finding = {'status': 'incomplete', 'kind': 'analysis_incomplete', 'message': 'analysis incomplete', 'details': {
+            'kind': 'analysis_incomplete', 'reason': 'resource_limit', 'resource': 'backtrack_nodes',
+            'limit': {'kind': 'count', 'value': 100000}, 'usage': {'kind': 'count', 'value': 317312}}}
+        shown = tool_result(self.unsupported_report(finding), 3, None, messages='v10')
+        self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'sync_check'))
+        self.assertEqual(shown['message'], 'The CPU safety checker reached its own limit (backtrack_nodes: 100000) before '
+                         'it finished the analysis. This is a limit of the evaluation system, not a defect found in the '
+                         'kernel. The kernel was not graded.')
+
     def test_v10_shows_the_compile_failure_of_an_unsupported_kernel(self):
         from .performance_reward import failure_credit
         report = self.unsupported_report(self.UNBOUND)
