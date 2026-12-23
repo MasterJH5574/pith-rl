@@ -1000,8 +1000,25 @@ TRACE_RULES = (
      'not a tensor element.'),
     ('stmt within If frame should be either in ThenFrame or ElseFrame',
      'inside `with txl.if_(cond):` (or T.if_), statements must be inside its `with txl.then_():` or '
-     '`with txl.else_():` frame; this line emits a statement directly in the if_ frame.'),
+     '`with txl.else_():` frame.'),
 )
+# The builder raises that last error where the if_ block ends, so its line is the if_, however far away the misplaced
+# statement is: a KDA decode episode spent 14 turns on an if_ whose last loop was indented one level too little.
+OUTSIDE_BRANCHES = ' In the body of this if_ but in neither frame: {where}.'
+OUTSIDE_SHOWN = 3
+
+
+def outside_branches(exc, path):
+    """[line] of the kernel's statements that the if_ frame that raised `exc` holds itself, outside its two branches."""
+    lines, target, trace = {}, os.path.realpath(str(path)), exc.__traceback__
+    while trace is not None:
+        frame, trace = trace.tb_frame, trace.tb_next
+        if frame.f_code.co_name == '__exit__':
+            for statement in getattr(frame.f_locals.get('self'), 'stmts', None) or ():
+                lines.update(dict.fromkeys(location_lines(getattr(statement, 'loc', None), target)[:1]))
+    return list(lines)
+
+
 LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '
                      'indexing (the buffer_load / buffer_store above); element reads and writes apply to local '
                      'tensors, and .ptr_to([...]) of a global or shared tensor is an address, not a read.')
@@ -1215,6 +1232,12 @@ def explain_trace(source, exc, path):
     if cause:
         return cause
     rule = next((text for key, text in TRACE_RULES if key in message), None)
+    if rule and 'ThenFrame or ElseFrame' in message:
+        found = outside_branches(exc, path)
+        if found:
+            more = f' and {len(found) - OUTSIDE_SHOWN} more' if len(found) > OUTSIDE_SHOWN else ''
+            rule += OUTSIDE_BRANCHES.format(where=', '.join(
+                f'line {other}: `{code(other)}`' for other in found[:OUTSIDE_SHOWN]) + more)
     return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
 
 

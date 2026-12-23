@@ -359,6 +359,35 @@ class MessageTests(HarnessTool):
         self.assertTrue(message.startswith('line 6: '), message)
         self.assertNotIn('Rule:', message)
 
+    def test_a_statement_outside_the_branches_of_an_if_is_named_itself(self):
+        # The library's frame, compiled as another file: it raises where the if_ block ends and holds the statements
+        # that are in neither branch, one of them emitted by a library helper that the kernel calls.
+        library = """
+import sys
+from types import SimpleNamespace as space
+def at(line, name=None):
+    return space(source_name=space(name=name or sys._getframe(1).f_code.co_filename), start_line=line)
+class If:
+    def __init__(self, stmts): self.stmts = [space(loc=loc) for loc in stmts]
+    def __enter__(self): pass
+    def __exit__(self, *_): raise RuntimeError("stmt within If frame should be either in ThenFrame or ElseFrame")
+"""
+        head = f'exec(compile({library!r}, "library.py", "exec"))\n'
+        kernel = 'with If([{}]):\n    pass\n' + '# a wait\n' * 9
+        def explained(stmts):
+            source, message = self.trace_failure(head + kernel.format(stmts))
+            line = next(i for i, text in enumerate(source.splitlines(), 1) if text.startswith('with If('))
+            self.assertTrue(message.startswith(f'line {line}: `with If('), message)
+            self.assertIn('Rule: inside `with txl.if_(cond):`', message)
+            return message.split('`with txl.else_():` frame.')[1], line
+        helper = 'space(callee=at(194, "pipeline.py"), caller=at({0}))'
+        said, line = explained(helper.format(10) + ', ' + helper.format(10))
+        self.assertEqual(said, ' In the body of this if_ but in neither frame: line 10: `# a wait`.')
+        said, line = explained(', '.join(f'at({n})' for n in (9, 10, 11, 12, 13)))
+        self.assertEqual(said, ' In the body of this if_ but in neither frame: ' + ', '.join(
+            f'line {n}: `# a wait`' for n in (9, 10, 11)) + ' and 2 more.')
+        self.assertEqual(explained('at(3, "pipeline.py")')[0], '')  # no line of the kernel: the rule alone
+
     def test_trace_errors_that_already_name_a_line_or_no_kernel_frame_are_unchanged(self):
         with self.tool() as tool:
             exc = ValueError('Parameter X has a symbolic size in dimension 0')
