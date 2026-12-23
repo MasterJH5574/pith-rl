@@ -365,6 +365,19 @@ class ShimPrecheckTest(unittest.TestCase):
                                     'kernel.py', '--set', 'X=np.zeros(4', '--bench')
         self.assertIn("run_kernel: --set X= 'np.zeros(4': SyntaxError", output)
 
+    def test_a_profiled_run_kernel_with_the_task_case(self):
+        # Blockwise FP8 episode 0, turn 16: two counted runs, then the same text from the GPU machine.
+        for tool, *options in (('kcoral_ncu', '-o', 'r', '--'), ('kcoral_nsys', '-o', 'r.nsys-rep', '--'),
+                               ('kcoral_compute_sanitizer', '--', '--tool', 'memcheck'),
+                               ('kcoral_iket', '--output-dir', 'o', '--', 'profile', '--')):
+            code, output = self.refused(tool, *options, 'python', '.tirx/run_kernel.py', 'kernel.py', '--task-case')
+            self.assertEqual(code, 2)
+            self.assertIn("run_kernel: --task-case works only when run_kernel.py is run by itself, from a task's "
+                          'workspace', output)
+        kernel = (BASE / 'run_kernel.py').read_text()
+        self.assertIn("NO_TASK_CASE = '--task-case works only when run_kernel.py is run by itself, from a task\\'s "
+                      "workspace'", kernel)
+
     def test_borderline_requests_go_to_the_gpu(self):
         # Modules the GPU machine may have, imports after other statements or under try, paths outside
         # the workspace, interpreter options the launcher hands to a new interpreter, and -m.

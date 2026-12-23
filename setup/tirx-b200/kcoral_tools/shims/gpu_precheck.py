@@ -39,6 +39,8 @@ PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P', '-u'}
 RUN_KERNEL = '/workspace/.tirx/run_kernel.py'
 RUN_KERNEL_SECONDS = 90
+# As run_kernel.py says it on the GPU machine (its NO_TASK_CASE), after a run that was counted.
+NO_TASK_CASE = "run_kernel: --task-case works only when run_kernel.py is run by itself, from a task's workspace"
 # run_kernel.py's arguments the GPU machine drops or sets itself for a profiled run (remote_runner.py
 # _run_kernel_application): with their values, and alone.
 RUN_KERNEL_DROPPED = {'--save', '--stage', '--out', '--compiled'}
@@ -388,6 +390,8 @@ def check_run_kernel(arguments, cwd):
     text = '\n'.join(line for line in (done.stdout + done.stderr).splitlines() if not line.startswith(marker))
     if done.returncode and marker in done.stdout + done.stderr:
         raise Refused(text.strip(), done.returncode)
+    if '--task-case' in arguments:  # its case is sent only with a run_kernel run of its own (gpu_run.request)
+        raise Refused(NO_TASK_CASE, 2)
 
 
 def application_of(tool, request):
