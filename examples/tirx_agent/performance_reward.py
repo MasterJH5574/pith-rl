@@ -159,7 +159,8 @@ def final_score(task, digest, report):
 # than the start (ref / t <= 1 + start_min_speedup: unchanged, slower, or within timing noise) scores
 # start_f (more than 2% faster earns ln(t_start / t), 5% before 2026-12-23: repeated timings of
 # the 15 start kernels were within 0.9% of the recorded latency); 0 turns it off. An episode that ends
-# without a verified kernel scores as the start kernel, unless kernel.py is gone (start_kernel_score).
+# without a verified kernel scores as the start kernel, unless kernel.py is gone (start_kernel_score). One in
+# which no kernel beat the start and a candidate got no verdict is not graded (unjudged_candidates).
 REWARD_FORMULAS = ('gate_log', 'log1p')
 REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0., 'start_min_speedup': .02}
 
@@ -296,20 +297,50 @@ def no_incumbent_score(task, candidates, final=None):
     return score
 
 
+def unjudged_candidates(candidates, start):
+    """The candidates of a start-kernel episode whose bytes no evaluation gave a verdict, for a failure of ours:
+    any of them may be faster than the start kernel. The start kernel's own bytes (sha256 start) are not among
+    them: what they earn is known."""
+    def judged(report):
+        return failure_credit(report) is not None or bool(report.get('correct') and report.get('eligible', True))
+    settled = {start} | {c['sha256'] for c in candidates if judged(c['report'])}
+    return [c for c in candidates if c['sha256'] not in settled]
+
+
+def unjudged_score(task, ids):
+    """The score of a start-kernel episode that is not graded because of these candidates."""
+    return {'version': VERSION, 'task_id': task, 'reward': None, 'failure_kind': 'ungraded',
+            'unjudged_candidates': ids}
+
+
 def start_kernel_score(score, digest, timing):
-    """The score of a start-kernel episode that verified no kernel of its own, when its start kernel counts as
-    correct from the beginning (generate.py "start_kernel_correct"): the start kernel's, as if the episode had
-    evaluated it in its first turn. score is no_incumbent_score's -1, digest the start kernel's sha256 and
-    timing start_grade.reward_reference's.
+    """The score of a start-kernel episode that verified no kernel, when its start kernel counts as correct from
+    the beginning (generate.py "start_kernel_correct"): the start kernel's, as if the episode had evaluated
+    it in its first turn. The caller has checked that no candidate is unjudged (unjudged_candidates). score
+    is no_incumbent_score's, digest the start kernel's sha256 and timing start_grade.reward_reference's.
 
     The latency is the one the reward compares with (tirx_start_reference), so the speedup is exactly 1 and the
-    episode earns start_f whatever start_min_speedup is; the judge is asked for nothing. It is the group's timing of
-    the start kernel when that is off the recorded one, else the recorded one. failure_kind stays no_verified_kernel, so that a
-    count of verified kernels does not include the episode, and start_kernel_unevaluated says where the grade
-    is from. An ungraded score is not passed here: a failure of ours must not become a grade."""
-    if score['reward'] != -1.:
-        raise ValueError('Only a graded failure can take the start kernel\'s score')
+    episode earns start_f whatever start_min_speedup is; the judge is asked for nothing. failure_kind is
+    no_verified_kernel, so that a count of verified kernels does not include the episode, and
+    start_kernel_unevaluated says where the latency is from: the group's timing of the start kernel when that is
+    off the recorded one, else the recorded one."""
     latency, reference = timing['latency_ms'], CALIBRATION[score['task_id']][0]
-    return {**score, 'sha256': digest, 'median_latency_ms': latency, 'reference_ms': reference,
-            'reward': math.log1p(reference / latency),
+    return {**score, 'failure_kind': 'no_verified_kernel', 'sha256': digest, 'median_latency_ms': latency,
+            'reference_ms': reference, 'reward': math.log1p(reference / latency),
             'start_kernel_unevaluated': {'latency_from': 'timing' if timing['source'] == 'fresh' else 'recorded'}}
+
+
+def withhold_unjudged(score, terms, metadata, start):
+    """The score of a start-kernel episode, not graded when its fastest verified kernel did not beat the
+    start kernel (gate_log's bar, start_min_speedup) and some candidate is unjudged: that one might have. With
+    a kernel that beat the start the episode is graded on it, as a scratch episode is, whatever else is
+    unjudged. Only when the start kernel counts as correct (terms' start_correct). The candidates with a
+    deferred verdict have it (deferred_report). start is the start kernel's sha256."""
+    if (not terms.get('start_correct') or score.get('reward') is None or score['reward'] == -1.
+            or terms['reference_ms'] / score['median_latency_ms'] > 1 + terms['min_speedup']):
+        return score
+    ids = [c['id'] for c in unjudged_candidates(
+        [{**c, 'report': c.get('deferred_report', c['report'])} for c in metadata.get('tirx_candidates', [])], start)]
+    if metadata.get('tirx_terminal_unjudged'):
+        ids.append(None)  # the last kernel.py, which no sandbox was left to evaluate (core.finalize)
+    return unjudged_score(score['task_id'], ids) if ids else score

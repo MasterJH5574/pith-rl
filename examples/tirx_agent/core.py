@@ -11,7 +11,7 @@ from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded, excluded
 from .performance_reward import (CALIBRATION, VERSION, baseline_ms, final_score, no_incumbent_score,
-                                 start_kernel_score)
+                                 start_kernel_score, unjudged_candidates, unjudged_score)
 from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
@@ -1236,9 +1236,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     start_latency() is the latency in ms that a pass's speedup over the start kernel is stated against
     (start_grade.shown_reference); None states none.
     start_correct() (an awaitable: start_grade.reward_reference's result), when given, counts the start kernel as
-    correct from the beginning: an episode that would be graded -1 without a verified kernel, and still has
-    a kernel.py, gets the start kernel's score (performance_reward.start_kernel_score, metadata
-    tirx_start_correct). An ungraded episode stays ungraded, and the model is told nothing of it.
+    correct from the beginning: an episode without a verified kernel that still has a kernel.py gets the start
+    kernel's score (performance_reward.start_kernel_score, metadata tirx_start_correct), or none when other bytes
+    than the start's got no verdict (unjudged_candidates). The model is told nothing of it.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1477,6 +1477,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         final = next((c['sha256'] for c in reversed(sample.metadata['tirx_candidates'])
                       if not evaluate_final_candidate), None)
         from .environment import SandboxInfrastructureError
+
+        def judged():
+            # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
+            return [{**c, "report": c.get("deferred_report", c["report"])} for c in sample.metadata["tirx_candidates"]]
         try:
             if evaluate_final_candidate:
                 # A kernel.py the evaluator cannot take ends as a missing one. A read that failed is tried
@@ -1507,10 +1511,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
         except SandboxInfrastructureError as error:
             # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
-            if best is None:
+            # Nor what the unchanged start kernel earns when it counts as correct, unless another is unjudged.
+            unchanged = start_correct is not None and final == start_digest
+            if best is None and not (unchanged and not unjudged_candidates(judged(), start_digest)):
                 raise
             sample.metadata['tirx_terminal_sandbox_failure'] = str(error)[:2000]
-            print(f'The final evaluation had no sandbox; graded on candidate {best["id"]}: {error}', flush=True)
+            if not unchanged and not any(c['sha256'] == final for c in sample.metadata['tirx_candidates']):
+                sample.metadata['tirx_terminal_unjudged'] = True  # see performance_reward.withhold_unjudged
+            print('The final evaluation had no sandbox; graded on '
+                  + (f'candidate {best["id"]}' if best is not None else 'the start kernel') + f': {error}', flush=True)
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the
@@ -1518,11 +1527,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
             if task_metadata.get("task_id") in CALIBRATION:
-                # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
-                score = no_incumbent_score(task_metadata.get("task_id"),
-                                           [{**c, "report": c.get("deferred_report", c["report"])}
-                                            for c in sample.metadata["tirx_candidates"]], final)
-                if start_correct is not None and score["reward"] is not None and final is not None:
+                score = no_incumbent_score(task_metadata.get("task_id"), judged(), final)
+                unjudged = unjudged_candidates(judged(), start_digest) if start_correct is not None else []
+                if start_correct is None or final is None:
+                    pass  # -1 without a final kernel.py, whatever was evaluated before
+                elif unjudged:
+                    score = unjudged_score(task_metadata["task_id"], [c["id"] for c in unjudged])
+                else:
                     score = start_kernel_score(score, start_digest, await start_correct())
                     sample.metadata["tirx_start_correct"] = {**sample.metadata.get("tirx_start_correct", {}), "used": True}
                 sample.metadata["tirx_performance_score"] = score

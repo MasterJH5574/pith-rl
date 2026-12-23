@@ -67,7 +67,8 @@ def exclusion_causes(sample):
     inference abort ended it (no candidate to blame), and the episode stops the run.
 
     An episode is ungraded when it verified no kernel and its last one reached no verdict
-    (no_incumbent_score's 'ungraded'; every candidate without a verdict is listed), or when its winner's evaluation could not be verified (performance_reward.final_score).
+    (no_incumbent_score's 'ungraded'; every candidate without a verdict is listed), when it verified none faster
+    than its start kernel and some candidate reached no verdict (performance_reward.unjudged_candidates), or when its winner's evaluation could not be verified (performance_reward.final_score).
     Whatever the cause (the CPU checker, the GPU worker, the GPU or the judge's time limit), the episode
     is excluded from training, not graded."""
     from .performance_reward import failure_credit
@@ -81,7 +82,12 @@ def exclusion_causes(sample):
         best = meta.get('tirx_best') or {}
         return [failure_cause({'id': best.get('id'), 'sha256': best.get('sha256'),
                                'report': meta.get('tirx_report') or {}}, stage='final_score')]
-    return [failure_cause(c) for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None] or None
+    causes = [failure_cause(c) for c in meta.get('tirx_candidates', [])
+              if failure_credit(c['report']) is None and not (c['report'].get('correct') and c['report'].get('eligible', True))]
+    if meta.get('tirx_terminal_unjudged'):
+        causes.append(failure_cause({'report': {'failure_kind': 'sandbox_infrastructure',
+                                                'error': meta.get('tirx_terminal_sandbox_failure')}}, stage='final_evaluation'))
+    return causes or None
 
 
 def excluded_episode(sample, reason, causes):
