@@ -188,6 +188,18 @@ s = txl.local_scalar("uint32")
 txl.ptx.shfl_sync.bfly.b32(s, v, txl.uint32(16), txl.uint32(31), txl.uint32(0xFFFFFFFF))
 ```
 
+- `shfl_sync.<mode>.b32(d, a, b, c, membermask)` gives each lane the `a` of a partner
+  lane. `c` is not a width or a lane count: its bits 0-4 are the clamp, the last lane
+  index that may be read, and its bits 8-12 a segment mask (0: the warp is one segment).
+  A lane whose partner is out of range receives its own `a`, without an error.
+  The rules for one segment:
+
+  | mode | partner lane | in range when | `c` for the whole warp |
+  | --- | --- | --- | --- |
+  | `.bfly` | lane xor `b` | partner <= clamp | 31 |
+  | `.idx` | `b` | partner <= clamp | 31 |
+  | `.down` | lane + `b` | partner <= clamp | 31 |
+  | `.up` | lane - `b` | partner >= clamp | 0 |
 - `ld.global_.f32(src.ptr_to([i]))` without a destination fails with "expects 2
   operand(s)". Binary operations take three operands: `and_.b32(d, a, b)`.
 - A destination is writable storage: a `txl.local_scalar` or an element of a

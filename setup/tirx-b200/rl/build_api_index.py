@@ -156,10 +156,18 @@ def literal_names(head, slots, escape):
     return list(dict.fromkeys(names))
 
 
+# What an operand means where its name does not say it and a wrong value is accepted: shown under the family's first form.
+OPERAND_NOTES = {'shfl_sync': (
+    'Operand `c`: bits 0-4 are the clamp, the last lane index that may be read (31 for the whole warp; with `.up` the '
+    'first, 0 for the whole warp), not a width or a count; bits 8-12 are the segment mask. A lane whose partner lane is '
+    'out of range receives its own `a`.')}
+
+
 def ptx_lines(prefix, table, escape=lambda token: token, literal=False):
     """One line per call form of each PTX instruction family of the table: its modifier slots and operands.
     escape spells a token as an attribute (the table's escape_token: a Python keyword gains a
-    trailing underscore). literal adds, under each form, its literal_names."""
+    trailing underscore). literal adds, under each form, its literal_names. A family of OPERAND_NOTES
+    has its note under its first form."""
     families = {}
     for entry in table.values():
         families.setdefault(entry.family, []).append(entry)
@@ -179,8 +187,10 @@ def ptx_lines(prefix, table, escape=lambda token: token, literal=False):
             form = f'{prefix}.{escape(family)}{slots}(' + ', '.join(operands) + ')'
             names = literal_names(f'{prefix}.{escape(family)}', entry.slots, escape) if literal else []
             forms.append((form, tuple(names)))
-        for form, names in dict.fromkeys(forms):
+        for number, (form, names) in enumerate(dict.fromkeys(forms)):
             lines.append(f'- `{form}`')
+            if number == 0 and family in OPERAND_NOTES:
+                lines.append(f'  {OPERAND_NOTES[family]}')
             lines += [f'  - `{name}`' for name in names]
     return lines
 

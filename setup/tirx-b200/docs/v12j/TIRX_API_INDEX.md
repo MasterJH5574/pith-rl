@@ -40595,6 +40595,7 @@ Each form is `txl.ptx.<family>.<modifier>...(<operands>)`: `.{a|b}` is one attri
   - `txl.ptx.shf.r.clamp.b32`
   - `txl.ptx.shf.r.wrap.b32`
 - `txl.ptx.shfl_sync.{up|down|bfly|idx}.{b32}(d, a, b, c, membermask)`
+  Operand `c`: bits 0-4 are the clamp, the last lane index that may be read (31 for the whole warp; with `.up` the first, 0 for the whole warp), not a width or a count; bits 8-12 are the segment mask. A lane whose partner lane is out of range receives its own `a`.
   - `txl.ptx.shfl_sync.up.b32`
   - `txl.ptx.shfl_sync.down.b32`
   - `txl.ptx.shfl_sync.bfly.b32`
