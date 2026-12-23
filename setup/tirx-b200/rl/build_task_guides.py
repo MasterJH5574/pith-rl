@@ -252,10 +252,12 @@ def render_boundary():
 def render_forms_rules():
     imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
     return _wrap(f'Both forms accept only these module-level imports: {imports}. Any other Python is accepted but '
-                 'the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True)) + '. The factory '
-                 "form's one host call is `T.call_packed(\"runtime.cuTensorMapEncodeTiled\", ...)` (or "
-                 '`txl.call_packed`) with that literal first argument, and it may assign a function\'s '
-                 '`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.', 100) + '\n'
+                 'the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True)) + '. A kernel '
+                 'may encode any number of TMA tensor maps on the host, with no extra parameter: '
+                 '`txl.cu_tensor_map_encode_tiled(...)`, or in the factory form '
+                 '`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may '
+                 'assign `__annotations__`. '
+                 'The source is at most 100 KB; a literal `__all__` is accepted.', 100) + '\n'
 
 
 BOUNDARY = render_boundary()

@@ -1128,7 +1128,8 @@ BAD_EXPORT = ('the module-level assignment to {entry} must be `{entry} = make(..
 FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined: {functions}), so the file was '
                 'checked as a factory-form export ({entry} = make(...)).')
 NOT_DEFINED = '`{name}` is not defined in this file, so it cannot be called.'
-FACTORY_CALLS = ' The factory form also accepts tuple/list/str/bool and the one host call T.call_packed("runtime.cuTensorMapEncodeTiled", ...).'
+FACTORY_CALLS = (' The factory form also accepts tuple/list/str/bool and, any number of times, the packed host function '
+                 'T.call_packed("runtime.cuTensorMapEncodeTiled", ...), the only one accepted.')
 FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8

@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import textwrap
 import unittest
 
 from . import task_registry
@@ -103,6 +104,30 @@ class TaskGuideTests(unittest.TestCase):
                 self.assertIn('`native_factory(...)` elsewhere; it is not a library function', text)
                 self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text)
                 stated_routes(text.split('## Submission ABI', 1)[1].split('## ', 1)[0], c)
+                self.assertIn('A kernel may encode any number of TMA tensor maps on the host, with no extra parameter: '
+                              '`txl.cu_tensor_map_encode_tiled(...)`, or in the factory form '
+                              '`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function).', text)
+
+    def test_tensor_maps_are_accepted_as_the_factory_guides_say(self):
+        contract()  # puts setup/tirx-b200 on the path
+        import factory_contract as c  # validates both forms, as harness_check does
+        head = 'from tvm_tirx.script import tirx as T\nimport tirx_kernels.tirx_lite as txl\n'
+        kernel = ('@txl.kernel()\ndef {name}(A, B, C):\n    m, n = (txl.stack_alloca("tensormap", 1) for _ in range(2))\n'
+                  '{calls}    with txl.device_entry(grid=1, block=32):\n        pass\n')
+
+        def inline(calls):
+            return head + kernel.format(name='gemm', calls=calls)
+
+        def factory(calls):
+            body = textwrap.indent(kernel.format(name='k', calls=calls), '    ')
+            return head + 'def make():\n' + body + '    return k\ngemm = make()\n'
+        typed = ''.join(f'    txl.cu_tensor_map_encode_tiled({m}, "bfloat16", 2, A.data)\n' for m in 'mn')
+        packed = ''.join(f'    T.call_packed("runtime.cuTensorMapEncodeTiled", {m}, "bfloat16", 2, A.data)\n' for m in 'mn')
+        for source in (inline(typed), factory(typed), factory(packed)):
+            c.validate(source)
+        for source in (inline(packed), factory(packed.replace('runtime.cuTensorMapEncodeTiled', 'getpid'))):
+            with self.assertRaises(ValueError):
+                c.validate(source)
 
     def test_inline_guides_state_the_routes_the_contract_denies(self):
         """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM and attention

@@ -106,10 +106,10 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`, `ev
 `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
 generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
 `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`,
-`tirx`, `tvm` and `tvm_tirx` unless the file defines them. The factory form's one host call is
-`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
-first argument, and it may assign a function's `__annotations__`. The source is at most 100 KB; a
-literal `__all__` is accepted.
+`tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of TMA
+tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
+factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
+form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. NumSim checks one rounding-ties case;
