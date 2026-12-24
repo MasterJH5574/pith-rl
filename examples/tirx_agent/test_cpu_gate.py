@@ -1032,6 +1032,57 @@ def check_out_of_memory():
     return gate
 
 
+class UnseededSandboxTests(unittest.IsolatedAsyncioTestCase):
+    """A gate sandbox without the prebuilt simulator cache is ours to fix: one new sandbox, then ungraded without the GPU."""
+
+    async def evaluate(self, *seeds, runtime=None):
+        from .checked_evaluator import CheckedEvaluator
+        gates = []
+        for seeded in seeds:
+            gate = killed_gate(clean=True)
+            gate.ready = {'numsim_prebuilt': {'seeded': seeded, **({} if seeded else {'reason': 'manifest hash mismatch'})}}
+            gate.request = AsyncMock(side_effect=gate.request)
+            gates.append(gate)
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime=runtime or {'backend': 'enroot'})
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.0})
+            with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=gates), \
+                    patch('sys.stdout', new=io.StringIO()):
+                report = await evaluator('source', {})
+            files = sorted(p.name for p in Path(directory).glob('*.timing.json'))
+            saved = json.loads((Path(directory) / 'preflight-001.json').read_text())
+        return report, [gate.request.await_count for gate in gates], evaluator.gpu, files, saved
+
+    async def test_a_new_sandbox_gives_the_verdict(self):
+        report, requests, gpu, files, _ = await self.evaluate(False, True)
+        self.assertEqual((report['correct'], report['evaluated_by']), (True, 'gpu'))
+        self.assertEqual(requests, [0, 1])  # no check ran in the unseeded one
+        gpu.assert_awaited_once()
+        self.assertEqual(files, ['preflight-001-unseeded.timing.json', 'preflight-001.timing.json'])
+
+    async def test_a_second_unseeded_sandbox_leaves_the_kernel_ungraded_and_says_the_fault_is_ours(self):
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        report, requests, gpu, _, saved = await self.evaluate(False, False)
+        self.assertEqual((report['failure_kind'], report['evaluated_by'], report['correct']), ('cpu_check_sandbox', 'cpu_gate', False))
+        self.assertEqual(requests, [0, 0])
+        gpu.assert_not_called()  # a GPU failure would be -1 for a kernel that the CPU checks never saw
+        self.assertIsNone(failure_credit(report))
+        self.assertIn('manifest hash mismatch', saved['error'])
+        for version in ('v9', 'v10', 'v11'):
+            shown = tool_result(report, 1, None, messages=version, next_steps='v2')
+            self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'cpu_check'))
+            self.assertEqual(shown['message'], 'The evaluation system could not set up the sandbox of its CPU safety checks, so they '
+                             'did not run. This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
+                             'was not graded.')
+            self.assertEqual(shown['next_step'], 'No verdict was reached. This outcome can differ between evaluations of the same kernel.py.')
+            self.assertNotIn('manifest', json.dumps(shown))
+
+    async def test_a_validation_may_ask_for_cold_sandboxes(self):
+        report, requests, _, _, _ = await self.evaluate(False, runtime={'backend': 'enroot', 'numsim_prebuilt': False})
+        self.assertEqual((report['correct'], requests), (True, [1]))
+
+
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
 

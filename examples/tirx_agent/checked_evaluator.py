@@ -172,6 +172,19 @@ class CheckerOutputOverflow(Exception):
         self.sizes, self.stdout, self.stderr = sizes, stdout, stderr
 
 
+class UnseededGateSandbox(Exception):
+    """A CPU-gate sandbox started without the prebuilt simulator cache that every sandbox gets (enroot_worker.seed_build_cache):
+    a fault of the node or the image. Its checks would build the simulator first, or fail on it, whatever the kernel is."""
+
+
+def _require_prebuilt(env, runtime):
+    """Raises UnseededGateSandbox for a started sandbox without the cache, unless the runtime asks for cold ones (a validation)."""
+    ready = getattr(env, 'ready', None)
+    seed = ready.get('numsim_prebuilt') if isinstance(ready, dict) else None
+    if runtime.get('numsim_prebuilt', True) is not False and isinstance(seed, dict) and not seed.get('seeded'):
+        raise UnseededGateSandbox(str(seed.get('reason') or 'no reason recorded')[:500])
+
+
 def _stopped_checks(result, repeat=False):
     """{'cpu_checks_stopped': {'unfinished': [...], 'not_started': [...]}} of a gate run that reached no verdict: the
     check that its last mark names, or, where the gate ended by itself, those that ran out of memory; {} when unknown.
@@ -295,6 +308,14 @@ class CheckedEvaluator:
             report = await self._check(source, metadata)
         except CheckerOutputOverflow as overflow:
             report = self._overflow_report(source, overflow)
+        except UnseededGateSandbox as error:
+            # Twice (_run_cpu_gate). Not in CPU_UNFINISHED: nothing was learned about the kernel, so it does not go on to the GPU.
+            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                      'failure_kind': 'cpu_check_sandbox', 'stage': 'cpu_analysis',
+                      'sha256': hashlib.sha256(source.encode()).hexdigest(),
+                      'error': f'The CPU-check sandbox had no prebuilt simulator cache, twice: {error}'}
+            (self.directory / f'preflight-{self.count:03d}.json').write_text(json.dumps(report, indent=2))
+            print(f'UNSEEDED CPU-CHECK SANDBOX (ours; the kernel is not graded): preflight-{self.count:03d}: {error}', flush=True)
         report.setdefault('evaluated_by', 'cpu_gate')
         if report.get('evaluated_by') == 'cpu_gate' and report.get('failure_kind') in CPU_UNFINISHED:
             report = await self._evaluate_unfinished(source, metadata, report)
@@ -549,6 +570,18 @@ class CheckedEvaluator:
         return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit}}
 
     async def _run_cpu_gate(self, source, stem, escalated=False):
+        """_run_gate_once, and once more in a new sandbox when the first one had no prebuilt simulator cache
+        (UnseededGateSandbox, before any check ran); the first one's files are kept as <stem>-unseeded.*."""
+        try:
+            return await self._run_gate_once(source, stem, escalated)
+        except UnseededGateSandbox as error:
+            print(f'tirx-gate-unseeded {stem.name}: {error}; one new sandbox', file=sys.stderr, flush=True)
+            for suffix in ('.timing.json', '.sandbox'):
+                if stem.with_suffix(suffix).exists():
+                    stem.with_suffix(suffix).rename(stem.with_name(f'{stem.name}-unseeded{suffix}'))
+        return await self._run_gate_once(source, stem, escalated)
+
+    async def _run_gate_once(self, source, stem, escalated=False):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124. An escalated
         run has ESCALATION_SECONDS instead of the budget and at least ESCALATION_CPUS (_gate_cpus)."""
         seconds = ESCALATION_SECONDS if escalated else self.cpu_gate_seconds
@@ -572,6 +605,7 @@ class CheckedEvaluator:
                             log_dir=stem.with_suffix('.sandbox'), memory=CPU_GATE_MEMORY, workspace_size='2g',
                             command_timeout=seconds, shape=self.shape)
                     async with env:
+                        _require_prebuilt(env, runtime)
                         checked = await env.request('cpu_gate', source=source)
                     timing['exit_done'] = time.time()
                     if checked['truncated']:
