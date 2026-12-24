@@ -286,6 +286,31 @@ class CtaClassTests(unittest.TestCase):
                     self.assertEqual(gate['racecheck'], (verdict, checked))
                     self.assertEqual({mode: v for mode, (v, _) in gate.items()}, self.full(self.normalized(source)))
 
+    def test_register_math_reduces_unless_its_result_is_an_address(self):
+        for name in ('rsqrt.approx.ftz.f32', 'sqrt.rn.f32', 'lg2.approx.ftz.f32', 'neg.f32', 'abs.f32', 'log1p'):
+            call = ('txl.assign(y, T.log1p({}))' if name == 'log1p' else f'txl.ptx["{name}"](y, {{}})')
+            prelude = 'y = txl.local_scalar("float32")\n    '
+            stored = 'txl.ptx.st.shared.b16(s.ptr_to([tid]), txl.cast(txl.cast(y, "int32"), "uint16"))'
+            of_thread, of_cta = (call.format(f'txl.cast({v} + 1, "float32")') for v in ('tid', 'cta'))
+            for case, changes, classes in (
+                    ('a value of the thread', {'PRELUDE': prelude + of_thread,
+                                               'EXTRA': 'txl.cuda.cta_sync()\n        ' + stored}, 1),
+                    # A value of the CTA index: no two CTAs do the same work.
+                    ('a value of the CTA index', {'PRELUDE': prelude + of_cta,
+                                                  'EXTRA': 'txl.cuda.cta_sync()\n        ' + stored}, None),
+                    ('a global row', {'PRELUDE': prelude + of_thread,
+                                      'ROW': 'cta * 8 + (txl.cast(y, "int64") & 1)'}, None)):
+                with self.subTest(name=name, case=case):
+                    source = 'from tvm_tirx.script import tirx as T\n' + kernel(**changes)
+                    try:
+                        found = analyze_ctas(self.normalized(source))['classes']
+                    except CtaRefuse:
+                        found = None
+                    self.assertEqual(found, classes)
+                    gate, full = self.gate(source), self.full(self.normalized(source))
+                    self.assertEqual({mode: verdict for mode, (verdict, _) in gate.items()}, full)
+                    self.assertEqual({count for _, count in gate.values()}, {classes})
+
     def test_a_prefetch_is_a_bounded_read(self):
         prefetch = 'txl.ptx["cp.async.bulk.prefetch.L2.global"]({}, {})'
         for name, address, size, checked in (

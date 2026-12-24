@@ -583,7 +583,7 @@ SEARCH_MARGIN = 4
 # atomics and reductions, cluster launch control, thread_rank and anything else that reads the
 # launch or reaches another CTA.
 _PURE = {
-    'tirx.reinterpret', 'prim.if_then_else', 'prim.exp', 'prim.exp2', 'prim.log', 'prim.log2',
+    'tirx.reinterpret', 'prim.if_then_else', 'prim.exp', 'prim.exp2', 'prim.log', 'prim.log2', 'prim.log1p',
     'prim.sqrt', 'prim.rsqrt', 'prim.tanh', 'prim.erf', 'prim.pow', 'prim.fabs', 'prim.floor',
     'prim.ceil', 'prim.round', 'prim.nearbyint', 'prim.sigmoid', 'prim.fma', 'tirx.cuda.uint_as_float',
 }
@@ -597,7 +597,8 @@ _ALLOWED = _PURE | {
     # register arithmetic and conversion
     'tirx.ptx.add', 'tirx.ptx.sub', 'tirx.ptx.mul', 'tirx.ptx.fma', 'tirx.ptx.and',
     'tirx.ptx.or', 'tirx.ptx.xor', 'tirx.ptx.shl', 'tirx.ptx.shr', 'tirx.ptx.max', 'tirx.ptx.min',
-    'tirx.ptx.div_f', 'tirx.ptx.rcp', 'tirx.ptx.ex2', 'tirx.ptx.cvt', 'tirx.ptx.cvt_bf16x2_f32',
+    'tirx.ptx.div_f', 'tirx.ptx.rcp', 'tirx.ptx.sqrt', 'tirx.ptx.rsqrt', 'tirx.ptx.lg2', 'tirx.ptx.neg',
+    'tirx.ptx.abs_f', 'tirx.ptx.ex2', 'tirx.ptx.cvt', 'tirx.ptx.cvt_bf16x2_f32',
     'tirx.ptx.cvt_bf16x2_f8x2', 'tirx.ptx.cvt_f16x2_f8x2', 'tirx.ptx.mov', 'tirx.ptx.mov_pack_b32x2',
     'tirx.ptx.mov_unpack_b16x2', 'tirx.ptx.mov_unpack_b32x2', 'tirx.ptx.prmt', 'tirx.ptx.add_int',
     'tirx.ptx.sub_int', 'tirx.ptx.mul_int', 'tirx.ptx.mad_int',
