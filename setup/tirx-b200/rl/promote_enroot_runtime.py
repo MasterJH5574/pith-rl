@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from examples.tirx_agent.task_registry import (controls, gate_file_pins, get_task, knowledge_base, shape_controls, shape_file_pins,  # noqa: E402
                                                task_file_pins, task_masks, tasks as registry_tasks)
+from validate_tirx_runtime import FAULTS  # noqa: E402
 
 
 def main():
@@ -24,8 +25,7 @@ def main():
     root = Path(args.rootfs).resolve(strict=True)
     results = json.loads(Path(args.results).read_text())
     # The checker controls, and the reference kernel of every task (and non-default shape) that has one.
-    expected = {'safe-shared', 'race', 'barrier', 'bounds', 'bad-api', 'source-contract',
-                'wrong-numerics', *controls(), *(f'{task}_{shape}' for task, shape in shape_controls())}
+    expected = {'safe-shared', 'equal-writes', *FAULTS, 'wrong-numerics', *controls(), *(f'{task}_{shape}' for task, shape in shape_controls())}
     if not results.get('passed') or set(results['controls']) != expected:
         raise RuntimeError('All CPU controls must pass before promotion')
     if results['rootfs'] != str(root):
