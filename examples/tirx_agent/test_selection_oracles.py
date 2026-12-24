@@ -447,18 +447,19 @@ class RopeKvAppendTests(SelectionContract, unittest.TestCase):
                 self.assertIn(o.MAXL, (inputs['POS'] + new)[new > 0])  # the last position is written
                 self.assertIn(0, new)
 
-    def test_the_visible_case_rejects_wrong_ends_of_the_last_sequence(self):
+    def test_the_visible_case_rejects_wrong_ends_of_a_sequence(self):
         """Kernels that work sequence by sequence and write only positions below MAXL."""
         o = self.oracle
 
-        def kernel(end=None, sequences=o.B, limit=o.MAXL):
+        def kernel(end=None, sequences=o.B, limit=o.MAXL, most=o.T):
             def run(state):
                 offsets, cache = state['OFFSETS'].astype('int64').copy(), state['KV_CACHE'].copy()
                 offsets[-1] = end or offsets[-1]
                 token = np.arange(offsets[sequences])
                 b = np.repeat(np.arange(sequences), np.diff(offsets[:sequences + 1]))
                 position = state['POS'][b] + token - offsets[b]
-                b, token, position = (x[position < limit] for x in (b, token, position))
+                kept = (position < limit) & (token - offsets[b] < most)
+                b, token, position = (x[kept] for x in (b, token, position))
                 page, row = state['PAGE_TABLE'][b, position // o.PAGE], position % o.PAGE
                 k = state['K_NEW'][token].astype(F32)
                 cos, sin = (state['ROPE'][position, None, :, i] for i in (0, 1))
@@ -470,7 +471,8 @@ class RopeKvAppendTests(SelectionContract, unittest.TestCase):
         self.assertTrue(self.numsim_check(kernel())['ok'])
         for name, wrong in (('padding appended to the last sequence', {'end': o.T}),
                             ('last sequence skipped', {'sequences': o.B - 1}),
-                            ('last position dropped', {'limit': o.MAXL - 1})):
+                            ('last position dropped', {'limit': o.MAXL - 1}),
+                            ('at most 2048 new tokens per sequence', {'most': 2048})):
             with self.subTest(kernel=name):
                 self.assertFalse(self.numsim_check(kernel(**wrong))['ok'])
 
