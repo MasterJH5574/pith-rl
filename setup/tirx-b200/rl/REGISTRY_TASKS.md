@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention, MXFP8/NVFP4 GEMM, variable-length GQA prefill)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention, MXFP8/NVFP4 GEMM, variable-length GQA prefill, MLA decode)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -298,13 +298,36 @@ next to multiples of 64 and 128. The timed case (last) has fixed lengths (`TIMED
 17, 449, 128); only its values are seeded. The rejected stand-ins are listed in `GqaVarlenPrefillTests`.
 Control: gqa_causal_prefill's with a first key per row, 512 CTAs. No library kernel is masked, and
 two are close: tirx_kernels/attention/flash_attention2.py has this contract in FP16 (causal ragged prefill with
-query and key offsets, mma.sync), and the FlashAttention-4 port, which gqa_causal_prefill masks, handles
+query and key offsets, mma.sync), and the FlashAttention-4 port handles
 equal-length causal prefill. A pass may therefore measure porting; see what an episode opened.
 CU_SEQLENS steers the control's masks and, in other kernels, their loops. The sync and race checks see it as
 zeros until ruihang/check-control-inputs is merged; do not train on the task before that.
 On that branch the control is clean under both checks with the real offsets, and NumSim passes all 11 cases with
 at most 0.33 of the tolerance. Four one-line changes of it (offsets ignored, no first key, one key too many, one
-first key per 128 rows) fail NumSim with 18-48% of the output wrong.
+first key per 128 rows) fail NumSim with 18-48% of the output wrong. Production gate on fs-mbz-cpu-003, 4 CPUs of a
+busy node, one run (5493622): 271 s.
+
+MLA decode (`mla_decode`, `mla_decode_bf16_b200_16_128_512_64_p64_v1`, December 23, `cpu_only`): one token for
+16 sequences, 128 heads, over a paged latent cache (576 pages of 64 positions, 512 content and 64 positional
+channels, BF16) with an int32 page table and lengths 256..4096. The buffers and the scale 1/sqrt(128 + 64) are
+those of FlashInfer's BatchMLAPagedAttentionWrapper (q_nope, q_pe, ckv_cache, kpe_cache): the value is the
+content part of the key and all heads share the cache. Content and positions are separate buffers for that
+reason, not one 576-channel tensor.
+Tolerance: attention_oracle's rule with D = 576; Torch float32 uses at most 0.18 of it. Oracle CPU per request
+at 2 BLAS threads: 14 s, 20 s with Torch on the CPU. Rows past a length and unused pages hold +-1024. The timed
+case (last) has paged_gqa_decode's fixed lengths; its values and page order are seeded. The rejected stand-ins
+are listed in `MlaDecodeTests`.
+Control: one CTA per sequence and half of the output channels, tcgen05 with 32-key tiles.
+The library's MLA kernels (tirx_kernels/mla/mla_dsv4_multishape.py, ported/flashmla/) are sparse attention and
+stay visible.
+KV_LEN and PAGE_TABLE steer every loop. The sync and race checks see them as zeros until
+ruihang/check-control-inputs is merged, so they skip those loops; do not train on the task before that.
+On that branch the control is clean under both checks with the real lengths and pages, and NumSim passes all 9
+cases with at most 0.18 of the tolerance. On zeros the checks report reads of the control's never-written
+accumulators (verdict review), so measure its gate time on that branch. Four changes of the control (the last
+partial tile not masked, pages assumed consecutive, no positional channels, the scale 1/sqrt(576)) fail
+NumSim with 78-99% of the output wrong.
+Production gate with that branch on fs-mbz-cpu-003, 4 CPUs, one run (5494337): 143 s.
 
 ## 1. Task specifications and promotion (CPU)
 
