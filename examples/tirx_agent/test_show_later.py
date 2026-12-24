@@ -111,7 +111,9 @@ class SameTextTests(unittest.TestCase):
                                 str(self.root / 'gone/kernel.py'), *args, '--save', str(self.root / 'out.npz')],
                                capture_output=True, text=True, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
         state.unlink()
-        return now, ((ended.stdout, said + ended.stderr, ended.returncode), self.arrays()), True
+        first, _, printed = ended.stdout.partition('\n')
+        self.assertEqual(first, self.tool.SHOWING)
+        return now, ((printed, said + ended.stderr, ended.returncode), self.arrays()), True
 
     def test_the_text_code_and_arrays_are_those_of_the_run_itself(self):
         for later, cases in ((True, LATER), (False, NOW)):
@@ -142,7 +144,7 @@ class SecondSandboxTests(unittest.TestCase):
     def setUp(self):
         self.runner = module('remote_runner')
 
-    def compared(self, end, marks=(['comparing', 1.0],), left=50.0, arrays=None):
+    def compared(self, end, left=50.0, arrays=None):
         prepared = self.runner._Prepared()
         prepared.later = (b'state', left, 'printed before\n', 'warned\n')
         with tempfile.TemporaryDirectory() as directory:
@@ -151,8 +153,7 @@ class SecondSandboxTests(unittest.TestCase):
                 (box.workspace / self.runner.ARRAYS).parent.mkdir(parents=True, exist_ok=True)
                 (box.workspace / self.runner.ARRAYS).write_bytes(arrays)
             launch = mock.Mock(side_effect=end) if isinstance(end, Exception) else mock.Mock(return_value=(end, box))
-            with mock.patch.object(self.runner, '_launch', launch), \
-                    mock.patch.object(self.runner, '_sandbox_marks', return_value=[list(m) for m in marks]):
+            with mock.patch.object(self.runner, '_launch', launch):
                 found = self.runner.compare_case({}, prepared, ['kernel.py', '--show', 'X'])
         found.pop('case_marks')
         self.assertIsNone(prepared.later)
@@ -160,12 +161,15 @@ class SecondSandboxTests(unittest.TestCase):
         return found, launch
 
     def test_one_outcome_from_both_parts(self):
-        end = {'exit_code': 2, 'timed_out': False, 'stdout': 'text\n', 'stderr': 'more\n'}
+        end = {'exit_code': 2, 'timed_out': False, 'stdout': 'tirx-showing\ntext\n', 'stderr': 'more\n'}
         found, launch = self.compared(end, arrays=b'npz')
         self.assertEqual(found, {'shown': True, 'exit_code': 2, 'timed_out': False, 'stdout': 'printed before\ntext\n',
                                  'stderr': 'warned\nmore\n', 'arrays': 'bnB6'})
         self.assertEqual(launch.call_args.kwargs['timeout'], 50 + self.runner.SHOW_START_SECONDS)
         self.assertEqual(list(launch.call_args.args[1]), ['.case/' + module('run_kernel').SHOWN_LATER])
+        self.assertEqual(self.runner.SHOWING, module('run_kernel').SHOWING)
+        long = {**end, 'stdout': 'tirx-showing\n' + 'x' * 30000}  # the first line is read before the text is cut
+        self.assertEqual(self.compared(long)[0]['stdout'], 'x' * self.runner.TEXT_LIMIT)
 
     def test_the_run_hands_over_only_what_a_finished_launch_kept(self):
         for code, state, later in ((0, b'state', True), (0, None, False), (1, b'state', False), (139, b'state', False)):
@@ -191,7 +195,7 @@ class SecondSandboxTests(unittest.TestCase):
 
     def test_a_failure_of_ours_is_not_shown(self):
         end = {'exit_code': 1, 'timed_out': False, 'stdout': '', 'stderr': 'bwrap: no space'}
-        for found, _ in (self.compared(end, marks=()), self.compared(RuntimeError('no sandbox'))):
+        for found, _ in (self.compared(end), self.compared({**end, 'stdout': 'x\ntirx-showing\n'}), self.compared(RuntimeError('no sandbox'))):
             self.assertEqual(list(found), ['case_error'])
 
     def test_the_model_reads_the_same_text(self):
@@ -204,10 +208,16 @@ class SecondSandboxTests(unittest.TestCase):
         read = lambda envelope: runner.describe(envelope, {'status': 'COMPLETED'}, 1)
         run = {'step': 'run', 'exit_code': 0, 'timed_out': False, 'stdout': '', 'stderr': '', 'shown_later': True}
         for end in ({'exit_code': 0, 'timed_out': False}, {'exit_code': 2, 'timed_out': False}, {'exit_code': 1, 'timed_out': False},
-                    {'exit_code': None, 'timed_out': True}, {'exit_code': -24, 'timed_out': False}, {'exit_code': 137, 'timed_out': False}):
+                    {'exit_code': None, 'timed_out': True}, {'exit_code': -24, 'timed_out': False}, {'exit_code': 137, 'timed_out': False},
+                    {'exit_code': 139, 'timed_out': False}):
             part = {**end, 'stdout': 'text\n', 'stderr': 'said\n'}
             merged = gpu_run.rendered_outcome({'run': run, 'rendered': {'shown': True, **part}}, {'status': 'COMPLETED'})
-            self.assertEqual(read(merged), read({'step': 'run', **part}))
+            now, code = read({'step': 'run', **part})
+            # Only a stop differs: the launch had finished.
+            now = now.replace('run_kernel: the GPU launch was stopped at its time limit; the kernel may not terminate.',
+                              gpu_run.EXPRESSIONS_STOPPED).replace('the GPU launch process ended', 'the expression process ended')
+            self.assertEqual(read(merged), (now, code))
+            self.assertEqual(gpu_run.EXPRESSIONS_STOPPED in now, end['exit_code'] in (None, -24, 137))
         for rendered in ({'case_error': 'x'}, None):
             text, code = read(gpu_run.rendered_outcome({'run': run, 'rendered': rendered}, {'status': 'COMPLETED'}))
             self.assertEqual((text.splitlines()[1:], code), ([gpu_run.NOT_SHOWN], 0))

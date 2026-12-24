@@ -130,6 +130,9 @@ NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outp
 # The same for a run whose --save-only, --expect and --show are evaluated after it (remote_runner._show_later).
 NOT_SHOWN = ('run_kernel: the launch finished, but its results could not be shown because of a problem in the GPU service; '
              'this says nothing about the kernel.')
+# A limit ended such an evaluation (its outcome has 'shown'): the launch had finished, so the kernel terminates.
+EXPRESSIONS_STOPPED = ('run_kernel: the GPU launch finished; evaluating the expressions of --save-only, --expect and --show was '
+                       'stopped at the run\'s time limit.')
 
 
 def first_device_error(tool, found):
@@ -777,10 +780,11 @@ class GpuRunner:
             return header + f'\nrun_kernel: the GPU request failed: {message[:500]}', 1
         stdout, said = envelope.get('stdout', ''), envelope.get('stderr', '')
         stderr = STAGE_NOTES.sub('', said)
-        what = 'compile' if envelope.get('step') == 'compile' else 'GPU launch'
+        what = 'compile' if envelope.get('step') == 'compile' else 'expression' if envelope.get('shown') else 'GPU launch'
         # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
         # than the run's time limit: the same outcome, so the same text.
         stopped = (compile_stopped('run_kernel', said) if what == 'compile' else
+                   EXPRESSIONS_STOPPED if what == 'expression' else
                    f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         if envelope.get('timed_out') or envelope.get('launch_deadline'):
             text = stopped

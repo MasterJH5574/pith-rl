@@ -155,6 +155,7 @@ def _user_files(manifest):
 
 
 SHOWN_LATER = 'shown.pickle'            # in CASE: run_kernel.SHOWN_LATER
+SHOWING = 'tirx-showing'                # run_kernel.SHOWING
 SHOW_START_SECONDS = 5                  # allowed to the second sandbox's start, beyond the run's time limit
 READY_SECONDS = 120
 CANARY_SECONDS = 60
@@ -600,20 +601,21 @@ def compare_case(trusted, prepared, args):
 
 def _show_later(trusted, prepared, args):
     """compare_case for a shown_later run: its outcome's stdout, stderr, end and arrays, as if one process had made
-    them. Without 'shown' when the sandbox never came to the model's expressions: a failure of ours."""
+    them. Without 'shown' when the sandbox never came to the model's expressions (run_kernel's first line, SHOWING, is
+    missing; nothing of the model's runs before it): a failure of ours."""
     import base64
     (state, left, stdout, stderr), prepared.later = prepared.later, None
     started = _time.monotonic()
     try:
         result, box = _launch(trusted, {CASE + '/' + SHOWN_LATER: state}, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args],
-                              gpu=False, timeout=max(0, left) + SHOW_START_SECONDS)
+                              gpu=False, timeout=max(0, left) + SHOW_START_SECONDS, text_limit=1 << 40)  # cut below
         try:
-            marks = _sandbox_marks(box, started)
-            if not any(name == 'comparing' for name, _ in marks):
+            first, _, printed = result['stdout'].partition('\n')
+            if first != SHOWING:
                 found = {'case_error': f'exit {result["exit_code"]}: {result["stderr"]}'[-500:]}
             else:
                 found = {'shown': True, 'exit_code': result['exit_code'], 'timed_out': result['timed_out'],
-                         'stdout': (stdout + result['stdout'])[-TEXT_LIMIT:], 'stderr': (stderr + result['stderr'])[-TEXT_LIMIT:]}
+                         'stdout': (stdout + printed)[-TEXT_LIMIT:], 'stderr': (stderr + result['stderr'])[-TEXT_LIMIT:]}
                 arrays = box.workspace / ARRAYS
                 if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
                     found['arrays'] = base64.b64encode(arrays.read_bytes()).decode()

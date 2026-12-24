@@ -984,6 +984,7 @@ def gpu_stage(options, entry, params, host, values, printer):
 
 SHOWN_LATER = 'shown.pickle'            # in OUT: what the compare stage needs to finish a run's text
 SHOWN_LIMIT = 256 * 1024**2
+SHOWING = 'tirx-showing'               # the compare stage's first line, before any of the model's code
 # An expression with one of these may use the GPU's libraries, files, or this process beyond its values.
 NOT_LATER = re.compile(r'torch|cuda|tvm|tirx|import|exec|eval|compile|open|load|save|file|memmap|globals|locals|vars|__|'
                        r'seterr|set_|setbuf|ctypes|testing|\blib\b')
@@ -1041,7 +1042,6 @@ def shown_later(directory, printer):
         array.flags.writeable = flag
     np.random.set_state(state)
     random.setstate(python_state)
-    _mark('comparing')
     return given, before, outputs, changed
 
 
@@ -1623,6 +1623,7 @@ def main(argv=None, stdout=None):
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
         if resumed:
             given, before, outputs, previews = shown_later(options.compiled, printer)
+            print(SHOWING, file=stdout, flush=True)
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
         elif options.stage == 'compare':
             # The rest of a --task-case run, in a sandbox without the GPU once the launch gave it up.
