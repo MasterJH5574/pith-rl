@@ -470,6 +470,44 @@ class RaceOrderTests(HarnessTool):
         self.assertNotIn('fence.proxy.async', text)
         self.assertNotIn('wait until', ORDERS['store, then tcgen05.cp'])
 
+    def test_a_bulk_copy_from_shared_memory_completes_through_its_group(self):
+        group = '(in the thread that issued it: cp.async.bulk.commit_group, then cp.async.bulk.wait_group)'
+        load = ('cp_async_bulk_g2s_cta', 'cp_async_bulk_tensor_g2s_cluster_multicast16', 'cp_async_bulk_s2c')
+        store = ('cp_async_bulk_s2g', 'cp_async_bulk_tensor_s2g', 'cp_reduce_async_bulk_s2g_f32_noftz')
+        for op in load + store:
+            kind, other = ('write', 'read') if 'g2s' in op else ('read', 'write')
+            generic = self.side('ld' if other == 'read' else 'st', other, 0, 2)
+            name = f'the {kind} by {"cp.reduce.async.bulk" if "reduce" in op else "cp.async.bulk"}'
+            for warp in (0, 1):  # one warp issued both, or two warps did
+                with self.subTest(op=op, warp=warp):
+                    text = self.order('missing_proxy_bridge', self.side(op, kind, warp, 1), generic)
+                    self.assertIn(f'wait until {f"the {kind}" if warp else name} has completed '
+                                  + (group if op in store else '(the mbarrier it signals)')
+                                  + ', which includes the proxy fence, then ', text)
+                    self.assertEqual('mbarrier it signals' in text, op in load)
+                    self.assertEqual('wait_group' in text, op in store)
+                    self.assertLessEqual(len(text + ff.RECHECK['racecheck']), 1024)
+        text = self.order('missing_proxy_bridge', self.side('cp_async_bulk_tensor_s2g', 'read', 0, 1), self.side('st', 'write', 0, 2))
+        self.assertIn('An order it accepts: wait until', text)  # the wait is not in the thread of the write
+        self.assertIn('then synchronize with the thread of the write by st if it is another one, then the write by st.', text)
+        text = self.order('missing_proxy_bridge', self.side('cp_async_bulk_tensor_s2g', 'read', 1, 1), self.side('st', 'write', 0, 2))
+        self.assertIn('if the read needs this write, in the thread of the write, `fence.proxy.async.shared::cta`, then', text)
+        # The texts for one proxy name the completion of each copy too.
+        sides = self.side('cp_async_bulk_tensor_s2g', 'read', 0, 1), self.side('cp_async_bulk_tensor_g2s_cta', 'write', 1, 2)
+        self.assertIn(f'from its completion {group} to the write by', self.order('async_lifetime_not_drained', *sides[:1], self.side(
+            'cp_async_bulk_tensor_g2s_cta', 'write', 0, 2)))
+        text = self.order('missing_inter_actor_sync', *sides)
+        self.assertIn(f'The read by cp.async.bulk is asynchronous: if it comes first, the missing order is from its completion {group},', text)
+        self.assertIn('The write by cp.async.bulk is asynchronous: if it comes first, the missing order is from its completion '
+                      '(the mbarrier it signals),', text)
+
+    def test_an_access_without_a_named_operation_is_named_by_its_kind(self):
+        for warp, seq in ((0, 1), (1, 1)):
+            for op, kind, other in (('cp_async_bulk_tensor_s2g', 'read', 'write'), ('cp_async_bulk_tensor_g2s_cta', 'write', 'read')):
+                text = self.order('missing_proxy_bridge', self.side('new_operation', other, warp, seq), self.side(op, kind, 0, 2))
+                self.assertIn(f'wait until the {other} has completed, if it is asynchronous, then `fence.proxy.async', text)
+                self.assertNotIn('wait until it has', text)
+
     def test_the_first_shown_finding_decides_and_is_named_when_others_differ(self):
         store, copied = RACES['store, then tcgen05.cp'], RACES['copy not finished']
         for findings, first in (([store, copied, copied], ORDERS['copy not finished']),

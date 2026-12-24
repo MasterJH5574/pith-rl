@@ -25,7 +25,7 @@ from .kcoral_evaluator import trusted_files
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / 'setup/tirx-b200'
-REGISTRY_TASKS = [name for name in task_registry.tasks() if name not in task_registry.LEGACY_TASKS]
+REGISTRY_TASKS = list(task_registry.tasks())
 
 
 def load(path, name):
@@ -57,11 +57,10 @@ class JudgeTablesTests(unittest.TestCase):
         self.assertLessEqual(entries, self.executor.ENTRIES)
         self.assertLessEqual(files | {'kernel.py'}, self.executor.ALLOWED)
         self.assertEqual(self.launcher.ENTRIES, self.executor.ENTRIES)
-        legacy = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'}
-        self.assertEqual(self.executor.ENTRIES - legacy, entries - legacy)
+        self.assertEqual(self.executor.ENTRIES, entries | {'probe_worker.py'})
         self.assertEqual(self.executor.REGISTRY_ENTRIES, self.worker.REGISTRY_ENTRIES)
         registry_files = set()
-        for name in REGISTRY_TASKS:
+        for name in task_registry.tasks():
             registry_files |= set(task_registry.get_task(name).trusted_files)
         self.assertEqual(self.executor.REGISTRY_FILES, registry_files)
 
@@ -69,7 +68,7 @@ class JudgeTablesTests(unittest.TestCase):
         for task in task_registry.tasks().values():
             for shape in task.shapes.values():
                 with self.subTest(task=task.name, shape=shape.label):
-                    self.assertEqual(self.executor._expected_artifacts(shape.worker), set(shape.artifacts))
+                    self.assertEqual(set(self.executor.ARTIFACTS), set(shape.artifacts))
 
 
 class FakeParam:
@@ -185,16 +184,9 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 self.assertEqual(numsim['report']['case'], oracle.numsim_case()[0])
                 self.assertEqual((wrong['status'], wrong['failure_kind']), ('failed', 'numerical_mismatch'))
 
-    def test_gemm_and_attention_never_read_the_registry(self):
-        for task in task_registry.LEGACY_TASKS + ('',):
-            with self.subTest(task=task), self.tool('silu_and_mul', self.correct) as tool, \
-                    mock.patch.dict(os.environ, {'TIRX_TASK': task}):
-                tool.TASKS = Path('/nonexistent')
-                self.assertIsNone(tool.registry_task())
-
     def test_unknown_or_malformed_task_is_an_error(self):
         with self.tool('silu_and_mul', self.correct) as tool:
-            for task in ('conv', '../gemm', 'Gemm'):
+            for task in ('', 'conv', '../gemm', 'Gemm'):
                 with self.subTest(task=task), mock.patch.dict(os.environ, {'TIRX_TASK': task}), \
                         self.assertRaises((RuntimeError, FileNotFoundError)):
                     tool.registry_task()
@@ -208,11 +200,6 @@ class TaskMountTests(unittest.TestCase):
         return load(Path(__file__).with_name('enroot_worker.py'), 'enroot_worker_under_test')
 
     def test_mounts_cover_each_task_file_oracle_and_guide(self):
-        # GEMM and attention keep their task files in the image but mount their own guide (the image
-        # no longer carries GEMM.md or ATTENTION.md).
-        for task, guide in (('gemm', 'GEMM.md'), ('attention', 'ATTENTION.md')):
-            self.assertEqual(task_registry.task_mounts(task), {f'/opt/tirx-docs/{guide}': BASE / 'docs' / guide})
-            self.assertTrue((BASE / 'docs' / guide).is_file())
         for task in REGISTRY_TASKS:
             spec = task_registry.get_task(task)
             mounts = task_registry.task_mounts(task)
@@ -279,17 +266,8 @@ class TaskMountTests(unittest.TestCase):
 
     def test_worker_mounts_exactly_the_pinned_bytes(self):
         worker = self.worker()
-        self.assertEqual(worker.task_specification('gemm', {}), ({}, None))
-        self.assertEqual(worker.task_specification('attention', {}), ({}, '/opt/tirx-docs/ATTENTION.md'))
-        for task, guide in (('gemm', '/opt/tirx-docs/GEMM.md'), ('attention', '/opt/tirx-docs/ATTENTION.md')):
-            pins = task_registry.task_file_pins([task])[task]
-            self.assertEqual(set(pins), {guide})
-            self.assertEqual(worker.task_specification(task, pins, root=BASE),
-                             ({guide: (BASE / pins[guide]['source']).read_bytes()}, guide))
-            bad = {guide: {**pins[guide], 'sha256': '0' * 64}}
-            for wrong in (bad, {**pins, '/opt/tirx-docs/X.md': pins[guide]}):
-                with self.subTest(task=task, pins=wrong), self.assertRaises(RuntimeError):
-                    worker.task_specification(task, wrong, root=BASE)
+        with self.assertRaisesRegex(RuntimeError, 'pins no specification files'):
+            worker.task_specification('gemm', {})
         for task in REGISTRY_TASKS:
             pins = task_registry.task_file_pins([task])[task]
             files, guide = worker.task_specification(task, pins, root=BASE)
@@ -357,7 +335,7 @@ class TaskMountTests(unittest.TestCase):
                 '--mount', f'{image}/venv:/opt/venv:none:rbind,ro,nosuid,nodev',
                 '--mount', '/entry.py:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev'])
             self.assertFalse(any('x-create' in m for m in mounts))
-            # GEMM pins no task files: the task directories are still views without the leftovers.
+            # Without any verified file the task directories are still views without the leftovers.
             gemm = Path(directory) / 'gemm-view'
             worker.opt_view(image, gemm, {}, {'tirx-exec.py': '/entry.py'})
             self.assertEqual(sorted(p.name for p in (gemm / 'tirx-docs').iterdir()), ['GEMM.md', 'tirx-wiki'])
@@ -489,7 +467,8 @@ class TaskMountTests(unittest.TestCase):
 
     def test_enroot_environment_passes_the_gate_pins(self):
         from .enroot_environment import EnrootEnvironment
-        runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}},
+        runtime = {'validated': True, 'runtime_id': 'x', 'task_files': {'gemm': {'/opt/a': {}}},
+                   'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}},
                    'python': sys.executable, 'gate_files': task_registry.gate_file_pins(),
                    'task_masks': task_registry.task_masks(['gemm'])}
         captured = {}
@@ -615,7 +594,8 @@ class TaskMountTests(unittest.TestCase):
         # with the command limit, so the model's observation keeps exactly its fields.
         from .enroot_environment import EnrootEnvironment
         import asyncio
-        runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}}}
+        runtime = {'validated': True, 'runtime_id': 'x', 'task_files': {'gemm': {'/opt/a': {}}},
+                   'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}}}
         env = EnrootEnvironment('img', task='gemm', runtime=runtime, command_timeout=220)
         replies = [{'exit_code': 137, 'timed_out': False, 'truncated': False, 'stdout': b'', 'stderr': 'Killed\n',
                     'numsim_cache': {}, 'worker_cpu_seconds': {'user': 214.25, 'system': 6.5}},
@@ -732,13 +712,14 @@ class TaskMountTests(unittest.TestCase):
     def test_enroot_environment_refuses_a_task_the_executor_lacks_or_does_not_pin(self):
         from .enroot_environment import EnrootEnvironment
         from .environment import SandboxInfrastructureError
-        runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}}}
+        runtime = {'validated': True, 'runtime_id': 'x', 'task_files': {'gemm': {'/opt/a': {}}},
+                   'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}}}
         with self.assertRaisesRegex(SandboxInfrastructureError, 'silu_and_mul'):
             EnrootEnvironment('img', task='silu_and_mul', runtime=runtime)
         runtime['tasks']['silu_and_mul'] = {'source_image': 'img', 'rootfs': '/r'}
         with self.assertRaisesRegex(SandboxInfrastructureError, 'does not pin'):
             EnrootEnvironment('img', task='silu_and_mul', runtime=runtime)
-        runtime['task_files'] = task_registry.task_file_pins(['silu_and_mul'])
+        runtime['task_files'] |= task_registry.task_file_pins(['silu_and_mul'])
         EnrootEnvironment('img', task='silu_and_mul', runtime=runtime)
         EnrootEnvironment('img', task='gemm', runtime=runtime)
 
@@ -752,8 +733,6 @@ class TaskMountTests(unittest.TestCase):
             spec = task_registry.get_task(task)
             guide = (BASE / 'docs' / spec.sandbox['docs']).read_text()
             self.assertIn(f"`{spec.entry}({', '.join(spec.parameters)})`", guide)
-            # Not a copy of the legacy attention task's guide.
-            self.assertNotIn('`attention(Q, K, V, O)`', guide)
             self.assertNotIn('max(0,i-16)', guide)
 
 

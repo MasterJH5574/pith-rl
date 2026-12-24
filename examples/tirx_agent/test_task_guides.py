@@ -13,7 +13,7 @@ BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 SPEC = importlib.util.spec_from_file_location('build_task_guides', BASE / 'rl/build_task_guides.py')
 guides = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guides)
-REGISTRY_TASKS = [task for task in task_registry.tasks() if task not in task_registry.LEGACY_TASKS]
+REGISTRY_TASKS = list(task_registry.tasks())
 
 
 def contract():
@@ -130,12 +130,10 @@ class TaskGuideTests(unittest.TestCase):
                 c.validate(source)
 
     def test_inline_guides_state_the_routes_the_contract_denies(self):
-        """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM and attention
-        guides) state the contract's rules as rendered from it, and that only /workspace persists."""
+        """The guides without guide_factory (the v12i guide, guide_layout) state the contract's rules as rendered from it, and that only /workspace persists."""
         c = contract()
         texts = {(task, options): guides.build(guides.parse(task), options)
                  for task in REGISTRY_TASKS for options in ((), ('guide_layout',))}
-        texts.update({(name, ()): (BASE / 'docs' / name).read_text() for name in ('GEMM.md', 'ATTENTION.md')})
         for key, text in texts.items():
             with self.subTest(key=key):
                 stated_routes(text, c)

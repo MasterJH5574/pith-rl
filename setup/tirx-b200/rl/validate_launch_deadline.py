@@ -262,14 +262,9 @@ async def main():
         with the GPU check passed, each request's lease under 60 s"""
         return stopped_at_deadline(seen)
 
-    def unstaged_check(seen):
-        """correct, with no deadline (GEMM and attention have no staged measure, so no deadline)"""
-        return seen['correct'] is True and seen['launch_deadline_seconds'] is None
-
     if 'a' in only:
         for name, task, source in [*correct, *slowest]:
-            staged = 'task_worker.py' in get_task(task).trusted_files
-            await case('a', name, task, source, correct_check if staged else unstaged_check)
+            await case('a', name, task, source, correct_check)
         # Proven bytes: the same control again in one evaluator; the second request has no deadline.
         task = 'silu_and_mul'
         directory = output / 'a' / f'proven_{task}'

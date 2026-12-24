@@ -50,7 +50,8 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
     def test_enroot_sandbox_cpus_follow_runtime_and_are_bounded(self):
         from .enroot_environment import EnrootEnvironment
         prepared = {'source_image': 'img', 'rootfs': '/rootfs'}
-        runtime = {'validated': True, 'runtime_id': 'test', 'tasks': {'gemm': prepared}}
+        runtime = {'validated': True, 'runtime_id': 'test', 'tasks': {'gemm': prepared},
+                   'task_files': {'gemm': {'/opt/a': {}}}}
         self.assertEqual(EnrootEnvironment('img', task='gemm', runtime=runtime).cpus, 2)
         self.assertEqual(EnrootEnvironment('img', task='gemm', runtime={**runtime, 'sandbox_cpus': 8}).cpus, 8)
         for unsupported in (1, 3, 16):
@@ -62,6 +63,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             runtime = {'validated': True, 'runtime_id': 'test', 'python': 'python', 'sandbox_cpus': 6,
                        'state_directory': directory,
+                       'task_files': {'gemm': {'/opt/a': {}}},
                        'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/rootfs'}}}
             env = EnrootEnvironment('img', task='gemm', runtime=runtime)
             with patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
@@ -75,6 +77,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
     def placement_runtime(self, state, slots=(2, 2)):
         return {'validated': True, 'runtime_id': 'test', 'python': 'python', 'sandbox_cpus': 4, 'backend': 'enroot',
                 'state_directory': state,
+                'task_files': {'gemm': {'/opt/a': {}}},
                 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/tmp/rootfs', 'node': 'n0'}},
                 'placement': {'nodes': [
                     {'node': node, 'slots': count, 'state_directory': state} for node, count in zip(('n0', 'n1'), slots)]}}
@@ -179,7 +182,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aexit__', new=AsyncMock()), \
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.judge_prepare', new=prepare), \
                     patch.object(environment, 'acquire_node', wraps=environment.acquire_node) as acquire:
-                self.assertEqual(await build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                self.assertEqual(await build_judge_artifacts(runtime, 'img', 'gemm', {}, 'gemm_worker.py'),
                                  {'exit_code': 0})
             acquire.assert_called_once()
             self.assertEqual(environment._ACTIVE, {'n0': 0})
@@ -224,7 +227,8 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
         from .judge_build import build_judge_artifacts
         with tempfile.TemporaryDirectory() as directory:
             runtime = {'validated': True, 'backend': 'enroot', 'runtime_id': 'test', 'sandbox_cpus': 4, 'python': 'python3',
-                       'state_directory': directory, 'tasks': {'gemm': {'source_image': 'img', 'rootfs': directory}}}
+                       'state_directory': directory, 'task_files': {'gemm': {'/opt/a': {}}},
+                       'tasks': {'gemm': {'source_image': 'img', 'rootfs': directory}}}
 
             async def late(*command, **options):
                 now[0] += 1800.
@@ -237,7 +241,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(enroot_environment.time, 'time', lambda: now[0]):
                     for i, enter in enumerate((
                             lambda: enroot_environment.EnrootEnvironment('img', task='gemm', runtime=runtime).__aenter__(),
-                            lambda: build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                            lambda: build_judge_artifacts(runtime, 'img', 'gemm', {}, 'gemm_worker.py'),
                             lambda: CheckedEvaluator(Path(directory), 'img', 'url', execution_runtime=runtime)('x', {})), 1):
                         with self.assertRaisesRegex(SandboxInfrastructureError, 'Unable to create step'):
                             await enter()

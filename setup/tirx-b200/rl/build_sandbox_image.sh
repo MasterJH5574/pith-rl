@@ -73,7 +73,7 @@ python3 - "$destination/image.json" "$image" "$digest" <<'PY'
 import json, sys
 path, image, digest = sys.argv[1:]
 task = {'source_image': 'sha256:' + digest, 'rootfs': None, 'node': None}
-json.dump({'image_path': image, 'tasks': {'gemm': task, 'attention': dict(task)}}, open(path, 'w'), indent=2)
+json.dump({'image_path': image, 'tasks': {'gemm': task}}, open(path, 'w'), indent=2)
 PY
 # The same extraction (and checksum check) that localize_rootfs.py performs for runs on this node.
 rootfs=$(bash setup/tirx-b200/rl/prepare_local_rootfs.sh "$destination/image.json" | tail -n 1)

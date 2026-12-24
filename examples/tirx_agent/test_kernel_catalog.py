@@ -15,7 +15,7 @@ BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 SPEC = importlib.util.spec_from_file_location('build_kernel_catalog', BASE / 'rl/build_kernel_catalog.py')
 catalog = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(catalog)
-REGISTRY_TASKS = [task for task in task_registry.tasks() if task not in task_registry.LEGACY_TASKS]
+REGISTRY_TASKS = list(task_registry.tasks())
 
 
 class KernelCatalogTests(unittest.TestCase):

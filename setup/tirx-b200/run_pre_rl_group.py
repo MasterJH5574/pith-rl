@@ -16,10 +16,10 @@ from examples.tirx_agent.performance_reward import VERSION,group_advantages
 
 def spec(task):
     objective=task_prompt(size=128,task=task)+PHASE_NOTICE
-    return {'task':task,'task_id':'gemm_bf16_b200_open_nt_128_rc2_v6' if task=='gemm' else 'attention_bf16_b200_causal_window_128_64_17_rc2_v3',
-            'model':'/raid/catalyst/models/Qwen3.8-27B','seeds':list(range(418,425)) if task=='gemm' else list(range(401,421)),
+    return {'task':task,'task_id':'gemm_bf16_b200_open_nt_128_rc2_v6',
+            'model':'/raid/catalyst/models/Qwen3.8-27B','seeds':list(range(418,425)),
             'runtime_id':'rc2-20261112',
-            'lineage':'rc2 continuation of the remaining seven GEMM episodes. rc0 405-417 preserved; no cross-runtime group normalization. Attention is a separate new twenty-episode group.',
+            'lineage':'rc2 continuation of the remaining seven GEMM episodes. rc0 405-417 preserved; no cross-runtime group normalization.',
             'temperature':.6,'top_p':.95,'top_k':20,'first_tokens':65536,'opt_tokens':32768,
             'first_turns':48,'opt_turns':64,'context':131072,'reward':VERSION,'image':IMAGES[task],
             'task_prompt':objective,'instructions':json.loads(Path(DEFAULT_PROFILE).read_text()),'optimization_objective':OBJECTIVE}
@@ -54,7 +54,7 @@ async def collect(seed,directory,cfg,infer):
         return row
 
 async def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('task',choices=['gemm','attention']);p.add_argument('output',type=Path)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('task',choices=['gemm']);p.add_argument('output',type=Path)
     p.add_argument('--spec-only',action='store_true')
     p.add_argument('--resume',action='store_true')
     a=p.parse_args();cfg=spec(a.task)

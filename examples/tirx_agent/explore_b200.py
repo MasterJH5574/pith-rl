@@ -1,4 +1,4 @@
-"""No-starter B200 GEMM and attention rollouts with native tools and independent verification."""
+"""No-starter B200 GEMM rollouts with native tools and independent verification."""
 import argparse
 import asyncio
 import json
@@ -22,7 +22,6 @@ from . import task_registry
 
 IMAGES = json.loads((BASE / 'runtime.json').read_text())['images']
 DEFAULT_IMAGE = IMAGES['gemm']
-ATTENTION_IMAGE = IMAGES['attention']
 DEFAULT_PROFILE = str(BASE / 'profiles/provider-neutral-coding.json')
 
 
@@ -298,7 +297,7 @@ def argument_parser():
     parser.add_argument('--model', required=True)
     parser.add_argument('--task', choices=list(task_registry.tasks('active')), default='gemm')
     parser.add_argument('--size', type=int, choices=[128, 1024], default=128,
-                        help='Square GEMM size; attention has fixed sequence length 128')
+                        help='Square GEMM size')
     parser.add_argument('--instructions-json', default=DEFAULT_PROFILE,
                         help='Native system instruction text; defaults to the frozen neutral coding profile')
     parser.add_argument('--revision')

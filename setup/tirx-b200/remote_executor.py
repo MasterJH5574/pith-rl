@@ -25,7 +25,8 @@ LOADED = _time.monotonic()
 # The registry tasks' judge entries (setup/tirx-b200/tasks: each shape's worker) and their trusted
 # files. This file is uploaded with every request and imports nothing of ours, so the lists are
 # spelled out; test_registry_sandbox.py requires them to match the registry.
-REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
+REGISTRY_ENTRIES = {'gemm_worker.py', 'gemm_1024_worker.py', 'gemm_2048_worker.py',
+                    'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
                     'nvfp4_quantize_worker.py', 'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py',
                     'gqa_window_attention_worker.py', 'gqa_causal_prefill_worker.py',
                     'gqa_prefill_d256_worker.py', 'paged_gqa_decode_worker.py', 'gemm_mlp_worker.py',
@@ -37,7 +38,8 @@ REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_qu
                     'mxfp8_quantize_t512_d14336_worker.py', 'nvfp4_quantize_t512_d14336_worker.py',
                     'paged_gqa_decode_b64_hq32_hkv8_d128_p16_worker.py',
                     'gqa_window_attention_s8192_hq4_hkv1_d256_w512_worker.py', 'grouped_mxfp8_gemm_worker.py'}
-REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
+REGISTRY_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py', 'gemm_2048_reference.py',
+                  'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                   'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py', 'gdn_decode_reference.py',
                   'grouped_fp8_gemm_reference.py', 'attention_oracle.py', 'gqa_window_attention_reference.py',
                   'gqa_causal_prefill_reference.py', 'gqa_prefill_d256_reference.py', 'paged_gqa_decode_reference.py',
@@ -50,18 +52,16 @@ REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'sil
                   'mxfp8_quantize_t512_d14336_reference.py', 'nvfp4_quantize_t512_d14336_reference.py',
                   'paged_gqa_decode_b64_hq32_hkv8_d128_p16_reference.py',
                   'gqa_window_attention_s8192_hq4_hkv1_d256_w512_reference.py', 'grouped_mxfp8_gemm_reference.py'}
-ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
+ENTRIES = {'probe_worker.py'} | REGISTRY_ENTRIES
 # Runs an entry's measure step in the split measure; never an entry itself.
 LAUNCHER = 'measure_launcher.py'
 # The staged measure of a registry entry, which the launcher imports (measure_launcher.STAGED).
 STAGED = 'staged_measure.py'
-ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
-           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
+ALLOWED = {'probe_worker.py',
+           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py',
            'public_case.py', LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
-ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
-# Entries whose prepare step exports no reference library (the reference is computed in the measure).
-NO_REFERENCE_LIBRARY = {'attention_worker.py'} | REGISTRY_ENTRIES
+ARTIFACTS = ('prepare.json', 'candidate.so')
 # Where the client uploads them, relative to the request workspace.
 UPLOADS = 'prepared'
 
@@ -492,10 +492,6 @@ def _read_regular(path):
         return handle.read()
 
 
-def _expected_artifacts(entry):
-    return set(ARTIFACTS) - ({'reference.so'} if entry in NO_REFERENCE_LIBRARY else set())
-
-
 def prepare_isolated(files, entry, large_compile=False):
     """Diagnostic only, run ``cpu_only``: the worker's prepare step in a sandbox here.
 
@@ -509,7 +505,7 @@ def prepare_isolated(files, entry, large_compile=False):
     try:
         digests = {}
         if result['exit_code'] == 0:
-            for name in sorted(_expected_artifacts(entry)):
+            for name in sorted(ARTIFACTS):
                 path = box.workspace / 'artifacts' / name
                 if path.exists():
                     digests[name] = hashlib.sha256(_read_regular(path)).hexdigest()
@@ -529,7 +525,7 @@ def _stage_artifacts(entry, manifest):
     import shutil
     import tempfile
     digests = manifest['artifact_sha256']
-    if set(digests) != _expected_artifacts(entry):
+    if set(digests) != set(ARTIFACTS):
         raise RuntimeError('Unexpected prepared artifact set')
     large_compile = manifest['large_compile'] is True
     artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-prepared-'))

@@ -232,9 +232,8 @@ class BaselineTests(unittest.TestCase):
         stored=json.loads((performance_reward._SETUP/'baseline-times.json').read_text())
         self.assertEqual((stored['device_uuid'],stored['compiler_version'],stored['timer_id']),
                          (DEVICE,COMPILER,performance_reward.HARNESS_CALIBRATION['timer_id']))
-        shapes={shape.task_id for name,task in task_registry.tasks('active').items() if name!='gemm'
-                for shape in task.shapes.values()
-                if shape.task_id in performance_reward.HARNESS_CALIBRATION['tasks']}  # another shape cannot run yet
+        shapes={shape.task_id for task in task_registry.tasks('active').values() for shape in task.shapes.values()
+                if shape.task_id in performance_reward.HARNESS_CALIBRATION['tasks']}
         self.assertEqual(shapes-set(stored['tasks']),set())
         script=self.baseline_script()
         self.assertEqual(stored['source'],script.SOURCE)

@@ -540,7 +540,7 @@ def test_async_source_admits_the_authorized_groups_of_cohort_tasks(monkeypatch):
     from examples.tirx_agent.generate import TASK_IDS
     from examples.tirx_agent.one_step import BoundedGroupDataSource
 
-    rows = [Sample(prompt=task, metadata={'task': task, 'task_id': TASK_IDS[task]}) for task in ('gemm', 'attention')]
+    rows = [Sample(prompt=task, metadata={'task': task, 'task_id': TASK_IDS[task]}) for task in ('gemm', 'silu_and_mul')]
 
     class Dataset:
         samples = rows
@@ -558,7 +558,7 @@ def test_async_source_admits_the_authorized_groups_of_cohort_tasks(monkeypatch):
     args = SimpleNamespace(num_rollout=3, rollout_batch_size=1, n_samples_per_prompt=20, rollout_shuffle=False)
     source = BoundedGroupDataSource(args)
     groups = [group for _ in range(5) for group in source.get_samples(1)]
-    assert [g[0].prompt for g in groups] == ['gemm', 'attention', 'gemm']  # the next epoch wraps
+    assert [g[0].prompt for g in groups] == ['gemm', 'silu_and_mul', 'gemm']  # the next epoch wraps
     assert [g[0].group_index for g in groups] == [0, 1, 2]
     assert [s.index for g in groups for s in g] == list(range(60))
     assert source.get_samples(1) == []

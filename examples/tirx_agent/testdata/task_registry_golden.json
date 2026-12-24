@@ -393,12 +393,11 @@
  },
  "committed_jsonl_sha256": {
   "add_rmsnorm": "4bf1ccd2b4cbe8562340dc8418e1466a22404fa600fa602fa638f0f65eefc3a7",
-  "attention": "d081165ad62e0fe0837bc07173142d90c1b99dc36e4ef6ca089d5f1ad07740fe",
   "fp8_blockwise_gemm": "949f809b889330d6cd0ad03d1a4d9ae095a1eaf95b255e144634fb8e99110e94",
   "gdn_decode": "43caf801372ca0c9a30947020140e88276d76959852fdec5163d0442135809d8",
   "gdn_prefill": "c4f974ce7331c79a09cc4e7bdd90a4fc4dce875c66f601ab34a93a28cfb9ec68",
   "gdn_verify": "1c777d0856b3c640f96f2c8fe6d67b2cc8e327331a135f7594afd484e73de04a",
-  "gemm": "512b8d9e7745c53d5bb5149217ab5c41f793d1904f9c9654b802eebc27a031da",
+  "gemm": "3db845e83c33eee6f4830230f6c4d8d2ccecf4a7468808e33c0cc70418fd3dfe",
   "gemm_mlp": "a7acbf99b63e48d821ee9a4a077d264aaf0e13c135fcd4fd84796f9167e9880e",
   "gemm_swiglu": "7e24fee669ae37455ef38800094554b18253f7252db4c25c68f767961b9a950e",
   "gemv_decode": "c7c7bc7348f51d9923f984661e8ddea619ceba5714411424d31508426f5f0a28",
@@ -415,24 +414,21 @@
   "nvfp4_quantize": "c55f9be3d42ba58bb068a4b4f467b2cd1c210caa461903cf8f2294c23da3dcbe",
   "paged_gqa_decode": "770b2acfb3fc5ea986cd1205ba926b6b5fdfe5af00acada20200c82ef91fc404",
   "silu_and_mul": "ee381ad02a5710eb8be04c3945553533c7541255b72345c74b2ddd60acaffa35",
-  "tasks": "0a09cf1edb3ad22f776a77545f71c5d700d66ef6ca569820ff1065154a674069"
+  "tasks": "dad6ef961396431bfcf5509fc7ef9714998a3891bf46d9495d30457bbb0f5a55"
  },
  "default_image": {
-  "attention": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a",
   "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
  },
  "default_image_enroot": {
-  "attention": "A",
   "gemm": "G"
  },
  "generate_TASK_IDS": {
   "add_rmsnorm": "gemma_add_rmsnorm_bf16_b200_1536_4096_v3",
-  "attention": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8",
   "fp8_blockwise_gemm": "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2",
   "gdn_decode": "gdn_decode_fp32_b200_32_16_128_v2",
   "gdn_prefill": "gdn_prefill_fp32_b200_3_4096_16_128_v2",
   "gdn_verify": "gdn_verify_fp32_b200_16_4_16_128_v2",
-  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v12",
+  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v13",
   "gemm_mlp": "gemm_mlp_bf16_b200_256_8192_4096_v2",
   "gemm_swiglu": "gemm_swiglu_bf16_b200_4096_1024_2048_v2",
   "gemv_decode": "gemv_decode_bf16_b200_16_16384_4096_v2",
@@ -510,99 +506,128 @@
   "silu_and_mul_bf16_b200_768_8192_v4"
  ],
  "kcoral_evaluator": {
-  "attention/1024": "ValueError",
-  "attention/128": {
-   "hashes": {
-    "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
-    "attention_worker.py": "9c55d9692a6c8806e0bc11deed2b0c91120f928f0d48d3961c566c7426c91672",
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
-    "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
-    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
-    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
-    "public_case.py": "2e944eceb442d556334c2e639fe3db844ba93fd46851850490741666d7df6439",
-    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
-   },
-   "reference_name": "attention_reference.py",
-   "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8",
-   "trusted_dir": [
-    "attention_reference.py",
-    "attention_worker.py",
-    "exploration_contract.py",
-    "factory_contract.py",
-    "gpu_timing.py",
-    "harness_benchmark_common.py",
-    "measure_launcher.py",
-    "public_case.py",
-    "remote_executor.py",
-    "sha256.json",
-    "zoo_reference.py"
-   ],
-   "worker": "attention_worker.py"
-  },
   "gemm/1024": {
    "hashes": {
-    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
-    "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
+    "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+    "gemm_1024_worker.py": "f6940a6e7551a07c48917dc1dbb50d5655a4e32b8cd99abcb777d3cfdbe5f335",
+    "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+    "gemm_oracle.py": "f43f6d3c2bc92e9b28d9188121d1e876aaa378ea9facca7de1246b3cd32871cf",
+    "gemm_reference.py": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
-    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
-    "public_case.py": "2e944eceb442d556334c2e639fe3db844ba93fd46851850490741666d7df6439",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "public_case.py": "83eed8a02ad14c655c909a7a4d7a66676dd94a651dcdcfc1cf4931346a390c56",
+    "task_worker.py": "61f684a2706c81efa7dc9cecbba896c2e54e4aa092b3201dcd696aec5ee2eacf",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
-   "reference_name": "zoo_reference.py",
-   "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v12",
+   "reference_name": "gemm_1024_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v13",
    "trusted_dir": [
-    "b200_worker.py",
     "exploration_contract.py",
     "factory_contract.py",
-    "factory_worker.py",
+    "gemm_1024_reference.py",
+    "gemm_1024_worker.py",
+    "gemm_2048_reference.py",
+    "gemm_oracle.py",
+    "gemm_reference.py",
     "gpu_timing.py",
     "harness_benchmark_common.py",
     "measure_launcher.py",
-    "native_reference.py",
+    "oracle_common.py",
     "public_case.py",
     "remote_executor.py",
     "sha256.json",
+    "staged_measure.py",
+    "task_worker.py",
     "zoo_reference.py"
    ],
-   "worker": "factory_worker.py"
+   "worker": "gemm_1024_worker.py"
   },
   "gemm/128": {
    "hashes": {
-    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
+    "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+    "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+    "gemm_oracle.py": "f43f6d3c2bc92e9b28d9188121d1e876aaa378ea9facca7de1246b3cd32871cf",
+    "gemm_reference.py": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
+    "gemm_worker.py": "627a02d1dfc84bc4c869611c22d857d28127e92a29da00157b139c4678385149",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
-    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
-    "public_case.py": "2e944eceb442d556334c2e639fe3db844ba93fd46851850490741666d7df6439",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "public_case.py": "83eed8a02ad14c655c909a7a4d7a66676dd94a651dcdcfc1cf4931346a390c56",
+    "task_worker.py": "61f684a2706c81efa7dc9cecbba896c2e54e4aa092b3201dcd696aec5ee2eacf",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
-   "reference_name": "native_reference.py",
-   "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v12",
+   "reference_name": "gemm_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v13",
    "trusted_dir": [
-    "b200_worker.py",
     "exploration_contract.py",
     "factory_contract.py",
+    "gemm_1024_reference.py",
+    "gemm_2048_reference.py",
+    "gemm_oracle.py",
+    "gemm_reference.py",
+    "gemm_worker.py",
     "gpu_timing.py",
     "harness_benchmark_common.py",
     "measure_launcher.py",
-    "native_reference.py",
+    "oracle_common.py",
     "public_case.py",
     "remote_executor.py",
     "sha256.json",
+    "staged_measure.py",
+    "task_worker.py",
     "zoo_reference.py"
    ],
-   "worker": "b200_worker.py"
+   "worker": "gemm_worker.py"
+  },
+  "gemm/2048": {
+   "hashes": {
+    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
+    "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+    "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+    "gemm_2048_worker.py": "c2cf18ca1fc7a251ed685b1a49dcbaafee756c864fdf1ad3a44ba067e4534e59",
+    "gemm_oracle.py": "f43f6d3c2bc92e9b28d9188121d1e876aaa378ea9facca7de1246b3cd32871cf",
+    "gemm_reference.py": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "public_case.py": "83eed8a02ad14c655c909a7a4d7a66676dd94a651dcdcfc1cf4931346a390c56",
+    "task_worker.py": "61f684a2706c81efa7dc9cecbba896c2e54e4aa092b3201dcd696aec5ee2eacf",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "reference_name": "gemm_2048_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_2048_stable_harness_v13",
+   "trusted_dir": [
+    "exploration_contract.py",
+    "factory_contract.py",
+    "gemm_1024_reference.py",
+    "gemm_2048_reference.py",
+    "gemm_2048_worker.py",
+    "gemm_oracle.py",
+    "gemm_reference.py",
+    "gpu_timing.py",
+    "harness_benchmark_common.py",
+    "measure_launcher.py",
+    "oracle_common.py",
+    "public_case.py",
+    "remote_executor.py",
+    "sha256.json",
+    "staged_measure.py",
+    "task_worker.py",
+    "zoo_reference.py"
+   ],
+   "worker": "gemm_2048_worker.py"
   },
   "gemm/256": "ValueError"
  },
  "prepare_data_matches_committed": true,
  "prepare_data_rows_sha256": [
-  "512b8d9e7745c53d5bb5149217ab5c41f793d1904f9c9654b802eebc27a031da",
-  "d081165ad62e0fe0837bc07173142d90c1b99dc36e4ef6ca089d5f1ad07740fe",
+  "3db845e83c33eee6f4830230f6c4d8d2ccecf4a7468808e33c0cc70418fd3dfe",
   "ee381ad02a5710eb8be04c3945553533c7541255b72345c74b2ddd60acaffa35",
   "4bf1ccd2b4cbe8562340dc8418e1466a22404fa600fa602fa638f0f65eefc3a7",
   "d20d1aebd5790144654b1823302517252fd48f490d2378b22d99d167de4b098e",
@@ -626,17 +651,13 @@
   "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b"
  ],
  "task_prompt_errors": {
-  "(1024, 48, 1, 'attention')": "ValueError",
   "(128, 0, 1, 'gemm')": "ValueError",
   "(128, 1, 0, 'gemm')": "ValueError",
+  "(128, 48, 1, 'attention')": "ValueError",
   "(128, 48, 1, 'conv')": "ValueError",
   "(256, 48, 1, 'gemm')": "ValueError"
  },
  "task_prompt_sha256": {
-  "attention/128/48/131072": "52fe03ccc977303e126a9d507aeac250b95be1278c6172e7bf43dbaed3272aee",
-  "attention/128/48/32768": "e090c4660e3e41f10d0938dac13346b341153f18539ce60d7daccf0f2b7c9ce9",
-  "attention/128/60/65536": "8babf8004de58e024ca7ff46771258655dae80bc406655f0ad8f7a58dfa46442",
-  "attention/128/7/1000": "603976ce9b181d3996bf59fcfe7d464d239f7280bc8ee01567924100d769b430",
   "default": "3378dde110872e6c36d7d2509ff0d84c3de1f2879e95d110fd953e6773de6c91",
   "gemm/1024/48/131072": "d167a8b2b7cc6d7aea7bda2cb2ab26516da5138b300a575fbf5ff59ff48fab36",
   "gemm/1024/48/32768": "eefb3230107b9bc4f4d593be12f026d602605a8fa8218f29d94bce11fd90eef9",
@@ -645,44 +666,27 @@
   "gemm/128/48/131072": "3378dde110872e6c36d7d2509ff0d84c3de1f2879e95d110fd953e6773de6c91",
   "gemm/128/48/32768": "6500e51b890bf3321a9b9ed662fddd87d83c86f76bbbdba941d05171b88cb7b0",
   "gemm/128/60/65536": "7e1b9aab34ff43ad828ca6e9c727fc50fd82152a96023ec7edf728de5f5e8abc",
-  "gemm/128/7/1000": "c53a9de06c0b496cb7bf056bd2194b364aab16f9238ca465713090fe04960db1"
+  "gemm/128/7/1000": "c53a9de06c0b496cb7bf056bd2194b364aab16f9238ca465713090fe04960db1",
+  "gemm/2048/48/131072": "d5b7d41cabf00e9c618a722e1a1ba184ac3fc58e45ae73aa0238fc1363cba741",
+  "gemm/2048/48/32768": "675d9dd71709155e29a1ad117539361733d950ff08c374bcd0d5cdc3cb4a67ca",
+  "gemm/2048/60/65536": "e1d2262b901ee229dc0d20a8fbb0c8f49f532dfe13ea35cfe96ac7c93ac4b835",
+  "gemm/2048/7/1000": "731599a6cf2eaa4ff9ebf0a2fb7fe7d0dc3d35f5eee22a1034a4f9a10b7b75a1"
  },
  "trusted_files": {
-  "attention/128": {
-   "files": {
-    "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
-    "attention_worker.py": "9c55d9692a6c8806e0bc11deed2b0c91120f928f0d48d3961c566c7426c91672",
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
-    "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
-    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
-    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
-    "public_case.py": "2e944eceb442d556334c2e639fe3db844ba93fd46851850490741666d7df6439",
-    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
-   },
-   "order": [
-    "gpu_timing.py",
-    "factory_contract.py",
-    "exploration_contract.py",
-    "zoo_reference.py",
-    "public_case.py",
-    "attention_worker.py",
-    "attention_reference.py",
-    "harness_benchmark_common.py"
-   ],
-   "reference_name": "attention_reference.py",
-   "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8",
-   "worker": "attention_worker.py"
-  },
   "gemm/1024": {
    "files": {
-    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
-    "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
+    "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+    "gemm_1024_worker.py": "f6940a6e7551a07c48917dc1dbb50d5655a4e32b8cd99abcb777d3cfdbe5f335",
+    "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+    "gemm_oracle.py": "f43f6d3c2bc92e9b28d9188121d1e876aaa378ea9facca7de1246b3cd32871cf",
+    "gemm_reference.py": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
-    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
-    "public_case.py": "2e944eceb442d556334c2e639fe3db844ba93fd46851850490741666d7df6439",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "public_case.py": "83eed8a02ad14c655c909a7a4d7a66676dd94a651dcdcfc1cf4931346a390c56",
+    "task_worker.py": "61f684a2706c81efa7dc9cecbba896c2e54e4aa092b3201dcd696aec5ee2eacf",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "order": [
@@ -691,24 +695,33 @@
     "exploration_contract.py",
     "zoo_reference.py",
     "public_case.py",
-    "b200_worker.py",
-    "native_reference.py",
-    "factory_worker.py",
+    "task_worker.py",
+    "oracle_common.py",
+    "gemm_oracle.py",
+    "gemm_reference.py",
+    "gemm_1024_reference.py",
+    "gemm_2048_reference.py",
+    "gemm_1024_worker.py",
     "harness_benchmark_common.py"
    ],
-   "reference_name": "zoo_reference.py",
-   "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v12",
-   "worker": "factory_worker.py"
+   "reference_name": "gemm_1024_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v13",
+   "worker": "gemm_1024_worker.py"
   },
   "gemm/128": {
    "files": {
-    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
+    "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+    "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+    "gemm_oracle.py": "f43f6d3c2bc92e9b28d9188121d1e876aaa378ea9facca7de1246b3cd32871cf",
+    "gemm_reference.py": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
+    "gemm_worker.py": "627a02d1dfc84bc4c869611c22d857d28127e92a29da00157b139c4678385149",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
-    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
-    "public_case.py": "2e944eceb442d556334c2e639fe3db844ba93fd46851850490741666d7df6439",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "public_case.py": "83eed8a02ad14c655c909a7a4d7a66676dd94a651dcdcfc1cf4931346a390c56",
+    "task_worker.py": "61f684a2706c81efa7dc9cecbba896c2e54e4aa092b3201dcd696aec5ee2eacf",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "order": [
@@ -717,13 +730,53 @@
     "exploration_contract.py",
     "zoo_reference.py",
     "public_case.py",
-    "b200_worker.py",
-    "native_reference.py",
+    "task_worker.py",
+    "oracle_common.py",
+    "gemm_oracle.py",
+    "gemm_reference.py",
+    "gemm_1024_reference.py",
+    "gemm_2048_reference.py",
+    "gemm_worker.py",
     "harness_benchmark_common.py"
    ],
-   "reference_name": "native_reference.py",
-   "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v12",
-   "worker": "b200_worker.py"
+   "reference_name": "gemm_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v13",
+   "worker": "gemm_worker.py"
+  },
+  "gemm/2048": {
+   "files": {
+    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
+    "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+    "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+    "gemm_2048_worker.py": "c2cf18ca1fc7a251ed685b1a49dcbaafee756c864fdf1ad3a44ba067e4534e59",
+    "gemm_oracle.py": "f43f6d3c2bc92e9b28d9188121d1e876aaa378ea9facca7de1246b3cd32871cf",
+    "gemm_reference.py": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "public_case.py": "83eed8a02ad14c655c909a7a4d7a66676dd94a651dcdcfc1cf4931346a390c56",
+    "task_worker.py": "61f684a2706c81efa7dc9cecbba896c2e54e4aa092b3201dcd696aec5ee2eacf",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "order": [
+    "gpu_timing.py",
+    "factory_contract.py",
+    "exploration_contract.py",
+    "zoo_reference.py",
+    "public_case.py",
+    "task_worker.py",
+    "oracle_common.py",
+    "gemm_oracle.py",
+    "gemm_reference.py",
+    "gemm_1024_reference.py",
+    "gemm_2048_reference.py",
+    "gemm_2048_worker.py",
+    "harness_benchmark_common.py"
+   ],
+   "reference_name": "gemm_2048_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_2048_stable_harness_v13",
+   "worker": "gemm_2048_worker.py"
   }
  }
 }

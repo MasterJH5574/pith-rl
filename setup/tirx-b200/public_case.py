@@ -1,8 +1,8 @@
 """A task's public NumSim case: its buffers, its verdict on what a kernel wrote, and where they differ.
 
 harness_check.py numsim simulates this case on the CPU and run_kernel.py --task-case runs it on the GPU;
-both report through Case. Only the fixed case of the task's own files is here (an oracle's numsim_case(), or
-the one case of GEMM and attention, which have no such oracle), and nothing here grades: the GPU
+both report through Case. Only the fixed case of the task's own files is here (its oracle's
+numsim_case()), and nothing here grades: the GPU
 evaluation draws its own cases from a secret seed (task_worker.py). It uses only failed_where(), after its
 verdict, for the positions (no values) of a failing case's wrong elements.
 
@@ -256,7 +256,7 @@ def registry_buffers(entry, oracle):
 
 
 def registry_case(entry):
-    """The case of a registry task ({'parameters', 'oracle': {'module'}}): its oracle's numsim_case(), the
+    """The case of a task ({'parameters', 'oracle': {'module'}}): its oracle's numsim_case(), the
     buffers filled as the GPU worker fills them."""
     from task_worker import initial_state
     oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
@@ -273,68 +273,16 @@ def registry_case(entry):
     return Case(name, buffers, {names[buffer]: array for buffer, array in state.items()}, assess)
 
 
-def _bf16_case(name, values, assess):
-    """A Case over BF16 matrices {parameter: float array}, the last one the output (NaN before the launch)."""
-    import ml_dtypes
-    output = list(values)[-1]
-    before = {key: np.ascontiguousarray(value.astype(ml_dtypes.bfloat16)) for key, value in values.items()}
-    return Case(name, [(key, value.shape, 'bfloat16', 'output' if key == output else 'input')
-                       for key, value in before.items()], before,
-                lambda after: assess(after[output].astype('float32')))
-
-
-def gemm_case(names, size):
-    """One exact, asymmetric permutation: a layout and API probe of a [size, size] BF16 GEMM."""
-    a = ((np.arange(size * size).reshape(size, size) % 31) - 15).astype('float32') / 8
-    b = np.eye(size, dtype='float32')[:, np.roll(np.arange(size), 7)]
-    expected = a @ b.T
-
-    def assess(actual):
-        ok = np.isfinite(actual) & (actual == expected)
-        return {'ok': bool(ok.all()), 'shape': [size] * 3, 'finite_complete': bool(np.isfinite(actual).all()),
-                'failed_elements': int((~ok).sum()), 'max_abs_error': float(np.nanmax(np.abs(actual - expected)))}
-    return _bf16_case('asymmetric_permutation', dict(zip(names, (a, b, np.full((size, size), np.nan)), strict=True)),
-                      assess)
-
-
-def attention_case(names):
-    from attention_reference import SIZE, DIM, assess, reference
-    zero = np.zeros((SIZE, DIM), dtype='float32')
-    ramp = np.broadcast_to(np.arange(SIZE, dtype='float32')[:, None], (SIZE, DIM)).copy()
-    expected = reference(zero, zero, ramp)
-    return _bf16_case('uniform_window_boundary',
-                      dict(zip(names, (zero, zero, ramp, np.full((SIZE, DIM), np.nan)), strict=True)),
-                      lambda actual: assess(actual, expected))
-
-
 def task_entry():
-    """This machine's task, as open_case takes it: SPEC beside this file, else the sandbox's TIRX_TASK."""
+    """This machine's task, as registry_case takes it: SPEC beside this file, else the sandbox's TIRX_TASK."""
     if SPEC.is_file():
         return json.loads(SPEC.read_text())
-    from harness_check import LEGACY_TASKS, registry_task
-    task = os.environ.get('TIRX_TASK', '') or 'gemm'
-    return {'name': task} if task in LEGACY_TASKS else registry_task()
-
-
-def open_case(entry, params):
-    """The public case of a task's entry, for a kernel with these [(name, shape, dtype)] parameters."""
-    names = [name for name, *_ in params]
-    if entry['name'] == 'gemm':  # any size: the kernel's own
-        if len(params) != 3 or not params[0][1]:
-            raise CaseError('the task\'s kernel takes three matrices')
-        return gemm_case(names, int(np.sqrt(np.prod(params[0][1]))))
-    if entry['name'] == 'attention':
-        if len(params) != 4:
-            raise CaseError('the task\'s kernel takes four matrices')
-        return attention_case(names)
-    return registry_case(entry)
+    from harness_check import registry_task
+    return registry_task()
 
 
 def check_parameters(entry, name, params):
-    """CaseError unless the task's case can run on the kernel `name` with these parameters; a registry task's
-    case is not made for it."""
-    if entry['name'] in ('gemm', 'attention'):
-        open_case(entry, params).values(name, params)
-    else:
-        oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
-        require_parameters(registry_buffers(entry, oracle), name, params)
+    """CaseError unless the task's case can run on the kernel `name` with these parameters; the case is
+    not made for it."""
+    oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
+    require_parameters(registry_buffers(entry, oracle), name, params)

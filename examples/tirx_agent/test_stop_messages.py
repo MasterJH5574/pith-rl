@@ -66,7 +66,7 @@ class ErrorStopTests(Checks):
 
     def test_the_check_says_that_it_has_no_verdict(self):
         code, printed, lines = self.run_main('synccheck', {'synccheck': self.REPORT}, sites={82088: [INIT]})
-        self.assertEqual((code, printed['status'], printed['failure_kind']), (1, 'failed', 'checker_execution'))
+        self.assertEqual((code, printed['status'], printed['failure_kind']), (1, 'no verdict', 'checker_execution'))
         self.assertEqual(printed['reason'], 'no verdict: ' + self.SEEN)
         self.assertEqual(printed['next_step'], (
             'synccheck gives no verdict: the checker stopped on an error that does not prove a defect. '
@@ -86,7 +86,8 @@ class ErrorStopTests(Checks):
         reports = {'dump': {'ok': True}, 'synccheck': self.REPORT, 'racecheck': clean, 'numsim': {'ok': True}}
         code, printed, lines = self.run_main('probe', reports, sites={82088: [INIT]})
         self.assertEqual((code, printed['status'], printed['failure_kind'], list(printed['report']['steps']), printed['report']['ok']),
-                         (1, 'failed', 'checker_execution', ['dump', 'synccheck', 'racecheck', 'numsim'], False))
+                         (1, 'no verdict', 'checker_execution', ['dump', 'synccheck', 'racecheck', 'numsim'], False))
+        self.assertEqual([step['status'] for step in printed['report']['steps'].values()], ['passed', 'no verdict', 'passed', 'passed'])
         self.assertTrue(printed['reason'].startswith('synccheck: no verdict: The checker counted'))
         self.assertIn('probe: synccheck gave no verdict; running racecheck (3 of 4)', lines)
         self.assertRegex(lines[-1], '^probe finished: no verdict from synccheck;')

@@ -82,10 +82,9 @@ import traceback
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
 
-# Registry tasks (setup/tirx-b200/tasks, installed by rl/install_task_registry.py): every TIRX_TASK
-# other than gemm and attention, whose paths below predate the registry and are unchanged.
+# The task files (setup/tirx-b200/tasks/<TIRX_TASK>.json, mounted into the task's sandboxes): the only
+# place a check reads anything about the task from.
 TASKS = Path('/opt/tirx-tasks')
-LEGACY_TASKS = ('gemm', 'attention')
 
 
 
@@ -1005,10 +1004,8 @@ def with_mbarriers(text):
 
 
 def registry_task():
-    """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM and attention."""
+    """The registry entry of this sandbox's TIRX_TASK."""
     task = os.environ.get('TIRX_TASK', '')
-    if task in ('', *LEGACY_TASKS):
-        return None
     if not re.fullmatch(r'[a-z][a-z0-9_]*', task):
         raise RuntimeError(f'Invalid TIRX_TASK {task!r}')
     spec = json.loads((TASKS / f'{task}.json').read_text())
@@ -2025,7 +2022,7 @@ def run_numsim(case, func, normalized, inputs):
 
 
 def check_registry_task(path, mode, spec):
-    """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case. A test
+    """One check of a kernel: the task's entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
     source = Path(path).read_text()
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
@@ -2172,12 +2169,7 @@ def compile_check(path):
     source = Path(path).read_text()
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': 'compile'}
     spec = registry_task()
-    if spec is not None:
-        entry, parameters = spec['entry'], tuple(spec['parameters'])
-    elif os.environ.get('TIRX_TASK') == 'attention':
-        entry, parameters = 'attention', ('Q', 'K', 'V', 'O')
-    else:
-        entry, parameters = 'gemm', ('A', 'B', 'C')
+    entry, parameters = spec['entry'], tuple(spec['parameters'])
     stage = 'trace_error'
     try:
         func = load_kernel(path, entry=entry, parameters=parameters)
@@ -2357,8 +2349,8 @@ def outcome(result):
     at = at[0] if at else ''
     if result['status'] == 'passed':
         return 'passed'
-    if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
-        return 'no verdict' + (f' from {at}' if at else '')
+    if result.get('failure_kind') in NO_VERDICT_KINDS:
+        return NO_VERDICT + (f' from {at}' if at else '')
     return 'failed' + (f' at {at}' if at else '')
 
 
@@ -2383,55 +2375,7 @@ def check(path, mode, entry=None):
                            if entry else 'CPU compile/checker/numerical probe; no GPU evaluation'}}
     if entry:
         return check_registry_task(path, mode, {'entry': entry, 'parameters': None})
-    spec = registry_task()
-    if spec is not None:
-        return check_registry_task(path, mode, spec)
-    source = Path(path).read_text()
-    identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
-    stage = 'source_contract'
-    try:
-        attention = os.environ.get('TIRX_TASK') == 'attention'
-        validate(source, entry='attention', parameters=('Q','K','V','O')) if attention else validate(source)
-        stage = 'trace_error'
-        func = (bounded_load(path, entry='attention', parameters=('Q','K','V','O')) if attention
-                else bounded_load(path, entry='gemm', parameters=('A','B','C')))
-        check_expression_size(func)
-        note_warnings(func, path)
-        note_mbarriers(func, path, source)
-        refuse_uncompilable(func, path, source)
-        import numpy as np
-        import tirx_harness
-        inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')
-                  for param in func.params}
-        if mode in ('synccheck', 'racecheck', 'numsim'):
-            stage = 'checker_execution'
-            analysis_func, refolded = checked_loop_form(path, source, func,
-                entry='attention' if attention else 'gemm',
-                parameters=('Q','K','V','O') if attention else ('A','B','C'))
-            normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
-            normalization['verified_refolded_loops'] = refolded
-        if mode in ('synccheck', 'racecheck'):
-            stage = 'checker_execution'
-            report = (representative_check(mode, normalized, inputs, normalization)
-                      or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
-            report['analysis_normalization'] = normalization
-            note_tensor_maps(report, func, path, source)
-        elif mode == 'numsim':
-            # One exact case is an API/numerical probe, not a substitute for the independent GPU case suite.
-            from public_case import attention_case, gemm_case
-            stage = 'checker_execution'
-            names = [str(p.name) for p in func.params]
-            case = attention_case(names) if attention else gemm_case(names, int(np.sqrt(inputs[names[0]].size)))
-            report = {**run_numsim(case, func, normalized, inputs), 'analysis_normalization': normalization}
-        else:
-            stage = 'compile_error'
-            report = dump_report(func)
-        result = {**identity, 'report': report}
-        return {**diagnostic(result), **result}
-    except Exception as exc:
-        entry, parameters = (('attention', ('Q', 'K', 'V', 'O')) if os.environ.get('TIRX_TASK') == 'attention'
-                             else ('gemm', ('A', 'B', 'C')))
-        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
+    return check_registry_task(path, mode, registry_task())
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands
@@ -2688,10 +2632,12 @@ def finding_where(finding, source_lines, operations):
     details = finding.get('details')
     access = MESSAGE_ACCESS.search(str(finding.get('message') or ''))
     default = {'load': 'read', 'store': 'write'}[access[1]] if access else None
-    sites, anchor, tir = {}, None, None
+    sites, anchor, tir, named = {}, None, None, None
     for role, kernel, record in _records(details):
         chain = _span_chain(record.get('source_span'))
         if 'scope' in record:
+            # An anchor of the scope operation is the statement itself, as evaluate reads it (finding_feedback.kernel_sites).
+            named = named or (chain if record['scope'] == 'operation' else None)
             anchor = anchor or ((record['scope'], chain[-1]) if chain and record['scope'] in ANCHOR else None)
             continue
         if not chain and _int(record.get('source_op_id')) is not None and kernel is not None:
@@ -2707,6 +2653,8 @@ def finding_where(finding, source_lines, operations):
             chain = operations.get((int(kernel), int(op)))
             if chain:
                 sites.setdefault(chain[-1], (None, chain[:-1]))
+    if named and not sites:
+        sites[named[-1]] = (None, named[:-1])
     if sites:
         parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line, callers)
                  for line, (role, callers) in list(sites.items())[:WHERE_SHOWN]]
@@ -3062,14 +3010,17 @@ RACE_DONE = {'cp.async': ' (cp.async.wait_group or cp.async.wait_all)',
              'tcgen05.cp': ' (its tcgen05.commit signals an mbarrier)',
              'tcgen05.ld': ' (tcgen05.wait::ld)', 'tcgen05.st': ' (tcgen05.wait::st)',
              **dict.fromkeys(RACE_BULK, ' (the mbarrier it signals)')}
+# A bulk copy from shared to global memory (s2g in its name) signals no mbarrier: it completes through a bulk group of the
+# thread that issued it. PTX puts the implicit proxy fence after the completion, which wait_group.read does not wait for.
+RACE_GROUP_DONE = ' (in the thread that issued it: cp.async.bulk.commit_group, then cp.async.bulk.wait_group)'
 RACE_FENCE = '`fence.proxy.async.shared::cta`'
 # Accesses of different proxies to shared memory: one order when one warp issued both, else both possible orders. The
 # model's command keeps a next step of up to 1,024 characters whole, so every text with its additions stays below that.
 RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} ({pb} proxy), which the same warp issued '
-               'later; it does not take a barrier or wait alone as one. An order it accepts, in the thread of {gk}: '
-               '{order}. The finding does not say which step is missing.')
+               'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. '
+               'The finding does not say which step is missing.')
 RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy) and {r} ({pr} proxy); a barrier or wait '
-                      'alone does not count. {open} Orders it accepts, in the thread of {gk}: if the read needs this write, '
+                      'alone does not count. {open} Orders it accepts{thread}: if the read needs this write, '
                       '{order}; if the write replaces data already read, {back}.')
 RACE_OPEN = 'The finding does not say which of them should come first.'
 RACE_OPEN_ASYNC = ('{X} may have been issued before or after the other access. Its completion, not '
@@ -3153,9 +3104,11 @@ def race_sides(finding):
         place = [int(number) for number in places[i]] if len(places) == 2 else [None, None]
         frames = operation.get('loop_frames')
         kind = side.get('access_kind') or (kinds[i + 1] if kinds else None)
+        op = next((op for prefix, op in RACE_OPS if name == prefix or name.startswith(prefix + '_')), None)
+        grouped = op in RACE_BULK and 's2g' in name.split('_')
         sides.append({
+            'op': op, 'grouped': grouped, 'done': RACE_GROUP_DONE if grouped else RACE_DONE.get(op, ''),
             'kind': kind if kind in ('read', 'write') else 'access',
-            'op': next((op for prefix, op in RACE_OPS if name == prefix or name.startswith(prefix + '_')), None),
             'proxy': bridge.get(f'{key}_proxy') or (cause[i + 1] if cause else None),
             'space': side.get('space') or (spaces[i] if len(spaces) == 2 else None),
             'warp': operation.get('global_warp_id', place[0]), 'seq': operation.get('per_warp_sequence', place[1]),
@@ -3175,10 +3128,13 @@ def race_bridge(first, second, name='name'):
     """The steps from `first` to `second`, of different proxies, that the checker accepts as an order in shared memory;
     name: 'short' when their kinds tell them apart."""
     if first['proxy'] == 'generic':
-        done = (f'wait until its copies have finished{RACE_DONE["cp.async"]}, then ' if first['op'] == 'cp.async' else
-                '' if first['op'] else 'wait until it has completed, if it is asynchronous, then ')
+        done = (f'wait until its copies have finished{first["done"]}, then ' if first['op'] == 'cp.async' else
+                '' if first['op'] else f'wait until {first[name]} has completed, if it is asynchronous, then ')
         return f'{done}{RACE_FENCE}, then synchronize with the thread that issues {second["op"] or second[name]}'
-    done = f'wait until {first[name]} has completed{RACE_DONE.get(first["op"], "")}, '
+    done = f'wait until {first[name]} has completed{first["done"]}, '
+    if first['grouped']:
+        return (f'{done}which includes the proxy fence, then synchronize with the thread of {second[name]} if it is another '
+                f'one, then {second[name]}')
     if first['op'] in RACE_BULK:
         return f'{done}which includes the proxy fence, then {second[name]}'
     return f'{done}then {RACE_FENCE}, then {second[name]}'
@@ -3209,22 +3165,26 @@ def race_order(finding):
         if shared and {prior['proxy'], current['proxy']} == {'generic', 'async'}:
             generic = prior if prior['proxy'] == 'generic' else current
             notes = generic['op'] == 'cp.async' and RACE_COPY_FENCE or generic['op'] == 'st' and RACE_STORE_SIGNAL or ''
+            # The thread of the generic access runs every step, except the wait for a bulk group.
+            grouped, thread = prior['grouped'] or current['grouped'], f', in the thread of {generic["short"]}'
             if first:
                 a, b = first
-                text = RACE_BRIDGE.format(a=a['name'], b=b['name'], pa=a['proxy'], pb=b['proxy'], gk=generic['short'],
+                text = RACE_BRIDGE.format(a=a['name'], b=b['name'], pa=a['proxy'], pb=b['proxy'],
+                                          thread='' if a['grouped'] else thread,
                                           order=race_bridge(a, b)) + (notes if a is generic else '')
             elif {prior['kind'], current['kind']} == {'read', 'write'}:
                 write, read = (prior, current) if prior['kind'] == 'write' else (current, prior)
                 copy = next((side for side in sides if side['op'] == 'cp.async'), None)
                 text = RACE_BRIDGE_EITHER.format(
-                    w=write['name'], r=read['name'], pw=write['proxy'], pr=read['proxy'], gk=generic['short'],
-                    open=RACE_OPEN_ASYNC.format(X=capital(copy)) if copy else RACE_OPEN, order=race_bridge(write, read, 'short'),
+                    w=write['name'], r=read['name'], pw=write['proxy'], pr=read['proxy'], thread='' if grouped else thread,
+                    open=RACE_OPEN_ASYNC.format(X=capital(copy)) if copy else RACE_OPEN,
+                    order=(thread[2:] + ', ' if grouped else '') + race_bridge(write, read, 'short'),
                     back=race_bridge(read, write, 'short')) + (notes if write is generic and not copy else '')
     elif failure == 'async_lifetime_not_drained':
         page = 'mbarrier'
         a, b = first or (prior, current)
         if a in pending and (first or b not in pending):
-            text = RACE_UNFINISHED.format(A=capital(a), b=b['name'], done=RACE_DONE[a['op']],
+            text = RACE_UNFINISHED.format(A=capital(a), b=b['name'], done=a['done'],
                                           signal=RACE_COPY_SIGNAL if a['op'] == 'cp.async' else '')
         else:
             text = RACE_UNORDERED.format(a=prior['name'], b=current['name']) + RACE_OPEN_ASYNC.format(
@@ -3234,8 +3194,10 @@ def race_order(finding):
         text = RACE_LANES if lanes else RACE_GLOBAL if prior['space'] == 'global' else RACE_UNSYNCED
         text = text.format(a=prior['name'], b=current['name'])
         page = None if lanes or prior['space'] == 'global' else 'mbarrier'
-        for op in dict.fromkeys(side['op'] for side in pending):
-            text += RACE_COMPLETION.format(X=op, done=RACE_DONE[op])
+        ways = dict.fromkeys((side['op'], side['done']) for side in pending)
+        for op, done in ways:  # two bulk copies that complete in different ways: each is named with its access
+            side = next(side for side in pending if (side['op'], side['done']) == (op, done))
+            text += RACE_COMPLETION.format(X=op if len(ways) == len({op for op, _ in ways}) else capital(side), done=done)
     elif failure == 'missing_release_acquire':
         text = RACE_ACQUIRE
     else:
@@ -3340,6 +3302,13 @@ MISMATCH_INITIAL = ('the NumSim outputs differ from the expected ones: {count} o
                     'value as before the launch; see report.')
 
 
+# The status of a check that ended without a verdict, as the model's command prints and saves it (one_shape). check() itself,
+# whose result the CPU gate and the grade read, says failed or unsupported. A SwiGLU probe read "status": "failed" and
+# "no verdict" in one result.
+NO_VERDICT = 'no verdict'
+NO_VERDICT_KINDS = ('checker_unsupported', 'checker_execution')
+
+
 def last_not_passed(report):
     """The last step of a probe's report that did not pass, which reason and the closing line name; None without one."""
     return next((step for step in reversed(list(report['steps'].values())) if isinstance(step, dict) and reason_of(step)),
@@ -3418,6 +3387,8 @@ def one_shape(result, whole=None):
         report = {**report, 'steps': {name: one_shape(step, steps.get(name)) if isinstance(step, dict) else step
                                       for name, step in report['steps'].items()}}
     first = {k: result[k] for k in ('not_the_submission', 'status') if k in result}
+    if first.get('status') in ('failed', 'unsupported') and result.get('failure_kind') in NO_VERDICT_KINDS:
+        first['status'] = NO_VERDICT
     return {**first, 'reason': reason_of(whole), **{k: v for k, v in result.items() if k not in first and k != 'reason'},
             'report': report}
 

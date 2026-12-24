@@ -224,7 +224,7 @@ class HolderTests(unittest.TestCase):
                     end += 1
                 calls += 1
                 self.assertIn('kind=', text[match.end():end], f'{path.relative_to(root)}: {text[match.start():end]}')
-        self.assertGreaterEqual(calls, 10)
+        self.assertGreaterEqual(calls, 9)
 
     def test_failed_evaluate_requests_are_recorded_with_their_error(self):
         from kcoral.errors import KCoralError, TransportError

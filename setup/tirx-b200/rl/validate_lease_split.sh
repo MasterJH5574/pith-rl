@@ -18,7 +18,7 @@
 #                    test venv, ~/kcoral-fair-test/venv/bin/python.
 #   CLIENT_PYTHON    Python of our build and client. Default: KCORAL_PYTHON.
 #   TIRX_ENROOT_CONFIG  executor for our reference GEMM build (default: the validated one).
-#   LEASE_SPLIT_ARTIFACTS  a directory with prepare.json, reference.so, candidate.so: skip the build.
+#   LEASE_SPLIT_ARTIFACTS  a directory with prepare.json, candidate.so: skip the build.
 #   LEASE_SPLIT_ARGS extra validate_lease_split.py arguments, e.g. "--skip-timeout".
 # Evidence goes to node-local /tmp first and is published to workspace/lease-split/<job>.<step>.
 set -euo pipefail

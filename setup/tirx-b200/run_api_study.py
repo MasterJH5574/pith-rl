@@ -120,7 +120,7 @@ DEFAULT_PROFILE = ROOT/'setup/tirx-b200/profiles/provider-neutral-coding.json'
 
 
 def task_prompt(task='gemm'):
-    path = PROMPT if task == 'gemm' else PROMPT.with_name('attention-causal-window.txt')
+    path = PROMPT
     return path.read_text().format(size=128, max_turns=48, max_context=131072)
 
 def tool_output(observation):
@@ -232,7 +232,7 @@ if __name__ == '__main__':
     parser.add_argument('--model',choices=['gpt-6-astra','deepseek-flash'],required=True)
     parser.add_argument('--reasoning-effort',choices=['low','high','max'],default='low',
                         help='Provider reasoning effort; low is the current baseline')
-    parser.add_argument('--task',choices=['gemm','attention'],default='gemm')
+    parser.add_argument('--task',choices=['gemm'],default='gemm')
     parser.add_argument('--image',help='Pinned task image override')
     parser.add_argument('--proxy',default='http://127.0.0.1:8913')
     parser.add_argument('--instructions-json',type=Path,
@@ -267,7 +267,7 @@ if __name__ == '__main__':
     config = {'model':args.model,'controller':args.controller,'image':image,'task':args.task,'reasoning_effort':args.reasoning_effort,
               'max_tool_calls':48,'max_context':131072,'api_max_output_per_request':32768,
               'started_at':datetime.now(timezone.utc).isoformat(),'endpoint':endpoint,
-              'training_compatible':False,'prompt_source':str(PROMPT if args.task == 'gemm' else PROMPT.with_name('attention-causal-window.txt')),
+              'training_compatible':False,'prompt_source':str(PROMPT),
               'token_semantics':'Provider reported usage; no sampled IDs or behavior log probabilities'}
     config['evaluate_final_candidate'] = True
     if args.controller == 'direct':

@@ -807,15 +807,20 @@
     }
   },
   "pending": {
-    "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
-      "worker": "gemm_2048_worker.py",
+    "gemm_bf16_b200_open_nt_128_stable_harness_v13": {
+      "worker": "gemm_worker.py",
       "reference_ms": null,
-      "todo": "TODO(B200): the eval-set GEMM 2048 shape; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+      "todo": "TODO(B200): the first task ID on the shared worker; calibrate with calibrate_registry_task.sh gemm (control rl/controls/gemm.py), then move this entry into tasks"
     },
-    "gemm_bf16_b200_open_nt_2048_stable_harness_v12": {
+    "gemm_bf16_b200_open_nt_1024_stable_harness_v13": {
+      "worker": "gemm_1024_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): the first task ID on the shared worker; calibrate with calibrate_registry_task.sh gemm --shape 1024 (control rl/controls/gemm_1024.py), then move this entry into tasks"
+    },
+    "gemm_bf16_b200_open_nt_2048_stable_harness_v13": {
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_2048_stable_harness_v11 was, then move this entry into tasks"
+      "todo": "TODO(B200): the first task ID on the shared worker; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), then move this entry into tasks"
     },
     "nvfp4_quantize_bf16_b200_512_14336_v1": {
       "worker": "nvfp4_quantize_t512_d14336_worker.py",

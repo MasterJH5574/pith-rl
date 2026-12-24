@@ -24,6 +24,9 @@ import repromote_from_weka as rp  # noqa: E402
 EXECUTION_FILES = rp.EXECUTION_FILES
 CONFIG = {'runtime_id': 'placeholder', 'judge_url': 'http://127.0.0.1:8901', 'context_tokens': 32768}
 
+# The script and its helper refuse an image or extraction under /tmp, and the fixture lives in this checkout.
+needs_shared_checkout = unittest.skipIf(REPO.is_relative_to('/tmp'), 'this checkout is under /tmp, which re-promotion refuses')
+
 FAKE_ENROOT = r'''#!/usr/bin/env bash
 set -euo pipefail
 case $1 in
@@ -103,16 +106,16 @@ class Fixture:
             'state_directory': 'old/sandboxes', 'cpu_validation': 'old/controls/results.json',
             'image_path': f'/tmp/pith-rl-sandbox-candidates-4688-3280666/tirx-{self.digest}.sqsh',
             'tasks': {t: {'rootfs': node_local, 'source_image': identity, 'node': 'fs-mbz-gpu-086'}
-                      for t in ('gemm', 'attention')},
+                      for t in ('gemm', 'silu_and_mul')},
             'execution_sha256': hashes, 'sandbox_cpus': 4})
         write(self.validated / 'task-runtime.json', {
-            'runtime_id': self.runtime_id, 'images': {'gemm': identity, 'attention': identity},
+            'runtime_id': self.runtime_id, 'images': {'gemm': identity},
             'image_format': 'enroot-squashfs', 'harness_commit': 'bf7b0e0c',
             'image_path': f'/tmp/pith-rl-sandbox-candidates-4688-3280666/tirx-{self.digest}.sqsh'})
         write(self.validated / 'config.json', CONFIG | {'runtime_id': self.runtime_id})
         self.candidate = self.runtime / f'candidates/v3-{self.sha12}'
         task = {'source_image': identity, 'rootfs': None, 'node': None}
-        write(self.candidate / 'image.json', {'image_path': '/tmp/somewhere.sqsh', 'tasks': {'gemm': task, 'attention': task}})
+        write(self.candidate / 'image.json', {'image_path': '/tmp/somewhere.sqsh', 'tasks': {'gemm': task}})
         self.originals = {n: (self.validated / n).read_bytes() for n in ('executor.json', 'task-runtime.json', 'config.json')}
 
     def shared_rootfs(self):
@@ -158,6 +161,7 @@ class HelperTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'not stable010-enroot-dddd'):
             rp.check(self.f.candidate, self.f.validated, self.f.root)
 
+    @needs_shared_checkout
     def test_input_points_at_the_shared_placement_only(self):
         shared = self.f.shared_rootfs()
         output = self.f.root / 'input.json'
@@ -170,6 +174,7 @@ class HelperTest(unittest.TestCase):
         for key in ('runtime_id', 'execution_sha256', 'sandbox_cpus', 'python', 'enroot'):
             self.assertEqual(executor[key], live[key])
 
+    @needs_shared_checkout
     def test_input_verifies_the_extraction(self):
         shared = self.f.shared_rootfs()
         (shared / 'opt/marker.txt').write_text('tampered\n')
@@ -189,12 +194,14 @@ class HelperTest(unittest.TestCase):
         write(self.f.validated / 'task-runtime.json', runtime | {'image_path': executor['image_path']} | runtime_changes)
         return backup
 
+    @needs_shared_checkout
     def test_verify_accepts_a_placement_change(self):
         shared = self.f.shared_rootfs()
         result = rp.verify(self.activate(shared), self.f.validated, self.f.weka_image, shared)
         self.assertEqual(result['runtime_id'], self.f.runtime_id)
         self.assertEqual(result['changed']['image_path'][1], str(self.f.weka_image.resolve()))
 
+    @needs_shared_checkout
     def test_verify_refuses_any_other_change(self):
         shared = self.f.shared_rootfs()
         backup = self.activate(shared, harness_commit='other')
@@ -209,6 +216,7 @@ class HelperTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which('mksquashfs') and shutil.which('unsquashfs'), 'needs squashfs-tools')
+@needs_shared_checkout
 class ScriptTest(unittest.TestCase):
     def setUp(self):
         self.directory = scratch()

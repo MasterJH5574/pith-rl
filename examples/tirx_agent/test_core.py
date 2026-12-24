@@ -1052,7 +1052,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         passed = {'correct': True, 'eligible': True, 'latency_ms': 1., 'baseline_ms': 2.}
         failed = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
                   'correctness_cases': [{'case': 'random', 'ok': False}]}
-        ungraded = {'correct': False, 'eligible': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
+        ungraded = {'correct': False, 'eligible': False, 'failure_kind': 'gpu_worker_killed', 'evaluated_by': 'gpu'}
         for report in (passed, failed, ungraded):
             self.assertNotIn('next_step', tool_result(report, 1, None, messages='v10'))
         self.assertEqual(tool_result(passed, 1, None, messages='v10', next_steps=True)['next_step'], NEXT_STEP_PASSED)
@@ -1080,8 +1080,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(step('source_contract', 'a rule of the module'))
 
     def test_evaluate_next_step_v2_splits_not_graded_by_retry(self):
-        from .core import (DETERMINISTIC_UNGRADED, NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, NEXT_STEPS,
-                           next_step_setting)
+        from .core import (DETERMINISTIC_UNGRADED, NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, NEXT_STEP_TIMEOUT,
+                           NEXT_STEPS, next_step_setting)
         for kind in DETERMINISTIC_UNGRADED:
             report = {'correct': False, 'eligible': False, 'failure_kind': kind, 'evaluated_by': 'cpu_gate',
                       'budget_seconds': 600}
@@ -1093,7 +1093,13 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(v2['next_step'], NEXT_STEP_NOT_GRADED_SAME)
                 self.assertEqual({k: v for k, v in v2.items() if k != 'next_step'},
                                  {k: v for k, v in v1.items() if k != 'next_step'})
-        for kind in ('gpu_timeout', 'gpu_worker_killed', 'gpu_environment_error', 'cpu_check_execution'):
+        # Its message names the kernel as a possible cause, so nothing may say that no fault was found in it.
+        timeout = {'correct': False, 'eligible': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
+        for version in (True, 'v2'):
+            shown = tool_result(timeout, 1, None, messages='v10', next_steps=version)
+            self.assertEqual((shown['status'], shown['next_step']), ('not_graded', NEXT_STEP_TIMEOUT))
+            self.assertIn('may be the kernel', shown['message'])
+        for kind in ('gpu_worker_killed', 'gpu_environment_error', 'cpu_check_execution'):
             report = {'correct': False, 'eligible': False, 'failure_kind': kind,
                       'evaluated_by': 'gpu' if kind.startswith('gpu') else 'cpu_gate'}
             with self.subTest(kind=kind):
@@ -3613,7 +3619,6 @@ class ExportCheckTests(unittest.IsolatedAsyncioTestCase):
         from .core import kernel_entry
         from . import task_registry
         self.assertEqual(kernel_entry({'task': 'gemm'}), 'gemm')
-        self.assertEqual(kernel_entry({'task': 'attention'}), 'attention')
         name, task = next(iter(task_registry.tasks().items()))
         self.assertEqual(kernel_entry({'task': name}), task.entry)
         self.assertIsNone(kernel_entry({'task': 'no_such_task'}))

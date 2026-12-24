@@ -8,7 +8,7 @@ RUN pip install 'pip==26.2' && pip install -r /opt/requirements-harness.lock
 RUN tirx-harness skills install --dest /opt/tirx-docs --no-fetch && pip freeze > /opt/python-freeze.txt
 COPY setup/tirx-b200/native_reference.py /opt/tirx-docs/local/native_reference.py
 COPY setup/tirx-b200/docs /opt/tirx-docs/local
-COPY setup/tirx-b200/b200_worker.py setup/tirx-b200/factory_contract.py setup/tirx-b200/exploration_contract.py setup/tirx-b200/zoo_reference.py /opt/trusted/
+COPY setup/tirx-b200/factory_contract.py setup/tirx-b200/exploration_contract.py setup/tirx-b200/zoo_reference.py /opt/trusted/
 COPY setup/tirx-b200/native_reference.py /opt/trusted/native_reference.py
 RUN chmod -R a+rX /opt/tirx-docs /opt/trusted && mkdir -p /workspace && chmod 1777 /workspace
 ENV HOME=/workspace TVM_FFI_CACHE_DIR=/tmp/tvm-ffi TVM_CACHE_DIR=/tmp/tvm-cache OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2

@@ -115,7 +115,7 @@ def open_task_case(options, entry, params):
     except ImportError:
         raise RunError(NO_TASK_CASE) from None
     try:
-        case = public_case.open_case(public_case.task_entry(), params)
+        case = public_case.registry_case(public_case.task_entry())
         return case, case.values(entry, params)
     except public_case.CaseError as error:
         raise RunError(f'--task-case: {error}') from None

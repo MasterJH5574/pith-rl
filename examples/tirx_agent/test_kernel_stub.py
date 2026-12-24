@@ -14,9 +14,9 @@ from .test_core import Sample, Tokenizer
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 SPECS = json.loads(kernel_stub.SPECS.read_text())['tasks']
-# The approved arm's tasks: the eight v11 tasks, the four probe tasks and the nine GEMM-family and
+# The approved arm's tasks: seven of the v11 tasks, the four probe tasks and the nine GEMM-family and
 # GQA registry tasks.
-ARM_TASKS = {'attention', 'add_rmsnorm', 'silu_and_mul', 'mxfp8_quantize', 'nvfp4_quantize', 'gemm',
+ARM_TASKS = {'add_rmsnorm', 'silu_and_mul', 'mxfp8_quantize', 'nvfp4_quantize', 'gemm',
              'grouped_fp8_gemm', 'gdn_decode', 'gdn_prefill', 'gdn_verify', 'kda_decode', 'kda_prefill',
              'gemm_mlp', 'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
              'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode', 'mxfp8_gemm',
@@ -114,17 +114,17 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(task=task):
                 prompt = task_registry.task_prompt(task, None, 112, 32768)
                 stub, stated = kernel_stub.prepare({'seed_kernel_stub': True}, task,
-                                                   task_registry.require_runnable(task).task_id, prompt)
+                                                   task_registry.get_task(task).shape().task_id, prompt)
                 self.assertEqual(stated.count(kernel_stub.STUB_SENTENCE), 1)
                 self.assertNotIn(kernel_stub.EMPTY_SENTENCE, stated)
                 self.assertEqual(stated.replace(kernel_stub.STUB_SENTENCE, kernel_stub.EMPTY_SENTENCE), prompt)
                 self.assertEqual(stub, kernel_stub.stub_source(task))
                 placeholder, stated_p = kernel_stub.prepare({'seed_kernel_stub': 'placeholder'}, task,
-                                                            task_registry.require_runnable(task).task_id, prompt)
+                                                            task_registry.get_task(task).shape().task_id, prompt)
                 self.assertEqual(stated_p, stated)
                 self.assertEqual(placeholder, stub.replace('grid=1, block=1', 'grid=..., block=...'))
                 lite, stated_l = kernel_stub.prepare({'seed_kernel_stub': 'txl'}, task,
-                                                     task_registry.require_runnable(task).task_id, prompt)
+                                                     task_registry.get_task(task).shape().task_id, prompt)
                 self.assertEqual(stated_l, stated)
                 self.assertEqual(lite, kernel_stub.stub_source(task, style='txl'))
         with self.assertRaisesRegex(ValueError, 'exactly one'):

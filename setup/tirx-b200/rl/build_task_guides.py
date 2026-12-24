@@ -31,7 +31,6 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCS = BASE / 'docs'
 OUTPUT = DOCS / 'v12j'
-LEGACY = ('gemm', 'attention')
 OPTIONS = ('guide_factory', 'guide_layout')
 WIDTH = 104
 MAX_LINES = 120
@@ -160,8 +159,8 @@ GPU alignment faults return feedback. Other infrastructure errors remain distinc
 from an incorrect kernel. An alignment fault is an access whose address is not a
 multiple of its width.
 
-A synccheck or racecheck result has a `status` (`passed` or `failed`) and the
-checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
+A synccheck or racecheck result has a `status` (`passed`, `failed` or `no verdict`) and
+the checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
 `review` findings are possible defects that the checker does not count as proof,
 such as a read of bytes nothing wrote before it (`uninitialized_read`): by
 themselves they fail neither the check nor evaluate, whose GPU tests decide.
@@ -412,8 +411,6 @@ def outputs():
     (a size variant's guide is overlaid with its own text, not the default shape's)."""
     files = {}
     for task in json.loads((BASE / 'tasks/index.json').read_text())['tasks']:
-        if task in LEGACY:
-            continue
         spec = json.loads((BASE / 'tasks' / f'{task}.json').read_text())
         for parts, options in [(parse(task, docs), options) for docs in guides(spec) for options in VARIANTS]:
             text = build(parts, options)

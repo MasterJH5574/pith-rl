@@ -63,7 +63,7 @@ def build_for_validation(files, entry, large_compile, staged):
         uploads = pathlib.Path(UPLOADS)
         uploads.mkdir(exist_ok=True)
         digests = {}
-        for name in sorted(_expected_artifacts(entry)):
+        for name in sorted(ARTIFACTS):
             data = _read_regular(box.workspace / 'artifacts' / name)
             (uploads / name).write_bytes(data)
             digests[name] = hashlib.sha256(data).hexdigest()

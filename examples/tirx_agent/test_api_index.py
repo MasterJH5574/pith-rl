@@ -115,18 +115,18 @@ class ApiIndexTests(unittest.TestCase):
             index.build(fake_package(), fake_package(), {}, roots=[])
 
     def test_the_index_ships_with_the_task_pins_once_generated(self):
-        task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
+        task = next(iter(task_registry.tasks()))
         absent = task_registry.task_mounts(task)
-        with mock.patch.object(task_registry, 'API_INDEX', 'GEMM.md'):  # stands in for the generated file
+        with mock.patch.object(task_registry, 'API_INDEX', 'GEMM_MLP.md'):  # stands in for the generated file
             mounts = task_registry.task_mounts(task)
             pins = task_registry.task_file_pins([task])[task]
-        self.assertEqual(mounts.get('/opt/tirx-docs/GEMM.md'), task_registry.BASE / 'docs/GEMM.md')
-        self.assertEqual(pins['/opt/tirx-docs/GEMM.md']['source'], 'docs/GEMM.md')
-        self.assertEqual(set(mounts) - set(absent), {'/opt/tirx-docs/GEMM.md'})
+        self.assertEqual(mounts.get('/opt/tirx-docs/GEMM_MLP.md'), task_registry.BASE / 'docs/GEMM_MLP.md')
+        self.assertEqual(pins['/opt/tirx-docs/GEMM_MLP.md']['source'], 'docs/GEMM_MLP.md')
+        self.assertEqual(set(mounts) - set(absent), {'/opt/tirx-docs/GEMM_MLP.md'})
 
 
     def test_the_literal_option_replaces_the_image_index(self):
-        task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
+        task = next(iter(task_registry.tasks()))
         mounts = task_registry.task_mounts(task, options=['api_index_literal'])
         index = task_registry.KNOWLEDGE_BASE_DIR / task_registry.API_INDEX
         self.assertEqual(mounts['/opt/tirx-docs/TIRX_API_INDEX.md'], index)

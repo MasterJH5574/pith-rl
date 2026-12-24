@@ -1520,7 +1520,7 @@ class GateCommandLineTests(unittest.TestCase):
                     'failure_kind': 'checker_unsupported'}
         load_gate(check).checks_and_diagnosis('kernel.py')
         self.assertEqual(seen, [((mode,), {}) for mode in ('racecheck', 'synccheck', 'dump')])
-        for name in ('cpu_gate', 'task_worker', 'attention_worker', 'b200_worker', 'staged_measure', 'profile_worker'):
+        for name in ('cpu_gate', 'task_worker', 'staged_measure', 'profile_worker'):
             source = GATE.with_name(f'{name}.py').read_text()
             self.assertNotIn('--entry', source, name)
             self.assertNotIn('parameters=None', source, name)

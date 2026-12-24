@@ -4,7 +4,6 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 export PATH="$HOME/.local/bin:$PATH"
 task=${1:-gemm}
 original=workspace/terminal-timing/2555920.59
-if [[ $task == attention ]]; then original=workspace/runtime/remote-validation-2555920-28; fi
 output="$PWD/workspace/graph-timing/$SLURM_JOB_ID.$SLURM_STEP_ID-$task"
 mkdir -p "$output"
 exec > >(tee "$output/console.log") 2>&1
