@@ -105,6 +105,19 @@ class LostConnectionTests(unittest.TestCase):
                 self.execute(attempts, ready=[False] * 1000, window=.2)
             self.assertGreater(self.asked, 1)
 
+    def test_the_waiting_tool_is_told_after_repeated_tries(self):
+        def said(attempts, ready):
+            told = []
+            with contextlib.suppress(EvaluationInfrastructureError):
+                self.execute(attempts, ready=ready, window=.3, control=gpu_run.RequestControl(told.append))
+            return told
+        unanswered = [{'state': 'unanswered', 'tries': tries} for tries in (3, 6, 12)]
+        self.assertEqual(said(['lost', 'ok'], [False, True]), [])
+        self.assertEqual(said(['silent', 'ok'], [False] * 2 + [True]), [unanswered[0], {'state': 'answers'}])
+        self.assertEqual(said(['silent', 'silent', 'ok'], [False, True]), [])  # it answered in between
+        self.assertEqual(said(['health'] + ['ok'], [False] * 11 + [True]), [*unanswered, {'state': 'answers'}])
+        self.assertEqual(said(['busy'] * 9 + ['ok'], []), [])  # a busy judge answers
+
     def test_a_busy_judge_is_not_asked_first(self):
         outcome, _ = self.execute(['busy', 'busy', 'ok'])
         self.assertEqual((outcome, self.sent, self.asked, self.slots), ({'said': 'ok'}, 3, 0, [False, True, True]))

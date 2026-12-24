@@ -1229,6 +1229,22 @@ class CancelTest(unittest.TestCase):
         result['output'] = result['stdout'].decode() + result['stderr'].decode()
         return result
 
+    def test_the_waiting_tool_says_when_the_service_does_not_answer(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gpu_channel_text',
+            Path(__file__).resolve().parents[2] / 'setup/tirx-b200/kcoral_tools/shims/gpu_channel.py')
+        channel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(channel)
+        lines, shown = [], None
+        with mock.patch.object(channel, '_show_wait', lines.append):
+            for status in ({'state': 'queued', 'position': 2}, {'state': 'unanswered', 'tries': 3}, {'state': 'unanswered', 'tries': 3},
+                           {'state': 'other'}, {'state': 'unanswered', 'tries': 6}, {'state': 'answers'}):
+                (self.root / 'status.json').write_text(json.dumps(status))
+                shown = channel._status(self.root, 'run_kernel', shown)
+        failed = '[run_kernel: the GPU service does not answer or takes no requests: {} tries in a row have failed so far]'
+        self.assertEqual(lines, ['[run_kernel: queued for a GPU slot, position 2]', failed.format(3), failed.format(6),
+                                 '[run_kernel: the GPU service takes requests again; waiting for a GPU]'])
+
     def test_a_request_stopped_while_it_waits_for_a_slot_is_withdrawn(self):
         runner = self.runner()
         self.hold_every_slot()

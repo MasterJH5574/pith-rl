@@ -75,6 +75,7 @@ PROFILE_COST = 2
 REQUEST_SECONDS = 600
 CASE_SECONDS = 120  # remote_runner.CASE_SECONDS, added to a profiler request that makes the task case
 RETRY_SECONDS = 5  # between two tries to reach a busy or lost judge
+UNANSWERED_TRIES = 3  # as many tries in a row without an answer are told to the waiting tool, then each time they double
 # Expected GPU lease hold of a request, for our client queue order (kcoral_evaluator.queue_key): the
 # median holds of 2026-12-11..13 (judge-wait analysis: run_kernel 1.7 s, kcoral_python 4.9 s, the
 # profilers 5.1 s).
@@ -989,6 +990,7 @@ class GpuRunner:
         attempts = []  # each attempt's client timing, kept on the error of one that fails
         control = CONTROL.get()
         cancelled = control.cancelled if control is not None else None
+        failed, told = 0, UNANSWERED_TRIES  # tries in a row that the judge did not answer, and at how many to say so next
         while True:
             timing = {'request_written': time.time(), 'busy_retries': len(attempts)}
             attempts.append(timing)
@@ -1002,6 +1004,7 @@ class GpuRunner:
                         raise RequestCancelled()  # withdrawn as the slot came free: still nothing sent
                     health = check_judge(client)
                     timing['request_sent'] = time.time()
+                    failed, told = 0, UNANSWERED_TRIES
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
             except (TransportError, EvaluationInfrastructureError) as error:  # TransportError: from the health check
@@ -1019,9 +1022,13 @@ class GpuRunner:
                 else:  # nothing ran
                     timing['refused_busy'] = True
                     episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                failed += lost
                 while True:
                     if time.monotonic() > deadline:
                         raise
+                    if failed >= told and control is not None:
+                        control.send({'state': 'unanswered', 'tries': failed})
+                        told = 2 * failed
                     paused = time.time()
                     try:
                         if cancelled is None:
@@ -1035,7 +1042,11 @@ class GpuRunner:
                         episode_clock.exclude('judge_busy', time.time() - paused)
                     episode_clock.check_cap()
                     if ready:
+                        if told > UNANSWERED_TRIES and control is not None:
+                            control.send({'state': 'answers'})
+                        failed, told = 0, UNANSWERED_TRIES
                         break
+                    failed += 1
                 retry = retry or 'slot_acquired' in timing
             except Exception as error:  # any other judge error (e.g. a KCoralError other than 503)
                 error.client_timing = attempts
@@ -1066,8 +1077,8 @@ def rendered_outcome(results, service):
 class RequestControl:
     """One channel request's control from the sandbox's RPC (enroot_environment): `cancelled` is set when
     the tool that sent it was stopped (its withdrawal), and queued(position) sends its place in our client
-    queue back to the waiting tool. queued is called from the request's thread; `report` must be safe
-    to call from any thread."""
+    queue back to the waiting tool, as execute does when the judge does not answer (send). Both are called from the
+    request's thread; `report` must be safe to call from any thread."""
 
     def __init__(self, report=None):
         import threading
@@ -1075,9 +1086,12 @@ class RequestControl:
         self.report = report
 
     def queued(self, position):
+        self.send({'state': 'queued', 'position': position})
+
+    def send(self, status):
         if self.report is not None:
             try:
-                self.report({'state': 'queued', 'position': position})
+                self.report(status)
             except Exception:  # a report is a courtesy: never the request's failure
                 pass
 

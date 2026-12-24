@@ -41,6 +41,9 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 WAITING = '[{tool}: waiting for a GPU]'
 QUEUED = '[{tool}: queued for a GPU slot, position {position}]'
 QUEUED_UNORDERED = '[{tool}: queued for a GPU slot]'
+# A judge outage looked like a normal queue in 12 commands of an NVFP4 run.
+UNANSWERED = '[{tool}: the GPU service does not answer or takes no requests: {tries} tries in a row have failed so far]'
+ANSWERS = '[{tool}: the GPU service takes requests again; waiting for a GPU]'
 WITHDRAWN = '{tool}: stopped by {signal} before the run reached the GPU; nothing ran and the run was not counted.'
 WITHDRAWN_UNKNOWN = ('{tool}: stopped by {signal} after the connection to the GPU service was lost. It is not known whether '
                      'the run took place; it gave no result and was not counted.')
@@ -93,12 +96,21 @@ def _response(directory):
 
 
 def _status(directory, tool, shown):
-    """Print the request's queue place when the controller reported a new one; the status shown."""
+    """Print the request's queue place, or that the GPU service does not answer, when the controller reported a new one;
+    the status shown."""
     try:
         status = json.loads((directory / 'status.json').read_text())
     except (OSError, ValueError):
         return shown
-    if not isinstance(status, dict) or status.get('state') != 'queued' or status == shown:
+    if not isinstance(status, dict) or status == shown:
+        return shown
+    if status.get('state') == 'unanswered' and isinstance(status.get('tries'), int):
+        _show_wait(UNANSWERED.format(tool=tool, tries=status['tries']))
+        return status
+    if status.get('state') == 'answers':
+        _show_wait(ANSWERS.format(tool=tool))
+        return status
+    if status.get('state') != 'queued':
         return shown
     position = status.get('position')
     _show_wait(QUEUED.format(tool=tool, position=position) if isinstance(position, int) and position > 0
