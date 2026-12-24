@@ -25,6 +25,7 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        ml_dtypes bfloat16 array, which np.savez stores as raw 2-byte elements (|V2), is
                        read back as bfloat16 values.
   --fill VALUE         value of every parameter not set (default 0; e.g. nan shows unwritten elements).
+                       A hexadecimal number is a value too, not bits: 0x33 is 51.
   --raw NAME           pass NAME's array as raw bits (its itemsize must match the parameter's dtype)
                        instead of converting its values to the parameter's dtype.
   What to show (outputs are the parameters whose contents the kernel changed):
@@ -151,6 +152,19 @@ def times_task_case(options, signature):
         return True
     except Exception:  # another kernel, or no task here
         return False
+
+
+def fill_number(text):
+    """--fill's number: decimal, or a hexadecimal integer such as 0x33."""
+    try:
+        return float(text)
+    except ValueError:
+        if not re.fullmatch(r'[+-]?0[xX][0-9a-fA-F]+', text):
+            raise RunError(f'--fill takes a number, got {text!r}') from None
+    number = int(text, 16)
+    if abs(number) > 2**53:
+        raise RunError(f'--fill is read as a 64-bit float, which does not hold {text} exactly; its limit for hexadecimal is 2**53')
+    return float(number)
 
 
 def filled(params, values, fill):
@@ -1687,10 +1701,7 @@ def _check_steps(options, signature=None):
             raise RunError(f'--task-case: {error}') from None
         _check_names(options, *signature)
         return  # the case, and what reads it, are made on the GPU machine
-    try:
-        fill = float(options.fill)
-    except ValueError:
-        raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+    fill = fill_number(options.fill)
     if (options.bench or options.profile) and not (options.fill_given or options.inputs or options.assignments or options.raw):
         signature = _check_signature(options, signature)
         if times_task_case(options, signature):
@@ -2039,10 +2050,7 @@ def main(argv=None, stdout=None):
         if options.cpu:  # before the launch, which can take minutes; a GPU run had check_arguments
             _check_syntax(options)
         np = _numpy()
-        try:
-            fill = float(options.fill)
-        except ValueError:
-            raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+        fill = fill_number(options.fill)
         values = {}
         resumed = options.stage == 'compare' and not options.task_case  # its values are the run stage's (show_later)
         if options.inputs and not resumed:

@@ -537,6 +537,11 @@ class RunKernelCheckTest(unittest.TestCase):
         options = self.kernel.command_line().parse_args(['k.py', *argv])
         return self.kernel.check_arguments(options, signature=self.signature if signature else None)
 
+    def test_a_hexadecimal_fill(self):
+        for text, value in (('0x33', 51.), ('0XfF', 255.), ('-0x1', -1.), ('0x20000000000000', 2.**53), ('1e3', 1000.)):
+            self.assertEqual(self.kernel.fill_number(text), value)
+        self.assertIsNone(self.check('--fill', '0x33'))
+
     def test_certain_failures(self):
         cases = {
             ('--set', 'X=np.arange(32).reshape(4, 8)'):
@@ -551,6 +556,9 @@ class RunKernelCheckTest(unittest.TestCase):
             ('--show', 'Y[9]'): "run_kernel: --show 'Y[9]': IndexError: index 9 is out of bounds for axis 0 with size 8",
             ('--check',): 'run_kernel: --check and --ctas apply to --cpu runs only',
             ('--fill', 'x'): "run_kernel: --fill takes a number, got 'x'",
+            ('--fill', '0x'): "run_kernel: --fill takes a number, got '0x'",
+            ('--fill', '0x20000000000001'): 'run_kernel: --fill is read as a 64-bit float, which does not hold '
+                                            '0x20000000000001 exactly; its limit for hexadecimal is 2**53',
             ('--reps', '0'): 'run_kernel: --reps must be between 1 and 1000',
         }
         for argv, expected in cases.items():
