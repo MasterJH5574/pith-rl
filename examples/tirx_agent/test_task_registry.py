@@ -387,7 +387,7 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_a_held_task_runs_but_is_in_no_training_rows(self):
         hold = task_registry.training_hold()
-        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm'})
+        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm', 'gemm_bf16_fp8'})
         for path in [ROOT / 'setup/tirx-b200/rl/tasks.jsonl', *(ROOT / 'setup/tirx-b200/rl/data').glob('*/tasks.jsonl')]:
             with self.subTest(file=str(path)):
                 rows = [json.loads(line)['metadata']['task'] for line in path.read_text().splitlines()]

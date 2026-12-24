@@ -428,6 +428,16 @@ FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
   synccheck and racecheck; three one-line changes of it (the scale of the stage's first block, swapped nibbles, the
   global scale multiplied) fail the visible case.
 
+GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_1024_8192_5120_v1`, December 24, `cpu_only`, for evaluation:
+`training_hold` keeps it out of `tasks.jsonl`): `gemm_bf16_nvfp4` with E4M3 codes and one FP32 scale for the whole matrix,
+to see whether its skill carries over. The shape is a query projection of Cosmos3-Super, which FlashInfer's `mm_bf16_fp8`
+benchmark uses (added after 0.6.18, the judge's version). This is not MXFP8: no block scales, and the activations are BF16.
+Step 4 does not apply; step 5 remains.
+- The baseline decodes the codes inside the timed part, as the kernel must; keeping BF16 weights takes twice the memory.
+- Oracle, cases and tolerance come from `compressed_weight_gemm.py`, as for NVFP4. The visible case alone rejects the
+  same wrong kernels, less those about block scales and nibbles.
+- The control is `gemm_bf16_nvfp4`'s with another decoder. It passes NumSim on every case, synccheck and racecheck.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

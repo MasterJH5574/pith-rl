@@ -2346,6 +2346,41 @@ class GemmBf16Nvfp4Tests(CompressedWeightGemm, unittest.TestCase):
             'nan_activation': lambda x: x['A'].__setitem__((0, 0), np.nan)})
 
 
+class GemmBf16Fp8Tests(CompressedWeightGemm, unittest.TestCase):
+    TASK = 'gemm_bf16_fp8'
+    ONE_SIGN = 'e4m3_subnormal_codes'
+
+    def inputs(self):
+        o = self.oracle
+        return {'A': np.zeros((o.M, o.K), BF16), 'B': np.zeros((o.N, o.K), 'uint8'), 'SB': np.ones(1, 'float32')}
+
+    def test_reference_values(self):
+        inputs, last = self.inputs(), self.oracle.K - 1
+        inputs['SB'][0] = 0.25
+        inputs['A'][0, 1], inputs['A'][3, last] = 3, 0.5
+        inputs['B'][5, 1] = 0xB8  # -1
+        inputs['B'][300, last] = 0x01  # the smallest subnormal, 2^-9
+        inputs['B'][300, 0] = 0x80  # -0
+        expected = self.oracle.reference(inputs)
+        self.assertEqual(expected['D'][0, 5], -0.75)
+        self.assertEqual(expected['D'][3, 300], 2.0**-12)
+        self.assertEqual(expected['sumabs'][0, 5], 0.75)
+        # Half a BF16 ULP of 0.75 plus E = 2 gamma_(K+8) * 0.75.
+        steps = self.oracle.K + 8
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[0, 5], 2.0**-9 + 1.5 * steps / (2**24 - steps), places=12)
+        self.assertEqual(np.count_nonzero(expected['D']), 2)
+
+    def test_scale_contract_is_enforced(self):
+        self.assert_contract(self.inputs(), {
+            'nan_code': lambda x: x['B'].__setitem__((3, 1), 0x7F),
+            'negative_nan_code': lambda x: x['B'].__setitem__((3, 1), 0xFF),
+            'zero_scale': lambda x: x['SB'].__setitem__(0, 0.0),
+            'negative_scale': lambda x: x['SB'].__setitem__(0, -1.0),
+            'small_scale': lambda x: x['SB'].__setitem__(0, 2.0**-31),
+            'large_activation': lambda x: x['A'].__setitem__((0, 0), 2.0**41),
+            'nan_activation': lambda x: x['A'].__setitem__((0, 0), np.nan)})
+
+
 def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=False, approximate=False,
                  ftz_sigmoid=False, exp_of_g=False, round_silu=False, truncate=False):
     """The fused GEMM + SwiGLU from the spec in float32, with switchable mistakes: a narrower

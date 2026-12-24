@@ -268,10 +268,11 @@ def fp8(m, n, k, task_id):
         """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
         mistakes (examples/tirx_agent, assert_rejected). The random case with a quarter of the rows of W in E4M3
         subnormal codes; these and a quarter of A's rows hold nothing negative, so their sums do not cancel. Another
-        quarter of the rows of W has one nonzero weight each."""
+        quarter of the rows of W has one nonzero weight each. SB lies far from any BF16 value."""
         inputs = {name: x.copy() for name, x in next(cases(0))[1].items()}
         inputs['B'][1::4] &= 7
         _one_weight(np.random.default_rng(0), inputs['B'], ONE_E4M3)
+        inputs['SB'][0] = 0.000494
         inputs['A'][1::4] = np.abs(inputs['A'][1::4])
         return 'mixed', inputs
 
