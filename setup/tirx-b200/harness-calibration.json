@@ -1279,6 +1279,11 @@
     }
   },
   "pending": {
+    "video_qkv_projection_bf16_b200_1024_16_128_5376_v1": {
+      "worker": "video_qkv_projection_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh video_qkv_projection (control rl/controls/video_qkv_projection.py), then record_calibration.py moves this entry into tasks"
+    },
     "attention_residual_bf16_b200_1024_8_7168_v1": {
       "worker": "attention_residual_worker.py",
       "reference_ms": null,

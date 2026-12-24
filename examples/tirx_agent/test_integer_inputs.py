@@ -104,6 +104,14 @@ def convolved_tokens(inputs):
     return offsets(inputs['OFFSETS'], 32, inputs['OFFSETS'][-1])
 
 
+def rotation_rows(inputs):
+    """video_qkv_projection: POSITIONS, the row of COS_SIN of each of 1024 tokens."""
+    values = np.asarray(inputs['POSITIONS'])
+    assert values.dtype == np.int32 and values.shape == (1024,)
+    assert ((values >= 0) & (values < 4096)).all()
+    return values
+
+
 def kept_tokens(inputs):
     """top_k_top_p: TOP_K, a count in 1 .. 32000 for each of 64 rows."""
     values = np.asarray(inputs['TOP_K'])
@@ -115,11 +123,11 @@ def kept_tokens(inputs):
 RULES = {'grouped_gemm': segment_groups, 'grouped_fp8_gemm': block_groups, 'grouped_mxfp8_gemm': mxfp8_segment_groups,
          'paged_gqa_decode': pages, 'mla_decode': pages, 'gdn_prefill': sequences, 'kda_prefill': sequences,
          'gqa_varlen_prefill': varlen_sequences, 'rope_kv_append': appended_tokens, 'top_k_top_p': kept_tokens,
-         'causal_conv_silu': convolved_tokens}
+         'causal_conv_silu': convolved_tokens, 'video_qkv_projection': rotation_rows}
 # Smaller data dimensions for the generated cases: only their integers are read here. The tasks' own fixed case
 # (numsim_case, which the checks use) is read whole.
 SMALL = {'grouped_gemm': {'N': 2, 'K': 2}, 'paged_gqa_decode': {'D': 2}, 'rope_kv_append': {'D': 2, 'HALF': 1},
-         'causal_conv_silu': {'C': 2}}
+         'causal_conv_silu': {'C': 2}, 'video_qkv_projection': {'K': 2}}
 
 
 class IntegerInputTests(unittest.TestCase):

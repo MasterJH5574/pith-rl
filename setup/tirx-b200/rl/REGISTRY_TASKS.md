@@ -430,6 +430,15 @@ BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and ti
 - No input steers the control (one CTA per token). Synccheck takes 41 s and racecheck 51 s with 8 CPUs of a GPU node. It
   passes NumSim on every case.
 
+Video query, key and value projection (`video_qkv_projection`, `video_qkv_projection_bf16_b200_1024_16_128_5376_v1`,
+cpu_only, for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16
+GEMM of 1024 x 6144 x 5376 whose Q and K heads are normalized and rotated by a 3D position. Step 4 does not apply. The
+input norm, AdaLN and the packing for several GPUs are left out. FlashInfer 0.6.18 has no such kernel. Of tirx_kernels,
+the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and a rotation, but no norm and another output.
+- Tolerance: one BF16 rounding plus 2^-17 of a forward error bound. 43 wrong kernels fail the visible case.
+- POSITIONS steers addresses, so synccheck and racecheck run on the public ones: 83 s and 163 s with 8 CPUs of a GPU
+  node. The control (`gemm_mlp`'s with another epilogue, 384 tiles of 128x128) passes NumSim on every case.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

@@ -160,6 +160,13 @@
                      ["BLOCKS", [1024, 8, 7168], "bfloat16"], ["NORM_W", [7168], "bfloat16"],
                      ["QK_W", [7168], "bfloat16"], ["OUT_W", [7168], "bfloat16"],
                      ["OUT", [2, 1024, 7168], "bfloat16"]]
+    },
+    "video_qkv_projection": {
+      "task_id": "video_qkv_projection_bf16_b200_1024_16_128_5376_v1",
+      "parameters": [["A", [1024, 5376], "bfloat16"], ["W", [6144, 5376], "bfloat16"],
+                     ["Q_NORM_W", [128], "bfloat16"], ["K_NORM_W", [128], "bfloat16"],
+                     ["COS_SIN", [4096, 96], "bfloat16"], ["POSITIONS", [1024], "int32"],
+                     ["OUT", [1024, 16, 3, 128], "bfloat16"]]
     }
   }
 }

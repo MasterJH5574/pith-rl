@@ -1,0 +1,31 @@
+{
+  "name": "video_qkv_projection",
+  "status": "cpu_only",
+  "summary": "The query, key and value projection of a video diffusion transformer (MiniMax H3's) for 1024 tokens of 5376 BF16 channels and 16 heads of 128, with the RMSNorm of each Q and K head and the 3D rotary embedding of 96 of their channels.",
+  "entry": "video_qkv_projection",
+  "parameters": ["A", "W", "Q_NORM_W", "K_NORM_W", "COS_SIN", "POSITIONS", "OUT"],
+  "prompt": "video-qkv-projection.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "video_qkv_projection", "docs": "VIDEO_QKV_PROJECTION.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "video_qkv_projection_reference.numsim_case (mixed), assessed by video_qkv_projection_reference.assess"
+  },
+  "oracle": {
+    "module": "video_qkv_projection_reference.py",
+    "cases": ["near_epsilon", "cancellation", "one_axis", "zero_positions", "random"],
+    "tolerance": "half the bfloat16 spacing + 2^-17 x a forward error bound of the projection, norm and rotation + 2^-126; inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "video_qkv_projection_reference.py"],
+  "default_shape": "m1024_h16_d128_k5376",
+  "shapes": {
+    "m1024_h16_d128_k5376": {
+      "task_id": "video_qkv_projection_bf16_b200_1024_16_128_5376_v1",
+      "prompt_fields": {},
+      "worker": "video_qkv_projection_worker.py",
+      "reference": "video_qkv_projection_reference.py",
+      "generated_files": {"video_qkv_projection_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('video_qkv_projection_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
