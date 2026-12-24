@@ -106,9 +106,18 @@ def kept_tokens(inputs):
     return values
 
 
+def row_lengths(inputs):
+    """top_k_varlen: SEQ_LEN, a count of scores in 0 .. 65536 for each of 64 rows."""
+    values = np.asarray(inputs['SEQ_LEN'])
+    assert values.dtype == np.int32 and values.shape == (64,)
+    assert values.min() >= 0 and values.max() <= 65536, values
+    return values
+
+
 RULES = {'grouped_gemm': segment_groups, 'grouped_fp8_gemm': block_groups, 'grouped_mxfp8_gemm': mxfp8_segment_groups,
          'paged_gqa_decode': pages, 'mla_decode': pages, 'gdn_prefill': sequences, 'kda_prefill': sequences,
-         'gqa_varlen_prefill': varlen_sequences, 'rope_kv_append': appended_tokens, 'top_k_top_p': kept_tokens}
+         'gqa_varlen_prefill': varlen_sequences, 'rope_kv_append': appended_tokens, 'top_k_top_p': kept_tokens,
+         'top_k_varlen': row_lengths}
 # Smaller data dimensions for the generated cases: only their integers are read here. The tasks' own fixed case
 # (numsim_case, which the checks use) is read whole.
 SMALL = {'grouped_gemm': {'N': 2, 'K': 2}, 'paged_gqa_decode': {'D': 2}, 'rope_kv_append': {'D': 2, 'HALF': 1}}

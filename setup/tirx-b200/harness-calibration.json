@@ -1288,6 +1288,11 @@
       "worker": "gemm_bf16_fp8_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_fp8 (control rl/controls/gemm_bf16_fp8.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "top_k_varlen_fp32_b200_64_65536_k2048_v1": {
+      "worker": "top_k_varlen_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh top_k_varlen (control rl/controls/top_k_varlen.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }

@@ -178,5 +178,10 @@
     "sha256": "3705e0a7632a806f205b494eaec4dbfcbee875abc6677e2e31a672effe8aec90",
     "source": "rl/controls/gemm_bf16_nvfp4.py for E4M3 codes and one scale: the decoding warps convert pairs with cvt.rn.bf16x2.e4m3x2 (as in tirx_kernels msa/msa_prefill_multishape.py), and the epilogue multiplies by SB",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "top_k_varlen": {
+    "sha256": "2eddf9e7c4390c215e7c4c4ab85f36849f2075c014c233a241f08f79847ec49b",
+    "source": "Written for the task in TIRx-lite: three rounds of radix histograms find the K-th largest score of a row (as rl/controls/top_k_top_p.py; the radix selection of tirx_kernels 0.1.3 ported/flashinfer/topk/radix_topk_single_cta.py uses 8-bit digits), then two scans over 1024 threads place the chosen positions in order",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

@@ -1,0 +1,31 @@
+{
+  "name": "top_k_varlen",
+  "status": "cpu_only",
+  "summary": "Top-k of 2048 over rows of different lengths: FP32 SCORES [64, 65536] with int32 SEQ_LEN [64]; int32 OUT [64, 2048] holds the positions of the largest scores in increasing order, then -1, all exact.",
+  "entry": "top_k_varlen",
+  "parameters": ["SCORES", "SEQ_LEN", "OUT"],
+  "prompt": "top-k-varlen.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "top_k_varlen", "docs": "TOP_K_VARLEN.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "top_k_varlen_reference.numsim_case (mixed), assessed by top_k_varlen_reference.assess"
+  },
+  "oracle": {
+    "module": "top_k_varlen_reference.py",
+    "cases": ["random_lengths", "ties_at_the_cut", "last_bit_differences", "all_equal", "boundary_lengths", "last_positions", "first_positions", "all_negative", "wide_magnitudes", "timed_lengths"],
+    "tolerance": "positions exact; inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "top_k_varlen_reference.py"],
+  "default_shape": "b64_s65536_k2048",
+  "shapes": {
+    "b64_s65536_k2048": {
+      "task_id": "top_k_varlen_fp32_b200_64_65536_k2048_v1",
+      "prompt_fields": {},
+      "worker": "top_k_varlen_worker.py",
+      "reference": "top_k_varlen_reference.py",
+      "generated_files": {"top_k_varlen_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('top_k_varlen_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

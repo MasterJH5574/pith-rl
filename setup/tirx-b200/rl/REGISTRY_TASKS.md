@@ -438,6 +438,22 @@ Step 4 does not apply; step 5 remains.
   same wrong kernels, less those about block scales and nibbles.
 - The control is `gemm_bf16_nvfp4`'s with another decoder. It passes NumSim on every case, synccheck and racecheck.
 
+Top-k over rows of different lengths (`top_k_varlen`, `top_k_varlen_fp32_b200_64_65536_k2048_v1`, December 24,
+`cpu_only`): the 2048 largest of up to 65536 FP32 scores in each of 64 rows, as a sparse attention selects its keys
+(FlashInfer's `top_k_varlen`). Step 4 does not apply; step 5 remains.
+- OUT holds positions in increasing order and then -1, and equal scores go to the lower position, so the answer is
+  unique and compared exactly. FlashInfer returns the same set in any order, which a checker could only compare as a set.
+- What follows a row's scores is left over from earlier use: finite, mostly larger than the scores.
+- A row of 256 KB does not fit in the shared memory of one CTA, and a kernel writes only its last parameter, so there
+  is no global scratch space. The control finds the 2048th largest score with three rounds of histograms, then places the
+  positions with two scans, one CTA per row. It passes NumSim on every case.
+- Rejected by the visible case alone: the length ignored, off by one either way, rounded down to 64 or taken from the
+  next row; the right set in order of score or of chunks; ties to the higher position, broken only inside chunks, all kept
+  or all dropped; BF16 or FP16 ranking, the last bit or the low 10 bits ignored; magnitudes or signed bits ranked;
+  negative scores never chosen; 2047 chosen; short rows filled with 0, with the capacity or not at all.
+- The timed case has fixed lengths, 2048 to 65536 at equal ratios (1.19 million scores), in a fixed random order.
+- The scores steer the kernel, so synccheck and racecheck need the run on the public case's data (`training_hold`).
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

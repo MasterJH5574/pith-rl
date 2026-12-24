@@ -157,6 +157,10 @@
       "task_id": "gemm_bf16_fp8_b200_1024_8192_5120_v1",
       "parameters": [["A", [1024, 5120], "bfloat16"], ["B", [8192, 5120], "uint8"], ["SB", [1], "float32"],
                      ["D", [1024, 8192], "bfloat16"]]
+    },
+    "top_k_varlen": {
+      "task_id": "top_k_varlen_fp32_b200_64_65536_k2048_v1",
+      "parameters": [["SCORES", [64, 65536], "float32"], ["SEQ_LEN", [64], "int32"], ["OUT", [64, 2048], "int32"]]
     }
   }
 }
