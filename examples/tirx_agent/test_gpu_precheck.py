@@ -576,6 +576,22 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIn(self.kernel.CHECKED, err.getvalue())
 
 
+    def test_a_run_removes_the_earlier_runs_output(self):
+        # gqa_varlen_prefill 5498018.531 episode 5 read the arrays of an earlier run as those of a run that had failed.
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            output, mine = Path(directory) / 'run-output.npz', Path(directory) / 'mine.npz'
+            with mock.patch.object(self.kernel, 'DEFAULT_SAVE', str(output)), \
+                    mock.patch.object(self.kernel, 'channel_run', return_value=1):
+                for argv, kept in (([], False), (['--cpu'], False), (['--set', 'X=('], False), (['--save', str(output)], False),
+                                   (['--check-args'], True), (['--stage', 'run'], True), (['--save', str(mine)], True),
+                                   (['--inputs', str(output)], True), (['--cpu', '--expect', "O=np.load('run-output.npz')['O']"], True)):
+                    output.write_bytes(b'earlier')
+                    mine.write_bytes(b'saved')
+                    with self.subTest(argv=argv):
+                        self.kernel.main([str(Path(directory) / 'none.py'), *argv], stdout=io.StringIO())
+                        self.assertEqual((output.exists(), mine.exists()), (kept, True))
+
     def test_a_long_compile_error_keeps_its_reason(self):
         text = self.kernel.compile_text
         ir = '\n'.join(f'v_{i} = T.decl_tensor()' for i in range(2000))

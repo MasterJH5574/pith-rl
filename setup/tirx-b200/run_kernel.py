@@ -40,7 +40,8 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        values, or as codes where EXPR reads their bits. The result of EXPR is not
                        rounded to NAME's dtype.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
-  --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
+  --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz;
+                       a run that saves there first removes the file of the run before).
   --save-only NAME[=EXPR]
                        save only this: a parameter, e.g. --save-only Y, or under the key NAME an
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
@@ -1656,6 +1657,19 @@ def command_line():
     return parser
 
 
+def remove_earlier(options):
+    """Remove the earlier run's file from the default --save path, so that a run that saves nothing leaves none to be read
+    as its own (gqa_varlen_prefill 5498018.531 episode 5). A file under a name the model chose stays, and so does one that
+    this run's own arguments name."""
+    path = Path(DEFAULT_SAVE)
+    read = [options.inputs or '', *options.assignments, *options.expect, *options.show, *options.save_only]
+    if Path(os.path.abspath(options.save)) == path and not any(path.name in text for text in read):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def main(argv=None, stdout=None):
     stdout = stdout or sys.stdout
     parser = command_line()
@@ -1670,6 +1684,8 @@ def main(argv=None, stdout=None):
     BESIDE = Path(options.file).resolve().parent
     printer = Printer()
     report = {}
+    if options.stage is None and not options.check_args:
+        remove_earlier(options)
     try:
         if options.stage == 'compile':
             return compile_stage(options, stdout)
