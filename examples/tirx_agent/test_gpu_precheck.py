@@ -657,13 +657,20 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIn(self.kernel.CHECKED, err.getvalue())
 
 
-    def test_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
-        # gqa_varlen_prefill 5498018.531 episode 5 read the arrays of an earlier run as those of a run that had failed.
+    def test_a_run_sets_the_earlier_runs_output_aside(self):
+        # gqa_varlen_prefill 5498018.531 episode 5 read the arrays of an earlier run as those of a run that had failed,
+        # and mla_decode 5501454.412 episode 0 as those of one that did not take place.
         import io
         import numpy as np
 
-        def gpu(ran):  # channel_run with an answer that says so
-            return lambda argv, options: (ran and self.kernel.set_earlier_aside(options), 1)[1]
+        def gpu(sent):  # channel_run: refused before anything is sent, or sent, answered with new arrays
+            def channel_run(argv, options, starting):
+                if sent:
+                    starting()
+                    if options.save == str(output):
+                        output.write_bytes(b'new')
+                return 0 if sent else 2
+            return channel_run
 
         def simulated(path, values, *, starting, **_):  # the inputs are read; the simulation fails
             starting()
@@ -677,26 +684,31 @@ class RunKernelCheckTest(unittest.TestCase):
             link.symlink_to(output)
             named = "O=np.load('run-output.npz')['O']"
             with mock.patch.object(self.kernel, 'DEFAULT_SAVE', str(output)):
-                for argv, ran, simulate, moved in (
-                        ([], True, None, True), ([], False, None, False), (['--save', str(output)], True, None, True),
-                        (['--set', 'X=('], True, None, False), (['--typo'], True, None, False),
-                        (['--check-args'], True, None, False), (['--save', str(mine)], True, None, False),
-                        (['--inputs', str(output)], True, None, False), (['--cpu'], None, simulated, True),
-                        (['--cpu', '--inputs', str(link)], None, simulated, True), (['--cpu', '--set', 'X=('], None, simulated, False),
-                        (['--cpu'], None, unready, False), (['--cpu', '--expect', named], None, simulated, False),
-                        (['--stage', 'run', '--cpu'], None, simulated, False)):
+                old, new, moved = 'old', 'new', None  # what the default file is then; moved: only the previous one is there
+                for argv, sent, simulate, left in (
+                        ([], True, None, new), ([], False, None, moved), (['--save', str(output)], True, None, new),
+                        (['--set', 'X=('], True, None, moved), (['--typo'], True, None, old),
+                        (['--check-args'], True, None, old), (['--save', str(mine)], True, None, old),
+                        (['--inputs', str(output)], False, None, old), (['--inputs', str(previous)], False, None, old),
+                        (['--cpu'], None, simulated, moved), (['--cpu', '--inputs', str(link)], None, simulated, moved),
+                        (['--cpu', '--set', 'X=('], None, simulated, moved), (['--cpu'], None, unready, moved),
+                        (['--cpu', '--expect', named], None, simulated, old),
+                        (['--stage', 'run', '--cpu'], None, simulated, old)):
                     np.savez(output, O=np.arange(3))
                     earlier = output.read_bytes()
                     mine.write_bytes(b'saved')
                     previous.write_bytes(b'before')
-                    with (self.subTest(argv=argv, ran=ran, simulate=simulate), mock.patch.object(self.kernel, 'channel_run', gpu(ran)),
+                    with (self.subTest(argv=argv, sent=sent, simulate=simulate), mock.patch.object(self.kernel, 'channel_run', gpu(sent)),
                           mock.patch.object(self.kernel, 'run_kernel', simulate), mock.patch.object(sys, 'stderr', io.StringIO())):
                         try:
                             self.kernel.main([str(Path(directory) / 'none.py'), *argv], stdout=io.StringIO())
                         except SystemExit:
                             self.assertEqual(argv, ['--typo'])
-                        self.assertEqual((output.exists(), previous.read_bytes(), mine.read_bytes()),
-                                         (not moved, earlier if moved else b'before', b'saved'))
+                        self.assertEqual((output.read_bytes() if output.exists() else None, previous.read_bytes(), mine.read_bytes()),
+                                         ({old: earlier, new: b'new', moved: None}[left], b'before' if left == old else earlier, b'saved'))
+                        if left is moved:  # one more run that fails keeps the last output
+                            self.kernel.main([str(Path(directory) / 'none.py'), '--cpu', '--set', 'X=('], stdout=io.StringIO())
+                            self.assertEqual((output.exists(), previous.read_bytes()), (False, earlier))
 
     def test_a_long_compile_error_keeps_its_reason(self):
         text = self.kernel.compile_text

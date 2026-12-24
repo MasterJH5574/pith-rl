@@ -41,9 +41,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        rounded to NAME's dtype.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
-                       A run that saves to the default file and is counted as a GPU run, or starts to simulate
-                       with --cpu, first renames the earlier run's file to run-output.previous.npz, unless
-                       this run's own options name that file. Any other run leaves it as it is.
+                       A run that saves to the default file first renames the earlier run's file to
+                       run-output.previous.npz, also when it then fails or does not take place, unless this
+                       run's own options name one of the two files.
   --save-only NAME[=EXPR]
                        save only this: a parameter, e.g. --save-only Y, or under the key NAME an
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
@@ -819,10 +819,10 @@ def full_arguments(argv, cwd):
     return out
 
 
-def channel_run(argv, options):
+def channel_run(argv, options, starting=lambda: None):
     """A GPU run from inside any command, through the GPU tools' request channel (gpu_channel.py
     beside this file): FILE, the Python files beside it and --inputs go with the request. The exit
-    code, or None when the channel is not there (or nobody serves it)."""
+    code, or None when the channel is not there (or nobody serves it). starting: called once they are read."""
     import importlib.util
     import io
     import tarfile
@@ -857,9 +857,9 @@ def channel_run(argv, options):
     if total > CHANNEL_FILE_LIMIT:
         print(f'run_kernel: the files to send exceed {CHANNEL_FILE_LIMIT // 1024**2} MiB')
         return 2
+    starting()
     try:
-        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue(),
-                           ran=lambda: set_earlier_aside(options))
+        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue())
     except channel.Unavailable:
         return None
 
@@ -1912,12 +1912,13 @@ def command_line():
 
 def set_earlier_aside(options):
     """Rename the earlier run's file at the default --save path to PREVIOUS, so that a run that saves nothing leaves none to
-    be read as its own (gqa_varlen_prefill 5498018.531 episode 5). Only for a run that took place: one refused before it
-    leaves the last output where it is. A file under a name the model chose stays, and so does one that this run's own
-    arguments name."""
+    be read as its own (gqa_varlen_prefill 5498018.531 episode 5), whether it failed or did not take place (mla_decode
+    5501454.412 episode 0: the GPU service was unavailable). Nothing is lost: after more such runs PREVIOUS is still the
+    last output. A file under a name the model chose stays, and so do both when this run's own arguments name one."""
     path = Path(DEFAULT_SAVE)
     read = [options.inputs or '', *options.assignments, *options.expect, *options.show, *options.save_only]
-    if Path(os.path.abspath(options.save)) == path and not any(path.name in text for text in read):
+    if Path(os.path.abspath(options.save)) == path and not any(name in text for name in (path.name, PREVIOUS)
+                                                                  for text in read):
         try:
             path.replace(path.with_name(PREVIOUS))
         except OSError:  # there is none
@@ -1966,6 +1967,8 @@ def main(argv=None, stdout=None):
     BESIDE = Path(options.file).resolve().parent
     printer = Printer()
     report = {}
+    # Once in a run: when all it reads is read, else at its end.
+    starting = functools.cache(lambda: None if options.stage or options.check_args else set_earlier_aside(options))
     try:
         if options.stage == 'compile':
             return compile_stage(options, stdout)
@@ -1987,7 +1990,7 @@ def main(argv=None, stdout=None):
                 print(note, file=stdout, flush=True)
             if options.check_args:
                 return 0
-            code = channel_run([arg for arg in arguments if arg != '--check-args'], options)
+            code = channel_run([arg for arg in arguments if arg != '--check-args'], options, starting)
             if code is not None:
                 return code
             import shlex
@@ -2080,7 +2083,7 @@ def main(argv=None, stdout=None):
             outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
                                  raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report,
                                  expressions=options.expect, load=functools.partial(noted_load, prefix='run_kernel: '),
-                                 starting=lambda: set_earlier_aside(options) if options.stage is None else None)
+                                 starting=starting)
             before = report['before']
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
@@ -2167,6 +2170,8 @@ def main(argv=None, stdout=None):
         if frames:
             print('last frames:\n' + '\n'.join(frames[-4:]), file=stdout)
         return 1
+    finally:
+        starting()
 
 
 if __name__ == '__main__':

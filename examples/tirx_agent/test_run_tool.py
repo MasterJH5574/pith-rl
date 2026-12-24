@@ -857,7 +857,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.requests[-1]['files'], ['k/helper.py', 'k/kernel.py'])
         self.assertEqual(self.requests[-1]['args'][0], '/work/k/kernel.py')
 
-    def test_only_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
+    def test_every_run_sets_the_earlier_runs_output_aside(self):
         output, previous = self.root / 'run-output.npz', self.root / 'run-output.previous.npz'
         tool = self.root / '.tirx/run_kernel.py'
         tool.chmod(0o644)
@@ -877,8 +877,8 @@ class ChannelTest(unittest.TestCase):
             for name, answer, flags, limit, files in (
                     ('saves', {**ran, 'arrays': base64.b64encode(b'new').decode()}, '', 4, (b'new', b'last')),
                     ('saves nothing', ran, '', 4, (None, b'last')), ('does not compile', failed, '', 4, (None, b'last')),
-                    ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (b'last', b'before')),
-                    ('unreachable', None, '', 4, (b'last', b'before')), ('no runs left', ran, '', 0, (b'last', b'before')),
+                    ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (None, b'last')),
+                    ('unreachable', None, '', 4, (None, b'last')), ('no runs left', ran, '', 0, (None, b'last')),
                     ('mistyped', ran, '--fil 1 --typo', 4, (b'last', b'before'))):
                 output.write_bytes(b'last')
                 previous.write_bytes(b'before')
