@@ -72,6 +72,7 @@ per-command time limit, but they do count toward a `timeout` you put around the 
 while it waits is withdrawn and not counted; one already on the GPU finishes and counts, and the tool prints where its output is written.
 """
 import argparse
+import contextlib
 import importlib.util
 import os
 from pathlib import Path
@@ -914,12 +915,31 @@ def same_bytes(a, b):
     return a.nbytes == b.nbytes and np.array_equal(*(np.ascontiguousarray(x).reshape(-1).view(np.uint8) for x in (a, b)))
 
 
+@contextlib.contextmanager
+def without_torch(skip=True):
+    """tvm_ffi imports Torch when it can, for its Torch bridge, which this file uses only to time launches (gpu_timing)
+    and for a launch with a deadline (launch).
+    Under a profiler the imports run while the GPU is held (a plain run has made them before: tool_launcher.PRELOAD),
+    so in here they leave Torch out. Code of the model's that imports Torch before or after gets it."""
+    if not skip or 'torch' in sys.modules:
+        yield
+        return
+    sys.modules['torch'] = None  # makes `import torch` raise ImportError, which tvm_ffi expects
+    try:
+        yield
+    finally:
+        if sys.modules.get('torch', True) is None:
+            del sys.modules['torch']
+
+
 def gpu_stage(options, entry, params, host, values, printer):
     """Launch the compiled kernel once on the GPU with these host values (host_values)."""
     np = _numpy()
-    import tvm_ffi
-    import tvm_tirx as tvm
-    from tvm_tirx.codegen import Executable
+    with without_torch(skip=not options.bench and deadline_seconds() is None):
+        import tvm_ffi
+        import tvm_tirx as tvm
+        from tvm_tirx.codegen import Executable
+    _mark('imported')
     dev = tvm.cuda(0)
     args, arrays = [], {}
     for name, shape, dtype in params:

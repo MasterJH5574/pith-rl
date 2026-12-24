@@ -1763,6 +1763,36 @@ class ExpressionTest(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         return out.getvalue()
 
+    def test_a_profiled_run_imports_the_runtime_without_torch(self):
+        """Under a profiler the runtime's imports hold the GPU; only --bench and a launch with a deadline need Torch."""
+        from unittest import mock
+        runtime = {'torch.py': '', 'tvm_ffi.py': "try:\n    import torch\nexcept ImportError:\n    torch = None\n"
+                                                 "def load_module(path):\n    return 'module'\n",
+                   'tvm_tirx/__init__.py': "import tvm_ffi\nclass Device:\n    device_name = 'B200'\n    def sync(self):\n        pass\n"
+                                           "def cuda(index):\n    return Device()\n",
+                   'tvm_tirx/codegen.py': 'def Executable(module):\n    return lambda *args: None\n'}
+        code = (f'import sys; sys.path[:0] = [{str(run_tool.BASE)!r}, "."]\nimport run_kernel\nfrom types import SimpleNamespace as O\n'
+                'before, bench = sys.argv[1] == "yes", sys.argv[2] == "yes"\n'
+                'if before:\n    import torch\n'
+                'marks = []; run_kernel._mark = marks.append\n'
+                'run_kernel.gpu_stage(O(compiled=".", bench=bench, task_case=False, fill=0), "k", [], {}, {}, run_kernel.Printer())\n'
+                'import tvm_ffi\nprint(tvm_ffi.torch is not None, "torch" in sys.modules, marks[:2])\nimport torch\n')
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in runtime.items():
+                (Path(directory) / name).parent.mkdir(exist_ok=True)
+                (Path(directory) / name).write_text(text)
+            for before, bench, deadline, has in (('no', 'no', '', False), ('no', 'yes', '', True), ('yes', 'no', '', True)):
+                environment = {**os.environ, 'TIRX_LAUNCH_DEADLINE_SECONDS': deadline}
+                done = subprocess.run([sys.executable, '-c', code, before, bench], cwd=directory, env=environment,
+                                      capture_output=True, text=True)
+                self.assertEqual(done.stdout, f"{has} {has} ['imported', 'buffers_ready']\n", done.stderr)
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop('torch', None)
+            with self.assertRaises(ZeroDivisionError), self.run_kernel.without_torch():
+                self.assertIsNone(sys.modules['torch'])
+                1 / 0
+            self.assertNotIn('torch', sys.modules)  # an error inside does not leave Torch blocked
+
     def test_expect_reads_the_parameters_as_the_kernel_received_them(self):
         import numpy as np
         copy, twice = (lambda a: {'Y': a['X']}), (lambda a: {'Y': a['X'] * 2})
