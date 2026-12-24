@@ -55,8 +55,10 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
 # less left. Every version names the per-command time limit and its value when the sandbox stops a
 # command (v11 alone did until 2026-12-11), and says that a longer timeout inside the command does not
 # extend it. v12 is v11 with the generated tokens first everywhere, since they usually run out first, and an
-# episode_progress that gives each budget as "LEFT left of TOTAL" (shown_progress): "turns_remaining": 176 was read
-# as turn 176 of 180. The event of a v12 turn keeps the numbers under the old names (event['episode_progress']).
+# episode_progress with one number for each budget, what is left of it (shown_progress): "turns_remaining": 176 was read
+# as turn 176 of 180, and "163698 left of 163840" as 142 left, on which a GQA episode submitted in its second turn. The
+# totals are in the system text and the prompt. The event of a v12 turn keeps the numbers under the old names
+# (event['episode_progress']).
 EPISODE_MESSAGES = ('v10', 'v11', 'v12')
 GENERATED_STATED = ('v11', 'v12')  # the versions that state and always report the generated-token budget
 BUDGET_PARAGRAPH = ('Budget\n- Turns and context tokens are limited, and every tool result reports what remains. The\n'
@@ -261,18 +263,14 @@ def budget_instructions(instructions, turns, context, generated, version='v11'):
     return instructions.replace(BUDGET_PARAGRAPH, paragraph.format(turns=turns, context=context, generated=generated))
 
 
-BUDGET_LEFT = '{left} left of {total}'
-
-
-def shown_progress(progress, version, turns, context, generated=None):
-    """The episode_progress the model sees, of the numbers left and the episode's totals: `progress` itself before
-    v12; in v12 the generated tokens first, each budget as BUDGET_LEFT, then the other fields unchanged."""
+def shown_progress(progress, version):
+    """The episode_progress the model sees, of the numbers left: `progress` itself before v12; in v12 the generated
+    tokens first, each budget as NAME_left, then the other fields unchanged."""
     if version != 'v12':
         return progress
-    budgets = (('generated_tokens', 'generated_tokens_remaining', generated),
-               ('context_tokens', 'context_tokens_remaining', context), ('turns', 'turns_remaining', turns))
-    shown = {name: BUDGET_LEFT.format(left=progress[key], total=total) for name, key, total in budgets if key in progress}
-    return {**shown, **{k: v for k, v in progress.items() if k not in {key for _, key, _ in budgets}}}
+    names = {f'{name}_remaining': f'{name}_left' for name in ('generated_tokens', 'context_tokens', 'turns')}
+    shown = {name: progress[key] for key, name in names.items() if key in progress}
+    return {**shown, **{key: value for key, value in progress.items() if key not in names}}
 
 
 # "turn_cap_note": true (generate.py; off by default) states the per-turn generation cap: a bullet at the
@@ -1438,9 +1436,6 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     entry = kernel_entry(task_metadata) if export_check else None
     started = time.monotonic()
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
-    # The whole episode's (turns, context, generated tokens), also in the segment after a first correct candidate.
-    episode_budget = (len(sample.metadata['tirx_events']) + max_turns, max_context,
-                      None if max_generated_tokens is None else generated_before + max_generated_tokens)
 
     def expired():
         if deadline is None:
@@ -2054,7 +2049,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
             def framed():
                 """The observation under the progress as it stands."""
-                shown = shown_progress(progress, episode_messages, *episode_budget)
+                shown = shown_progress(progress, episode_messages)
                 if isinstance(plain, list):
                     # The progress rides on the first of several tool responses.
                     return [{'episode_progress': shown, 'tool_result': plain[0]},
