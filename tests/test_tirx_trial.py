@@ -151,6 +151,48 @@ class Step(unittest.TestCase):
                 subprocess.run(['rm', '-rf', str(root / 'workspace')])
 
 
+class RayNode(unittest.TestCase):
+    def head(self, root, **environment):
+        """pithtrain_ray_node.sh's head with a stand-in `ray` that refuses invisible GPUs as Ray does."""
+        (root / 'bin').mkdir()
+        (root / 'bin/ray').write_text(
+            '#!/bin/bash\necho "$CUDA_VISIBLE_DEVICES $*" >> "$RAY_CALLS"\n'
+            '[[ $1 != start || $CUDA_VISIBLE_DEVICES == 0,1,2,3,4,5,6,7 ]]\n')
+        (root / 'bin/python').write_text('#!/bin/bash\nexit 0\n')
+        for name in ('ray', 'python'):
+            (root / 'bin' / name).chmod(0o755)
+        (root / 'setup/tirx-b200/rl').mkdir(parents=True)
+        (root / 'setup/tirx-b200/rl/run.sh').write_text('echo "$CUDA_VISIBLE_DEVICES run" >> "$RAY_CALLS"\nexit 5\n')
+        inherited = {name: value for name, value in os.environ.items() if name != 'TIRX_DRY_RUN'}
+        done = subprocess.run(['bash', str(RL.resolve() / 'pithtrain_ray_node.sh'), 'head', str(root), 'ip', '1', str(root / 'ray')],
+                              cwd=root, capture_output=True, text=True, timeout=60,
+                              env={**inherited, 'RAY_CALLS': str(root / 'calls'), 'TIRX_RUN_SCRIPT': 'run.sh', **environment})
+        return done.returncode, (root / 'calls').read_text().splitlines()
+
+    def test_a_real_run_needs_its_gpus(self):
+        start = (' start --head --node-ip-address=ip --port=1 --num-gpus=8 --num-cpus=48 --temp-dir={}/ray'
+                 ' --include-dashboard=false --disable-usage-stats')
+        for visible, code in (('0,1,2,3,4,5,6,7', 5), ('-1', 1), ('', 1)):
+            with self.subTest(visible=visible), tempfile.TemporaryDirectory() as directory:
+                status, calls = self.head(Path(directory), CUDA_VISIBLE_DEVICES=visible)
+                expected = [visible + start.format(directory)]
+                if code == 5:
+                    expected += [f'{visible} run', f'{visible} stop --force']
+                self.assertEqual((status, calls), (code, expected))
+
+    def test_a_dry_run_stops_only_its_own_ray(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            own, other = (subprocess.Popen(['bash', '-c', 'sleep 60; :', path])
+                          for path in (f'{root}/ray/session_1/sockets', f'{root}/other/session_1/sockets'))
+            self.addCleanup(lambda: [process.kill() or process.wait() for process in (own, other)])
+            status, calls = self.head(root, CUDA_VISIBLE_DEVICES='-1', TIRX_DRY_RUN='1')
+            self.assertEqual((status, len(calls), calls[1]), (5, 2, '-1 run'))
+            self.assertRegex(calls[0], '^0,1,2,3,4,5,6,7 start --head .*--num-gpus=8 ')
+            self.assertIsNotNone(own.poll())
+            self.assertIsNone(other.poll())
+
+
 class CheckpointBound(unittest.TestCase):
     def test_compare(self):
         try:

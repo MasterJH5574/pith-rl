@@ -12,11 +12,31 @@ export PATH="$venv/bin:$PATH"
 # Ray 2.60's head enables token authentication; the worker and the driver must present the same
 # token. Both nodes' containers share HOME ($RL_RUNTIME/home on Weka), where the head keeps it.
 export RAY_AUTH_MODE=token
+start=(ray start) stop=(ray stop --force)
+if [[ ${TIRX_DRY_RUN:-0} == 1 ]]; then
+  # A dry run has no GPU (trial_step.sh) and shares its nodes with running arms. Ray refuses more GPUs than
+  # CUDA_VISIBLE_DEVICES lists, so only `ray start` sees eight. `ray stop` kills every Ray of this account on the
+  # host: stop only the processes that name this step's session directory; their workers exit with them.
+  start=(dry_run_start) stop=(dry_run_stop)
+  dry_run_start() {
+    CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 ray start "$@" --num-cpus=4 --min-worker-port=0 --max-worker-port=0
+  }
+  dry_run_stop() {
+    local signal process line
+    for signal in TERM KILL; do
+      for process in /proc/[0-9]*; do
+        line=$({ tr '\0' ' ' < "$process/cmdline"; } 2>/dev/null) || continue
+        [[ $line != *"${RAY_TMPDIR:?}/session_"* ]] || kill -"$signal" "${process#/proc/}" 2>/dev/null
+      done
+      sleep 5
+    done
+  }
+fi
 case $role in
   head)
     ip=$3 port=$4
     export RAY_TMPDIR=$5
-    ray start --head --node-ip-address="$ip" --port="$port" --num-gpus=8 --num-cpus=48 \
+    "${start[@]}" --head --node-ip-address="$ip" --port="$port" --num-gpus=8 --num-cpus=48 \
       --temp-dir="$RAY_TMPDIR" --include-dashboard=false --disable-usage-stats || exit 1
     ready=0
     for _ in $(seq 1 120); do
@@ -29,15 +49,15 @@ PY
       then ready=1; break; fi
       sleep 10
     done
-    if [[ $ready != 1 ]]; then echo "Ray worker did not join with eight GPUs" >&2; ray stop --force; exit 1; fi
+    if [[ $ready != 1 ]]; then echo "Ray worker did not join with eight GPUs" >&2; "${stop[@]}"; exit 1; fi
     bash "setup/tirx-b200/rl/${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}"
     rc=$?
-    ray stop --force
+    "${stop[@]}"
     exit $rc;;
   worker)
     address=$3
     export RAY_TMPDIR=$4
-    ray start --address="$address" --num-gpus=8 --num-cpus=16 --disable-usage-stats || exit 1
+    "${start[@]}" --address="$address" --num-gpus=8 --num-cpus=16 --disable-usage-stats || exit 1
     misses=0
     while (( misses < 3 )); do
       if timeout 5 bash -c 'exec 3<>"/dev/tcp/${0%:*}/${0##*:}"' "$address" 2>/dev/null; then
@@ -47,6 +67,6 @@ PY
       fi
       sleep 10
     done
-    ray stop --force;;
+    "${stop[@]}";;
   *) echo "usage: $0 head|worker ..." >&2; exit 2;;
 esac
