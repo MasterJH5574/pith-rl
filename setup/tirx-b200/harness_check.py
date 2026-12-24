@@ -2097,7 +2097,13 @@ def with_races(report, writes, first, why):
     """The report with these same-value writes as the races they are unless their values are always equal."""
     races = [{'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': {
         **write, 'status': 'error', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
-    return {**report, 'verdict': 'error', 'findings': [*races, *(report.get('findings') or [])],
+    findings = [*races, *(report.get('findings') or [])]
+    counts, total = {}, len(findings)
+    if isinstance(report.get('findings_total'), int):
+        counts['findings_total'] = total = report['findings_total'] + len(races)
+    # The summary in the checker's own words (checker_report.to_dict): the first run's said that it was clean.
+    return {**report, 'verdict': 'error', 'findings': findings, **counts,
+            'summary': f"racecheck ERROR ({total} findings, native execution)",
             'inputs': SAME_VALUE_KEPT.format(first=first, why=why)}
 
 

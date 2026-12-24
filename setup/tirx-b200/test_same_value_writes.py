@@ -73,6 +73,11 @@ class SameValueWriteTests(unittest.TestCase):
         finding = result['report']['findings'][0]
         self.assertEqual((finding['kind'], finding['details']['access_pair']), ('data_race', 'write_write'))
         self.assertIn(text, finding['message'])
+        report = result['report']  # which says so throughout
+        self.assertEqual(report['verdict'], 'error')
+        # A note on an unfinished analysis may follow.
+        self.assertTrue(report['summary'].startswith(
+            f"racecheck ERROR ({len(report['findings'])} findings, native execution)"), report['summary'])
 
     def test_one_value_stored_by_all_lanes_passes_on_nonzero_data(self):
         self.assert_passed(self.check(source()), 'random values')
