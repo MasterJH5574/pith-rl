@@ -2491,6 +2491,51 @@ def progress_stream():
     return None
 
 
+# An NVFP4 racecheck ran under `timeout 1180` until the sandbox stopped its command at 900 s.
+TIME_LEFT = ('{tool}: the `timeout {asked}` around this command ends after the sandbox\'s time limit of {limit} s per command, of '
+             'which {left} s are left (plus any time that GPU tools wait or run)')
+
+
+def duration(text):
+    """The seconds of a duration as `timeout` reads it (90, 1.5m), or None."""
+    found = re.fullmatch(r'(\d+(?:\.\d*)?|\.\d+)([smhd]?)', text)
+    return float(found[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[found[2]] if found else None
+
+
+def timeouts():
+    """[(duration as written, seconds until it ends)] of the `timeout` commands that this process runs under."""
+    found, pid = [], os.getppid()
+    try:
+        while pid:
+            words = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0')[:-1]
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            if words and words[0].rsplit('/', 1)[-1] == 'timeout':
+                words = iter(words[1:])
+                for word in words:
+                    if word in ('-k', '-s', '--kill-after', '--signal'):
+                        next(words, None)
+                    elif not word.startswith('-'):
+                        ran = float(Path('/proc/uptime').read_text().split()[0]) - int(stat[19]) / os.sysconf('SC_CLK_TCK')
+                        if duration(word):  # 0: none
+                            found.append((word, duration(word) - ran))
+                        break
+            pid = int(stat[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return found
+
+
+def time_left(tool):
+    """The line for a command whose own `timeout` ends after the sandbox's limit, which stops it first; else None."""
+    try:
+        limit, end = os.environ.get('TIRX_COMMAND_LIMIT', '').split()
+        left = float(end) - time.time()
+    except ValueError:  # an older worker says none
+        return None
+    asked = min(timeouts(), key=lambda one: one[1], default=None)
+    return TIME_LEFT.format(tool=tool, asked=asked[0], limit=limit, left=max(0, round(left))) if asked and asked[1] > left + 1 else None
+
+
 class Progress:
     """The steps a running command has finished and the one it is in: a line on stream as each changes, and the report
     file, which main replaces with the final report."""
@@ -2500,6 +2545,9 @@ class Progress:
         self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
         self.path, self.expression = path, None
         self.running, self.steps, self.seen_load = mode, {}, False
+        late = time_left(mode) if stream is not None else None
+        if late:
+            self.line(late)
         if mode != 'probe':
             self.line(f'{mode}: loading the kernel')
             self.save()

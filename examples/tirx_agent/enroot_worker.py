@@ -1048,6 +1048,11 @@ class GpuChannel:
             self.poll(wait=1.0)
 
 
+def command_limit(timeout):
+    """The variable that tells a command when its wall-clock limit ends (harness_check.time_left)."""
+    return f'TIRX_COMMAND_LIMIT={timeout} {time.time() + timeout:.0f}'
+
+
 def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None):
     """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
     limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch).
@@ -1376,7 +1381,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, '/bin/bash', '-c', request['command']], 16000
+                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, command_limit(args.timeout), '/bin/bash', '-c',
+                               request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':

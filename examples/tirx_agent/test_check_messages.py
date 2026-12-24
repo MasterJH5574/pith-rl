@@ -365,6 +365,21 @@ class StoppedCheckTests(unittest.TestCase):
         self.assertEqual(status, 137)
         self.assert_stopped(out, saved, "was stopped at the sandbox's per-process CPU-time limit of 2 s", [], 'dump')
 
+    def test_a_timeout_past_the_sandboxs_limit_is_said_at_the_start(self):
+        # Shorter than any `timeout` around the tests themselves.
+        def said(shell, left=10, limit='900'):
+            with mock.patch.dict(os.environ, {'TIRX_COMMAND_LIMIT': f'{limit} {time.time() + left:.0f}' if limit else ''}):
+                status, out, _ = self.command('racecheck', None, 'pass', shell)
+            self.assertEqual((status, json.loads(out)['status']), (0, 'passed'))  # the line is no part of the result
+            return self.err.splitlines()[0]
+        self.assertRegex(said('timeout 60 {tool}; exit $?'),
+                         r"^racecheck: the `timeout 60` around this command ends after the sandbox's time limit of 900 s per "
+                         r'command, of which (8|9|10) s are left \(plus any time that GPU tools wait or run\)$')
+        self.assertIn('`timeout 1.2m` around', said('timeout -k 5 --signal=INT 1.2m {tool}; exit $?'))
+        for fits in ('timeout 9 {tool}; exit $?', 'timeout 60 bash -c "timeout 9 {tool}"; exit $?'):  # the inner one ends first
+            self.assertNotIn('around this command', said(fits), fits)
+        self.assertNotIn('around this command', said('timeout 60 {tool}; exit $?', limit=None))  # an older worker
+
     def test_a_check_never_outlives_its_command(self):
         # command() finds no process of the tool left behind.
         status, out, saved = self.command('probe', 'racecheck', 'time.sleep(50)', 'timeout -s KILL 2 {tool}; sleep .3')
@@ -386,6 +401,13 @@ class StoppedCheckTests(unittest.TestCase):
 
 
 class OneShapeTests(HarnessTool):
+    def test_the_timeout_around_a_command(self):
+        with self.tool() as tool:
+            with mock.patch.object(tool, 'timeouts', list), mock.patch.dict(os.environ, {'TIRX_COMMAND_LIMIT': '900 0'}):
+                self.assertIsNone(tool.time_left('dump'))  # no `timeout` at all
+            for text, seconds in (('90', 90), ('1.5m', 90), ('2h', 7200), ('.5', .5), ('x', None), ('1e3', None)):
+                self.assertEqual(tool.duration(text), seconds)
+
     def printed(self, tool, mode, result, source='x = 1\n'):
         import io
         with tempfile.TemporaryDirectory() as directory:
