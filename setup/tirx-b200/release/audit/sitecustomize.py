@@ -5,6 +5,7 @@ import sys
 
 def _watch(tree, out):
     seen, base = set(), tree.rstrip('/') + '/'
+    also = {os.path.realpath(p): n for n, _, p in (x.partition('=') for x in os.environ.get('RELEASE_AUDIT_SITE', '').split(':') if x)}
     log = os.open(os.path.join(out, f'{os.getpid()}-{os.urandom(4).hex()}'), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o644)
 
     def hook(event, args):
@@ -15,6 +16,7 @@ def _watch(tree, out):
             seen.add(path)
             full = os.path.realpath(path)
             if full.startswith(base): os.write(log, (full[len(base):] + '\n').encode())
+            elif full in also: os.write(log, ('SITE ' + also[full] + '\n').encode())
         except (OSError, ValueError, TypeError): pass
     sys.addaudithook(hook)
 

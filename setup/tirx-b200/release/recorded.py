@@ -14,7 +14,7 @@ async def main():
     sources = Path(json.loads(Path(os.environ['RELEASE_SITE']).read_text())['recorded_kernels'])
     rows = [r for r in json.loads((HERE / 'recorded.json').read_text())['kernels'] if r['first'] == first]
     if not first: rows.sort(key=lambda r: -r['wall'])  # the longest first, so that no lane waits for one at the end
-    run, bad, varied, late, retried = runtime(), [], [], [], []
+    run, bad, varied, late, retried, broke = runtime(), [], [], [], [], []
 
     async def one(r):
         kept = KEEP / f"{r['name']}.json"; tries = json.loads(kept.read_text()) if kept.is_file() else []
@@ -22,6 +22,7 @@ async def main():
         same = lambda t: not t['error'] and (t['checks'] == r['expected'] or bool(r.get('varies')) and {k: v[0] for k, v in t['checks'].items()} == {k: v[0] for k, v in r['expected'].items()})
         while not any(map(same, tries)) and len(tries) < 2:
             x = await gate(source, r['task'], name=f"{r['name']}-{len(tries)}", run=run)
+            if x['exit'] is None: broke.append(f"{r['name']}: {x['error'][:200]}"); print('NONE', broke[-1], flush=True); return  # the node's fault: not kept, so the next run asks again
             tries.append({'checks': brief(x['checks']), 'seconds': x['seconds'], 'late': x['late'], 'error': x['error']})
             tmp = kept.with_suffix('.new'); tmp.write_text(json.dumps(tries)); os.replace(tmp, kept)
             print('ok  ' if same(tries[-1]) else 'DIFF', r['name'], x['seconds'], 's', '' if same(tries[-1]) else json.dumps(tries[-1])[:500], flush=True)
@@ -32,7 +33,7 @@ async def main():
         if tries[-1]['late'] and not r['late']: late.append(r['name'])
     await side_by_side([one(r) for r in rows], int(os.environ['RELEASE_LANES']))
     warnings = [f'{n} differed once and agreed on the second run' for n in retried] + ([f'reach the time limit now and did not before: {" ".join(late)}'] if late else [])
-    finish(not bad, f'{len(bad)} of {len(rows)} kernels have another result: ' + ' | '.join(sorted(bad)[:6]), warnings, kernels=len(rows), different=bad, vary_as_known=varied)
+    finish(not bad and not broke, f'{len(bad)} of {len(rows)} kernels have another result, {len(broke)} got none: ' + ' | '.join(sorted(bad)[:6] + broke[:3]), warnings, broke=not bad, kernels=len(rows), different=bad, vary_as_known=varied)
 
 
 asyncio.run(main())

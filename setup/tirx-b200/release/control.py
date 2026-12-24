@@ -63,4 +63,5 @@ async def main():
            gate_seconds=took, build_seconds=done[name]['reports']['judge_prepare']['wall_seconds'], numsim=got)
 
 
-asyncio.run(main())
+try: asyncio.run(main())
+except Exception as error: finish(False, f'{type(error).__name__}: {error}')  # validate_tirx_runtime.py raises what it refuses

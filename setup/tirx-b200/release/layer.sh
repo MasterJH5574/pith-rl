@@ -2,9 +2,12 @@
 # layer.sh SITE.sh TREE: as a step, this node's extraction of the image and the simulator prebuilt for its CPU, which part.sh uses. Once per node and allocation.
 # "layer.sh SITE.sh TREE clean" removes the prebuilt simulator; the extraction belongs to the allocation (an arm may use it) and is named, not removed.
 set -uo pipefail
+layer_folder() {  # IMAGE: the folder of this allocation, image and way of building; run in the tree
+  echo "/tmp/pith-rl-relcheck-layer-$SLURM_JOB_ID-${1:0:12}-$(cat setup/tirx-b200/rl/prebuild_numsim* setup/tirx-b200/rl/prepare_local_rootfs.sh | sha256sum | cut -c1-12)"; }
+[[ $1 != name ]] || return 0   # part.sh takes only the name
 source "$1"; cd "$(readlink -f "$2")" || exit 1
 read -r image path < <("$PYTHON" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["image_sha256"], s["image_path"])' "$SITE")
-O=/tmp/pith-rl-relcheck-layer-$SLURM_JOB_ID-${image:0:12}
+O=$(layer_folder "$image")
 if [[ ${3:-} == clean ]]; then drop_own "$O"; ls -d /tmp/pith-rl-tirx-rootfs-$UID-$SLURM_JOB_ID 2>/dev/null; exit 0; fi
 exec 8> "$O.lock"; flock 8
 [[ -f $O/path && -f $(cat "$O/path") ]] && { echo "$(hostname) has it"; exit 0; }

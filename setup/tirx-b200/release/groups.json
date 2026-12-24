@@ -2,10 +2,16 @@
  "other-code": {
   "why": "training, its docs and scripts: no check of the environment runs them; a check that did would open them and fail",
   "paths": [
-   "(slime|slime_plugins|docs|docker|imgs|scripts|tests|tools|artifacts|\\.github|\\.claude|\\.agents|\\.venv-pithtrain)(/.*)?",
+   "(slime_plugins|docs|docker|imgs|scripts|tests|tools|artifacts|\\.github|\\.claude|\\.agents|\\.venv-pithtrain)(/.*)?",
    "examples/(?!tirx_agent/|__init__\\.py)[^/]+/.*",
    "(AGENTS|CONTRIBUTING|README|README_zh)\\.md",
    "LICENSE|build_conda\\.sh|build_pithtrain\\.sh|pyproject\\.toml|requirements(-pithtrain)?\\.txt|setup\\.py|train\\.py|\\.dockerignore|\\.gitignore|\\.pre-commit-config\\.yaml"
+  ]
+ },
+ "slime": {
+  "why": "the training framework: some unit tests load it, no check in a sandbox",
+  "paths": [
+   "slime(/.*)?"
   ]
  },
  "rows": {

@@ -4,14 +4,15 @@
   core.py verdict TREE SITE [--base TREE] [--out FILE]
                                               PASS, FAILED: ..., or INCOMPLETE: ...; exit 0 only for PASS. The installer runs this itself.
 TREE is a checkout with its generated knowledge base. SITE is a JSON file of the cluster (never in git): results (folder), image_sha256, config (the
-arms' config file), arm_step (the script that starts a run), python (site-packages of the controller), current (optional: the file naming the live checkout).
+arms' config file), arm_step (the script that starts a run), what single checks name under "site", python (site-packages of the controller), current (optional: the file naming the live checkout).
 --base TREE is the checkout in use: when NEW only adds tasks to it (additive.py), what holds for BASE's old tasks holds in NEW.
 
 WHEN AN OLD RESULT HOLDS. A result belongs to a key: the digest of everything the check could depend on. That is every file of the tree, the image, the
-arms' config, the environment that part.sh gives a check, the environment that arm-step.sh gives a run, the controller's packages and the check itself,
+environment that part.sh gives a check, the settings that arm-step.sh gives a run, the controller's packages and the check itself,
 MINUS the file groups the check declares it does not read (items.json "ignores"; groups.json says what a group is and why). So a new file, a new kind
 of file or a changed one that nobody thought of changes every key, and everything runs again. A declaration is not trusted either: while a check runs,
 every file its Python processes open in the tree is written down (audit/sitecustomize.py), and a check that opened a file it declares it ignores fails.
+The arms' config is read by no check: one that opens it without naming it under "site" fails too, and the installer compares it with the executor's.
 Not seen by that: files that only a shell script reads, and the names in a folder that is listed."""
 import argparse, functools, hashlib, json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -20,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 SETUP, AGENT = 'setup/tirx-b200', 'examples/tirx_agent'
 OWN = f'{SETUP}/release'
 # The files that decide what is run and what counts: part of every key.
-CORE = tuple(f'{OWN}/{n}' for n in ('core.py', 'part.sh', 'env.json', 'groups.json', 'additive.py', 'audit/sitecustomize.py', 'runtime.py'))
+CORE = tuple(f'{OWN}/{n}' for n in ('core.py', 'step.py', 'names.py', 'layer.sh', 'part.sh', 'env.json', 'groups.json', 'additive.py', 'audit/sitecustomize.py', 'runtime.py'))
 MARKERS = ('.source-commit', 'OWNER', '.git')  # of a checkout, not of the version
 digest = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 sha = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -40,15 +41,27 @@ def files(root):
     return out
 
 
-def arm_environment(text):
-    """The assignments of arm-step.sh that a run's processes see: exported ones and those in front of a command. A name that is only the script's own does not count."""
-    out = []
+def arm_environment(text, read):
+    """The settings that arm-step.sh gives the processes of a run and that the environment's code reads (`read`): the different NAME=value of its exports and of what
+    stands in front of a command. A new arm with the values of the others changes nothing here. A value that names another variable counts as it is written."""
+    out = set()
     for line in text.replace('\\\n', ' ').splitlines():
-        line = line.strip()
+        line = line.split(' #')[0].strip()
         if line.startswith('#'): continue
-        if m := re.search(r'(?:^|[;&{(\s])(?:export|declare -x)\s+(.*)', line): out.append(m[1])
-        elif re.match(r'(?:env\s+)?(?:-\S+\s+)*(?:[A-Za-z_]\w*=(?:"[^"]*"|\'[^\']*\'|\$\([^)]*\)|\S)*\s+)+[^\s#]', line): out.append(line)
+        for name, value in re.findall(r'(?<![\w$-])([A-Za-z_]\w*)=("[^"]*"|\'[^\']*\'|\$\([^)]*\)|[^\s;&)]*)', line):
+            if name in read: out.add(f'{name}={value}')
     return sorted(out)
+
+
+def settings_read(tree):
+    """The environment variables that the environment's code may ask for: every quoted upper-case name in it, since some are asked for through a constant."""
+    return {n for top in (SETUP, AGENT) for p in (tree / top).rglob('*.py') if not p.name.startswith('test_') for n in re.findall(r"""['"]([A-Z][A-Z0-9_]{2,})['"]""", p.read_text(errors='replace'))}
+
+
+def outside(path):
+    """The digest of a file, or of the names and contents of a folder, that the site file names."""
+    path = Path(path)
+    return sha(path) if path.is_file() else digest({p.relative_to(path).as_posix(): sha(p) for p in sorted(path.rglob('*')) if p.is_file()})
 
 
 class Version:
@@ -61,8 +74,8 @@ class Version:
         self.files = files(self.tree)
         self.groups = json.loads((self.release / 'groups.json').read_text())
         self.items_file = json.loads((self.release / 'items.json').read_text())
-        self.inputs = {'image': self.site['image_sha256'], 'config': json.loads(Path(self.site['config']).read_text()),
-                       'arm_environment': arm_environment(Path(self.site['arm_step']).read_text()),
+        self.inputs = {'image': self.site['image_sha256'],
+                       'arm_environment': arm_environment(Path(self.site['arm_step']).read_text(), settings_read(self.tree)),
                        'packages': sorted(p.name for p in Path(self.site['python']).glob('*.dist-info'))}
         assert re.fullmatch('[0-9a-f]{64}', self.inputs['image']) and self.inputs['packages'] and self.inputs['arm_environment']
         self.as_base, self.additive = {}, None
@@ -97,22 +110,25 @@ class Version:
         for item in self.items_file:
             per = item.get('per')
             if not per: out.append(dict(item, only=None)); continue
-            for name, more in self.each(per): out.append(dict(item, name=f"{item['name']}:{name}", only=name, more=more))
+            for name, more in self.each(per, item): out.append(dict(item, name=f"{item['name']}:{name}", only=name, more=more))
         assert len({i['name'] for i in out}) == len(out)
         return out
 
-    def each(self, per):
+    def each(self, per, item):
         if per == 'case':
             return [(p.parent.name, {'uses': [f'cases/{p.parent.name}/']}) for p in sorted((self.release / 'cases').glob('*/expect.json'))
                     if json.loads(p.read_text()).get('phase', 'cpu') == 'cpu']
         if per == 'judge-case':
             return [(p.parent.name, {'uses': [f'cases/{p.parent.name}/']}) for p in sorted((self.release / 'cases').glob('*/expect.json'))
                     if json.loads(p.read_text()).get('phase', 'cpu') == 'judge']
-        if per == 'name': return [(n, {}) for n in self.registry['names']]
+        if per == 'name':
+            # "uses_if_there": the name's own file, where there is one; that of another name repeats nothing here
+            own = lambda n: [w.format(n.replace(':', '_')) for w in item.get('uses_if_there', [])]
+            return [(n, {'uses': [f for f in own(n) if f'{OWN}/{f}' in self.files]}) for n in self.registry['names']]
         if per == 'start': return [(n, {'entry': s['entry'], 'reads': s['files']}) for n, s in self.registry['starts'].items()]
         raise ValueError(per)
 
-    def depends(self, item):
+    def depends(self, item, plain=False):
         """{file: digest} the item's result may depend on, in this tree (or, for what additive.py proved the same to old tasks, in the base)."""
         more = item.get('more') or {}
         # A name in "uses" is one below release/, or from the tree's top when it begins with /. One that names nothing is a mistake, not an empty set.
@@ -121,7 +137,7 @@ class Version:
         reads, ignores = set(more.get('reads', [])), set(item['ignores'])
         unknown = ignores - self.groups.keys()
         assert not unknown, (item['name'], unknown)
-        old = self.old_name(item)
+        old = not plain and self.old_name(item)
         out = {}
         for path, value in self.files.items():
             mine = path in CORE or path in reads or any(path == u or u.endswith('/') and path.startswith(u) for u in uses)
@@ -136,9 +152,10 @@ class Version:
         only = item['only']
         return not (item.get('per') in ('name', 'start') and only.split('__start_')[0].split(':')[0] in self.additive['tasks'])
 
-    def key(self, item):
+    def key(self, item, plain=False):
+        """plain: without the proof of additive.py, as a later version that has this one as its base will ask."""
         own = {k: v for k, v in item.items() if k not in ('ignores', 'more', 'tier', 'cpus', 'mem', 'lanes', 'gate', 'minutes', 'why')}
-        return digest({'item': own, 'entry': (item.get('more') or {}).get('entry'), 'files': self.depends(item), **self.inputs})
+        return digest({'item': own, 'entry': (item.get('more') or {}).get('entry'), 'files': self.depends(item, plain), 'outside': {n: outside(self.site[n]) for n in item.get('site', [])}, **self.inputs})
 
     # ---- results ----
     def folder(self, item, key=None):
@@ -154,15 +171,30 @@ class Version:
         last = tries[-1]
         last['earlier_failures'] = [t['why'] for t in tries[:-1] if not t['ok']]
         if item.get('days') and time.time() - last['ended'] > item['days'] * 86400: return 'none', None
-        said_no = [t for t in tries[:-1] if not t['ok'] and not t.get('broke')]  # a try that ended without an answer (a full node) is told, not counted
+        said_no, broke = [[t for t in tries[:-1] if not t['ok'] and bool(t.get('broke')) == b] for b in (False, True)]  # broke: ended without an answer, as on a full node
         if last['ok'] and len(said_no) > 1: return 'failed', dict(last, why=f"passed only after {len(said_no)} failures, one is allowed: {said_no[-1]['why']}")
+        if last['ok'] and len(broke) > 3: return 'failed', dict(last, why=f"passed only after {len(broke)} tries without an answer, three are allowed: {broke[-1]['why']}")
         return ('passed' if last['ok'] else 'failed'), last
+
+    def carry(self):
+        """After PASS: what holds here only through the proof of additive.py is kept under the plain key too, with its age and origin. Else everything would repeat
+        as soon as this version is the base of the next."""
+        for item in self.items() if self.as_base else []:
+            key, plain = self.key(item), self.key(item, plain=True)
+            if key == plain or self.state(item)[0] != 'passed': continue
+            to = self.folder(item, plain); to.mkdir(parents=True, exist_ok=True)
+            if any(to.glob('try-*.json')): continue
+            for p in sorted(self.folder(item).glob('try-*.json')):
+                record = json.loads(p.read_text())
+                if record['key'] != key: continue
+                tmp = to / f'{p.name}.{os.getpid()}.new'; tmp.write_text(json.dumps({**record, 'key': plain, 'by_proof': {'key': key, 'in': self.commit}}, indent=1) + '\n'); os.replace(tmp, to / p.name)
 
     def ignored_reads(self, item, seen):
         """Files that the check opened although it declares that it does not depend on them."""
         allowed, reads = self.depends(item), set((item.get('more') or {}).get('reads', [])) | set(item.get('may_read', []))
         ignores = set(item['ignores'])
         old = self.old_name(item)
+        seen = {re.sub(r'__pycache__/([^/]+?)\.cpython-[^/]*\.pyc$', r'\1.py', p) for p in seen}  # bytecode stands for its source
         return sorted(p for p in seen if p in self.files and p not in allowed and p not in reads and self.grouped[p] & ignores
                       and not (old and self.as_base.get(p, 0) is None) and not any(p.startswith(r) for r in reads if r.endswith('/')))
 
@@ -203,6 +235,7 @@ def verdict(version, base=None):
         if s['record'] == 'failed': failed_now.append(f'start {name}: its stored correctness check failed')
         elif s['record'] != 'passed': blocked.append(name)
     for w in allowed:
+        if w == 'evidence' or w.startswith('cases:') or w in {i['name'] for i in items} and any(x.startswith(w + ': ') for x in waived): continue
         if w not in {i['name'] for i in items}: warn.append(f'waiver {w} names no check')
         elif not any(x.startswith(w + ': ') for x in waived): warn.append(f'waiver {w} is not needed: the check does not fail for its reason')
     if len(waived) > 3: warn.append(f'{len(waived)} waivers in force: more than a few')
@@ -214,6 +247,11 @@ def verdict(version, base=None):
         # Cases that are gone are findings that can come back.
         cases = {p.parent.name for p in (Path(base) / OWN / 'cases').glob('*/expect.json')} - {p.parent.name for p in (version.release / 'cases').glob('*/expect.json')}
         failed_now += [f'case {c} of the version in use is gone' for c in sorted(cases) if f'cases:{c}' not in allowed]
+        def evidence(tree):
+            own = Path(tree) / OWN; rows = own / 'recorded.json'
+            return {f'wrong/{p.name}' for p in (own / 'wrong').glob('*.py')} | {f"recorded kernel {r['name']}" for r in (json.loads(rows.read_text())['kernels'] if rows.is_file() else [])}
+        less = sorted(evidence(base) - evidence(version.tree))
+        if less and 'evidence' not in allowed: failed_now.append(f'{len(less)} wrong or recorded kernels of the version in use are gone: {less[:5]} (waive "evidence" to drop them)')
     result = 'FAILED' if failed_now else 'INCOMPLETE' if open_ or judge else 'PASS'
     return {'result': result, 'commit': version.commit, 'image': version.inputs['image'], 'files': digest(version.files), 'inputs': digest(version.inputs), 'checks': len(items),
             'failed': failed_now, 'waived': waived, 'not_run': open_, 'judge_not_run': judge, 'reused': reused, 'passed_on_retry': retried, 'warnings': warn,
@@ -249,6 +287,7 @@ def main():
             for r in rows: print(f"{r['state']:7s} {r['name']}{'' if r['from'] in (None, version.commit[:12]) else ' (from ' + r['from'] + ')'}{' JUDGE' if r['phase'] == 'judge' else ''}")
         return 0
     v = verdict(version, a.base)
+    if v['result'] == 'PASS': version.carry()
     if a.out:
         tmp = Path(a.out + '.new'); tmp.write_text(json.dumps(v, indent=1) + '\n'); os.replace(tmp, a.out)
     print(show(v))

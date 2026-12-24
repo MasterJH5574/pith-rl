@@ -32,6 +32,12 @@ def agent_files(names):
         yield from ((p, str(p.relative_to(REPO))) for p in folder.glob(pattern) if p.is_file() and '__pycache__' not in p.parts)
 
 
+def contract_files():
+    """What the deny list's tests read."""
+    setup = [SETUP / n for n in ('exploration_contract.py', 'factory_contract.py', 'harness_check.py', 'checker_compat.py', 'check_record.py', 'task_worker.py', 'rl/host_leaves.py')]
+    yield from ((p, str(p.relative_to(REPO))) for p in [REPO / 'examples/__init__.py', *(REPO / 'examples/tirx_agent' / f'{n}.py' for n in CONTRACT), *setup] if p.is_file())
+
+
 async def tests(files, names, path):
     from examples.tirx_agent.enroot_environment import EnrootEnvironment
     run = runtime(); buf = io.BytesIO()
@@ -66,7 +72,7 @@ if __name__ == '__main__':
     part = sys.argv[1]
     if part in ('gate', 'data'): asyncio.run(tests(gate_files(), {'gate': GATE, 'data': DATA}[part], '/workspace/t:/opt'))
     names = {'repo': AGENT, 'contract': CONTRACT}.get(part)
-    if names: asyncio.run(tests(agent_files(names), ['examples.tirx_agent.' + n for n in names], '/workspace/t'))
+    if names: asyncio.run(tests(contract_files() if part == 'contract' else agent_files(names), ['examples.tirx_agent.' + n for n in names], '/workspace/t'))
     if part == 'isolation': script('validate_enroot_worker.py', '--rootfs', 'ROOTFS', '--output', 'OUT', '--adapter', '--cpus', '4')
     if part == 'concurrency': script('validate_factory_concurrency.py', 'OUT')
     if part == 'knowledge-base': script('check_knowledge_base.py', 'EXECUTOR', 'OUT')

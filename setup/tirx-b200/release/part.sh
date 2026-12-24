@@ -18,13 +18,11 @@ echo "== $check on $(hostname) step $SLURM_JOB_ID.$SLURM_STEP_ID $(date -u +%FT%
 mapfile -t slurm < <(env | grep -E '^SLURM[A-Z]*_[A-Z0-9_]*=' | grep -v '[^[:print:]]')
 mapfile -t fixed < <("$PYTHON" -c 'import json,sys; [print(f"{k}={v}") for k, v in json.load(open(sys.argv[1])).items()]' "$R/env.json")
 "$PYTHON" "$R/step.py" before "$tree" "$SITE" "$check" "$L" ${base:+--base "$base"} || { echo "== not started"; exit 3; }
-source "$L/plan.sh"   # image, executor, command (step.py)
+source "$R/layer.sh" name; source "$L/plan.sh"   # image, executor, command (step.py)
 rootfs= layer=
-if (( NEEDS_IMAGE )); then
-  rootfs=$(bash setup/tirx-b200/rl/prepare_local_rootfs.sh "$L/executor.json" | tail -n 1); [[ -d $rootfs ]] || { echo "no extraction of the image"; exit 3; }
-  layer=$(cat "/tmp/pith-rl-relcheck-layer-$SLURM_JOB_ID-${IMAGE:0:12}/path" 2>/dev/null)
-  [[ -f $layer ]] || { echo "no prebuilt simulator on this node: drive.py builds it first"; exit 3; }
-fi
+rootfs=$(bash setup/tirx-b200/rl/prepare_local_rootfs.sh "$L/executor.json" | tail -n 1); [[ -d $rootfs ]] || { echo "no extraction of the image"; exit 3; }
+layer=$(cat "$(layer_folder "$IMAGE")/path" 2>/dev/null)
+[[ -f $layer ]] || { echo "no prebuilt simulator on this node: drive.py builds it first"; exit 3; }
 judge=() wrap=()
 if (( JUDGE )); then   # SITE.sh: JUDGE_ENV, what the tunnel needs. RELEASE_DRY=1 sends nothing.
   if [[ ${RELEASE_DRY:-0} == 1 ]]; then judge=(TIRX_KCORAL_URL=http://127.0.0.1:1 RELEASE_DRY=1 TIRX_RL_RUNTIME="$L/state")
@@ -32,7 +30,7 @@ if (( JUDGE )); then   # SITE.sh: JUDGE_ENV, what the tunnel needs. RELEASE_DRY=
     judge=("${JUDGE_ENV[@]}" TIRX_KCORAL_PORT=$port); wrap=(bash setup/tirx-b200/rl/with_kcoral_tunnel.sh); fi
 fi
 env -i HOME="$HOME" USER="${USER:-}" PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "${slurm[@]}" "${fixed[@]}" "${judge[@]}" PYTHONPATH="$R/audit" \
-  RELEASE_AUDIT_TREE="$tree" RELEASE_AUDIT_OUT="$L/audit" RELEASE_OUT="$L/out" RELEASE_STATE="$L/state" RELEASE_IMAGE="$IMAGE" RELEASE_IMAGE_PATH="$IMAGE_PATH" RELEASE_ROOTFS="$rootfs" RELEASE_LAYER="$layer" \
+  RELEASE_AUDIT_TREE="$tree" RELEASE_AUDIT_OUT="$L/audit" RELEASE_AUDIT_SITE="$AUDIT_SITE" RELEASE_OUT="$L/out" RELEASE_STATE="$L/state" RELEASE_IMAGE="$IMAGE" RELEASE_IMAGE_PATH="$IMAGE_PATH" RELEASE_ROOTFS="$rootfs" RELEASE_LAYER="$layer" \
   RELEASE_ONLY="$ONLY" RELEASE_LANES="${RELEASE_LANES:-$LANES}" RELEASE_KEEP="$KEEP" RELEASE_SITE="$SITE" ${RELEASE_GATE_GB:+RELEASE_GATE_GB="$RELEASE_GATE_GB"} "${wrap[@]}" "${RUN[@]}" > "$L/log" 2>&1 < /dev/null; code=$?
 tail -n 40 "$L/log" | cut -c1-1500
 (( JUDGE )) && [[ ${RELEASE_DRY:-0} == 1 ]] && { echo "== DRY $check exit $code (4: every kernel was built, nothing was sent or kept)"; exit $(( code != 4 )); }

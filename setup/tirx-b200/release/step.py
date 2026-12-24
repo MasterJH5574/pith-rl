@@ -15,14 +15,14 @@ if a.when == 'before':
     (L / 'executor.json').write_text(json.dumps({'image_path': version.site['image_path'], 'tasks': {'gemm': {'source_image': 'sha256:' + image}}}))
     run = [version.site['controller'], str(version.release / item['run'][0]), *item['run'][1:]]
     q = lambda v: shlex.quote(str(v))
-    (L / 'plan.sh').write_text(f"IMAGE={q(image)} IMAGE_PATH={q(version.site['image_path'])} ONLY={q(item['only'] or '')} LANES={int(item['lanes'])} KEEP={q(keep)} NEEDS_IMAGE=1 JUDGE={int(item['phase'] == 'judge')}\nRUN=({' '.join(map(q, run))})\n")
+    (L / 'plan.sh').write_text(f"IMAGE={q(image)} IMAGE_PATH={q(version.site['image_path'])} ONLY={q(item['only'] or '')} LANES={int(item['lanes'])} KEEP={q(keep)} AUDIT_SITE={q('config=' + version.site['config'] + ':arm_step=' + version.site['arm_step'])} JUDGE={int(item['phase'] == 'judge')}\nRUN=({' '.join(map(q, run))})\n")
     print('key', key[:32], 'files it may depend on:', len(version.depends(item)))
     sys.exit()
 
 answer = json.loads((L / 'out/result.json').read_text()) if (L / 'out/result.json').is_file() else {'ok': False, 'why': f'ended with exit {a.exit} and no answer: ' + (L / 'log').read_text(errors='replace')[-600:], 'warnings': [], 'data': {}, 'broke': True}
 if answer['ok'] and a.exit != 0: answer.update(ok=False, why=f'said ok and ended with exit {a.exit}')
 logs = list((L / 'audit').iterdir()); seen = {line for f in logs for line in f.read_text(errors='replace').splitlines()}
-wrong = version.ignored_reads(item, seen)
+wrong = version.ignored_reads(item, seen) + sorted(s for s in seen if s.startswith('SITE ') and s[5:] not in item.get('site', []))
 if not logs or f'{core.OWN}/{item["run"][0]}' not in seen: answer.update(ok=False, why='the list of opened files is missing, so nothing shows what this check depends on')
 elif wrong: answer.update(ok=False, why=f'opened {len(wrong)} file(s) that items.json says it does not depend on: ' + ' '.join(wrong[:6]))
 if (L / 'key').read_text() != key:

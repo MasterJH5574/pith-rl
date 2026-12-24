@@ -46,9 +46,9 @@ def brief(checks):
     return out
 
 
-def finish(ok, why='', warnings=(), **data):
-    """The check's answer; its exit status is the process's."""
-    (OUT / 'result.json').write_text(json.dumps({'ok': bool(ok), 'why': '' if ok else (why or 'failed')[:1500], 'warnings': list(warnings), 'data': data}, indent=1, default=str) + '\n')
+def finish(ok, why='', warnings=(), broke=False, **data):
+    """The check's answer (broke: there is none, the node failed); its exit status is the process's."""
+    (OUT / 'result.json').write_text(json.dumps({'ok': bool(ok), 'why': '' if ok else (why or 'failed')[:1500], 'warnings': list(warnings), 'broke': bool(broke and not ok), 'data': data}, indent=1, default=str) + '\n')
     print('OK' if ok else 'FAILED ' + why, json.dumps(data, default=str)[:3000], flush=True)
     sys.exit(not ok)
 

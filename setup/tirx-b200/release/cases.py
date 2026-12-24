@@ -47,6 +47,7 @@ async def main():
         assert hashlib.sha256(source.encode()).hexdigest() == expect['sha256'], 'not the kernel that was recorded'
     row = await gate(source, expect['task'], expect.get('size'))
     why = judge(expect, row)
+    if row['exit'] is None: finish(False, why[0], broke=True)
     finish(not why, '; '.join(why), ['needs the second, longer try of the gate'] if row['late'] and expect['right'] == 'passes' else [], seconds=row['seconds'], late=row['late'],
            checks={n: [c['status'], c.get('failure_kind'), (c.get('report') or {}).get('verdict'), str(c.get('error') or '')[:600]] for n, c in row['checks'].items()})
 

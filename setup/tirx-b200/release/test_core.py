@@ -26,8 +26,9 @@ class Place:
         if not (REPO / S / 'kb/generated').is_dir(): write(self.tree / S / 'kb/generated/README.md', 'generated on the cluster')
         (self.tree / '.source-commit').write_text('a' * 40 + '\n')
         python = root / 'site-packages'; (python / 'numpy-1.dist-info').mkdir(parents=True)
-        (root / 'arm.json').write_text('{"max_turns": 60}'); (root / 'arm-step.sh').write_text('#!/bin/bash\nLOCAL=1\nexport TIRX_LIMIT=5\nexec python run.py\n')
-        self.site_data = {'results': str(root / 'results'), 'image_sha256': 'c' * 64, 'config': str(root / 'arm.json'), 'arm_step': str(root / 'arm-step.sh'), 'python': str(python)}
+        for folder in ('profiles', 'done'): (root / folder).mkdir(); (root / folder / 'x').write_text('x')
+        (root / 'arm.json').write_text('{"max_turns": 60}'); (root / 'arm-step.sh').write_text('#!/bin/bash\nLOCAL=1\ncase $1 in\n  old) config=a.json; DATA=x ;;\nesac\nexport TIRX_SLOT_KIND=5\nexec python run.py\n')
+        self.site_data = {'results': str(root / 'results'), 'image_sha256': 'c' * 64, 'config': str(root / 'arm.json'), 'arm_step': str(root / 'arm-step.sh'), 'python': str(python), 'profiler_reports': str(root / 'profiles'), 'image_done': str(root / 'done')}
         self.site = root / 'site.json'; self.site.write_text(json.dumps(self.site_data))
 
     def copy(self, name, commit):
@@ -94,14 +95,53 @@ class Reuse(unittest.TestCase):
         assert all(version.state(i)[0] == 'none' for i in version.items()) and place.items()
 
     def test_environment_setting_repeats_everything(self):
-        for what in ['arm_step', 'config', 'package']:
+        for what in ['arm_step', 'package']:
             with self.subTest(what):
                 site = dict(self.place.site_data); root = self.place.root / f'env-{what}'; root.mkdir()
                 if what == 'arm_step': (root / 'x').write_text(Path(site['arm_step']).read_text().replace('=5', '=6')); site['arm_step'] = str(root / 'x')
-                elif what == 'config': (root / 'x').write_text('{"max_turns": 61}'); site['config'] = str(root / 'x')
                 else: (root / 'x/numpy-2.dist-info').mkdir(parents=True); site['python'] = str(root / 'x')
                 (root / 'site.json').write_text(json.dumps(site)); version = core.Version(self.place.tree, root / 'site.json')
                 assert all(version.state(i)[0] == 'none' for i in version.items())
+
+    def test_a_new_arm_and_a_config_repeat_nothing(self):
+        script = self.place.root / 'arm-2.sh'; script.write_text(Path(self.place.site_data['arm_step']).read_text().replace('esac', '  new) config=b.json; DATA=y; R=/r ;;\nesac'))
+        config = self.place.root / 'config-2.json'; config.write_text('{"max_turns": 61}'); site = self.place.root / 'site-arm.json'
+        site.write_text(json.dumps({**self.place.site_data, 'arm_step': str(script), 'config': str(config)})); version = core.Version(self.place.tree, site)
+        assert all(version.state(i)[0] == 'passed' for i in version.items())  # the installer compares the config; a check that opens it fails (step.py)
+
+    def test_files_outside_the_tree_that_a_check_names(self):
+        reports = self.place.root / 'profiles-2'; reports.mkdir(); (reports / 'x').write_text('other'); site = self.place.root / 'site-reports.json'
+        site.write_text(json.dumps({**self.place.site_data, 'profiler_reports': str(reports)})); version = core.Version(self.place.tree, site)
+        assert [i['name'] for i in version.items() if version.state(i)[0] == 'none'] == ['tools']
+
+    def test_a_wrong_kernel_for_one_task_repeats_that_task_only(self):
+        tree = self.place.copy('wrong', '4'); write(tree / core.OWN / 'wrong/add_rmsnorm.py', 'x = 1\n')
+        assert again(self.place, tree)[0] == {'control:add_rmsnorm', 'judge-control:add_rmsnorm', 'hidden', 'own-tests'}
+
+    def test_results_that_hold_by_the_proof_are_kept_for_the_next_version(self):
+        """As when additive.py proved that only a task was added: one file counts with its old digest, one not at all."""
+        tree = self.place.copy('added', '5'); path = f'{S}/harness-calibration.json'; write(tree / path, (tree / path).read_text() + '\n'); write(tree / S / 'new_task_reference.py', 'x = 1\n')
+        version = self.place.version(tree); assert all(version.state(i)[0] == 'none' for i in version.items() if i['name'].startswith('case'))
+        version.additive = {'additive': True, 'why': [], 'tasks': ['new_task'], 'names': ['new_task']}
+        version.as_base = {path: self.place.version().files[path], f'{S}/new_task_reference.py': None}
+        repeat = {i['name'] for i in version.items() if version.state(i)[0] == 'none'}
+        assert repeat == {i['name'] for i in version.items() if i.get('new_tasks') == 'again'} and {'checklist', 'hidden', 'own-tests', 'unit-tests'} <= repeat, repeat
+        for i in version.items():
+            if i['name'] in repeat: self.place.store(version, i)
+        assert core.verdict(version)['result'] == 'PASS'; version.carry()
+        later = self.place.version(tree); assert all(later.state(i)[0] == 'passed' for i in later.items())
+        assert core.verdict(later)['reused'] and next(later.state(i)[1] for i in later.items() if i['name'] == 'recorded-rest')['commit'] == 'a' * 40
+
+    def test_evidence_that_shrinks_fails(self):
+        tree = self.place.copy('less', '6'); (tree / core.OWN / 'wrong/gemm.py').unlink(); rows = tree / core.OWN / 'recorded.json'; data = json.loads(rows.read_text()); data['kernels'].pop(); write(rows, json.dumps(data))
+        assert any(f.startswith('2 wrong or recorded kernels') for f in core.verdict(self.place.version(tree), self.place.tree)['failed'])
+
+    def test_tries_without_an_answer_are_limited(self):
+        tree = self.place.copy('broke', '7'); write(tree / S / 'harness_check.py', (tree / S / 'harness_check.py').read_text() + '\n# broke\n')
+        version = self.place.version(tree); item = next(i for i in version.items() if i['name'] == 'contract')
+        for _ in range(3): self.place.store(version, item, ok=False, why='node full', broke=True)
+        self.place.store(version, item); assert version.state(item)[0] == 'passed'
+        self.place.store(version, item, ok=False, why='node full', broke=True); self.place.store(version, item); assert version.state(item)[0] == 'failed'
 
     def test_data_of_a_task_repeats_the_checks_in_the_sandbox(self):
         tree = self.place.copy('data', 'e'); path = tree / S / 'silu_mul_reference.py'; write(path, path.read_text() + '\n# changed\n')
@@ -150,6 +190,7 @@ class Reuse(unittest.TestCase):
     def test_a_check_that_opens_what_it_ignores_is_caught(self):
         version = self.place.version(); item = next(i for i in version.items() if i['name'] == 'recorded-first')
         assert version.ignored_reads(item, {f'{S}/harness_check.py'}) == [] and version.ignored_reads(item, {'AGENTS.md', f'{S}/remote_executor.py'}) == ['AGENTS.md']
+        assert version.ignored_reads(item, {f'{A}/__pycache__/test_core.cpython-312.pyc'}) == [f'{A}/test_core.py']
 
     def test_the_list_of_opened_files_sees_child_processes(self):
         tmp = Path(tempfile.mkdtemp(dir=self.place.root))
