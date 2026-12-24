@@ -37,13 +37,15 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 : "${SLURM_JOB_ID:?Run inside the authorized allocation}"
 : "${CUDA_VISIBLE_DEVICES:?Slurm must assign eight GPUs per node}"
-export TIRX_CONTEXT_REPLAY_RESULT=${1:?Supply a passed PithTrain broad-replay result.json}
+export TIRX_CONTEXT_REPLAY_RESULT=$(readlink -f "${1:?Supply a passed PithTrain broad-replay result.json}")
 export TIRX_PITHTRAIN_LOAD=$(readlink -f "${2:?Supply the step-0 DCP root (holding torch-dcp/)}")
 node=${SLURM_NODEID:?}
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 export TIRX_RUN_SCRIPT=${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}
 source setup/tirx-b200/rl/launch_env.sh \
   "$PWD/${TIRX_RESULTS_ROOT:-workspace/one-step-pithtrain}/$SLURM_JOB_ID.$SLURM_STEP_ID"
+# A staged checkout's workspace is a directory of links, whose targets the container does not see by itself.
+export TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$(dirname -- "$TIRX_CONTEXT_REPLAY_RESULT"),$TIRX_PITHTRAIN_LOAD"
 step_nodes=${TIRX_STEP_NODES:-$(scontrol show hostnames "$SLURM_STEP_NODELIST" | paste -sd,)}
 export TIRX_STEP_NODES=$step_nodes
 IFS=, read -r -a step_nodes <<< "$step_nodes"

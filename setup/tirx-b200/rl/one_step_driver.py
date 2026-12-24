@@ -85,6 +85,9 @@ if os.environ.get('TIRX_DRY_RUN') == '1':
     nodes = sorted((node['NodeManagerHostname'], node['Resources'].get('GPU', 0)) for node in ray.nodes() if node['Alive'])
     if [gpus for _, gpus in nodes] != [8, 8]:
         raise RuntimeError(f'Ray does not span two nodes of eight GPUs: {nodes}')
+    for path in (Path(args.load, 'torch-dcp', '00000000', '.metadata'), Path(args.hf_checkpoint, 'config.json')):
+        if not path.is_file():
+            raise RuntimeError(f'The container does not see {path}')
     if args.use_wandb and args.wandb_mode == 'online':
         import subprocess
         subprocess.run([sys.executable, 'setup/tirx-b200/rl/wandb_login_check.py', args.wandb_host], check=True)

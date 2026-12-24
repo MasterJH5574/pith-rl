@@ -199,6 +199,8 @@ class LaunchScripts(unittest.TestCase):
             self.assertEqual(launch.run.returncode, 0, launch.output)
             self.assertEqual(launch.argv[0], f'{RL}/one_step_driver.py')
             self.assertEqual({k: launch.options[k] for k in SHARED}, {k: rollout[k] for k in SHARED})
+            # The container sees the replay evidence and the step-0 checkpoint wherever they lie.
+            self.assertLess({'ROOT', 'ROOT/step0'}, set(launch.env['TIRX_EXTRA_RO_MOUNTS'].split(',')))
             self.assertEqual([(n['node'], n['slots']) for n in launch.executor['placement']['nodes']], [('engines', 24)])
         two = Launch(ASYNC, [], config, **data, TIRX_ASYNC_STEPS='2', TIRX_GROUPS_IN_FLIGHT='2')
         self.assertEqual((two.options['--sglang-server-concurrency'], two.options['--rollout-batch-size'],

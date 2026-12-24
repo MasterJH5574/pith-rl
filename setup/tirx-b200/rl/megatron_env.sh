@@ -105,6 +105,10 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       mounts+=(--mount "$path:$path:none:bind,ro,x-create=dir")
     done
   fi
+  # An extra writable directory at the same path (cluster_pithtrain_contexts.sh's output).
+  if [[ -n ${TIRX_EXTRA_RW_MOUNT:-} ]]; then
+    mounts+=(--mount "$TIRX_EXTRA_RW_MOUNT:$TIRX_EXTRA_RW_MOUNT:none:bind,rw,x-create=dir")
+  fi
   environment=(--env "PYTHONPATH=$PYTHONPATH" --env "HOME=$RL_RUNTIME/home"
     --env "UV_CACHE_DIR=$RL_RUNTIME/home/uv-cache"
     --env "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-}"

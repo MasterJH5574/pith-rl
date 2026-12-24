@@ -47,9 +47,12 @@ export TIRX_CONTAINER_ENGINE=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
 export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
 export TIRX_MEGATRON_SMOKE_OUTPUT="$RL_REPO/workspace/pithtrain-contexts/$SLURM_JOB_ID.$SLURM_STEP_ID"
-export TIRX_PITHTRAIN_REPLAY_OUTPUT="$TIRX_MEGATRON_SMOKE_OUTPUT"
 export OMP_NUM_THREADS=4
 mkdir -p "$TIRX_MEGATRON_SMOKE_OUTPUT"
+# A staged checkout's workspace is a directory of links, whose targets the container does not see by itself.
+export TIRX_MEGATRON_SMOKE_OUTPUT=$(readlink -f "$TIRX_MEGATRON_SMOKE_OUTPUT")
+export TIRX_PITHTRAIN_REPLAY_OUTPUT=$TIRX_MEGATRON_SMOKE_OUTPUT TIRX_EXTRA_RW_MOUNT=$TIRX_MEGATRON_SMOKE_OUTPUT
+[[ -z $replay_input ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$(dirname -- "$replay_input")"
 echo "Output: $TIRX_MEGATRON_SMOKE_OUTPUT"
 cp "$VENV/environment-versions.json" "$TIRX_MEGATRON_SMOKE_OUTPUT/"
 echo "{\"pithtrain_src\": \"$TIRX_PITHTRAIN_SRC\"}" > "$TIRX_MEGATRON_SMOKE_OUTPUT/trainer-source.json"
