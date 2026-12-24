@@ -415,6 +415,8 @@ tirx_kernels have no such kernel, so PyTorch is the only other baseline.
 - A sequence continues from three history rows, and the new ones go to the end of OUT, since a kernel writes one buffer.
   Of a sequence with fewer than three tokens the state keeps old rows. State and padding are compared bit for bit.
 - Tolerance: one BF16 rounding plus 2^-18 of the summed magnitudes. 30 wrong kernels fail the visible case.
+- Shape `n2048_t4096_c5376_w4`, for evaluation: 2048 sequences of 0 to 4 tokens, 5376 channels. Its control is clean
+  (synccheck 18 s, racecheck 19 s) and passes every case.
 - Only OFFSETS steers the control (16 rows per CTA). With the public ones, synccheck takes 13 s and racecheck 15 s with 8
   CPUs of a GPU node. It passes NumSim on every case.
 

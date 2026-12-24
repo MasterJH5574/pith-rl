@@ -15,7 +15,7 @@
     "cases": ["random_lengths", "short_sequences", "one_token_each", "empty_sequences", "one_sequence", "large_values", "random"],
     "tolerance": "outputs: half the bfloat16 spacing + 2^-18 x (|BIAS| + sum |W e|) + 2^-126; new state and padding rows bit-identical; inputs bit-identical"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "causal_conv_silu_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "causal_conv_silu_reference.py", "causal_conv_silu_n2048_t4096_c5376_w4_reference.py"],
   "default_shape": "n32_t8192_c4096_w4",
   "shapes": {
     "n32_t8192_c4096_w4": {
@@ -25,6 +25,26 @@
       "reference": "causal_conv_silu_reference.py",
       "generated_files": {"causal_conv_silu_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('causal_conv_silu_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "n2048_t4096_c5376_w4": {
+      "task_id": "causal_conv_silu_bf16_b200_2048_4096_5376_w4_v1",
+      "prompt_fields": {},
+      "worker": "causal_conv_silu_n2048_t4096_c5376_w4_worker.py",
+      "reference": "causal_conv_silu_n2048_t4096_c5376_w4_reference.py",
+      "generated_files": {"causal_conv_silu_n2048_t4096_c5376_w4_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('causal_conv_silu_n2048_t4096_c5376_w4_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"],
+      "summary": "Per-channel causal convolution of width 4 with SiLU over 4096 packed BF16 token rows of 5376 channels in 2048 short sequences, each continuing from three history rows, and the new history of each sequence.",
+      "prompt": "causal-conv-silu-n2048-t4096-c5376-w4.txt",
+      "docs": "CAUSAL_CONV_SILU_N2048_T4096_C5376_W4.md",
+      "oracle": {
+        "module": "causal_conv_silu_n2048_t4096_c5376_w4_reference.py",
+        "cases": ["random_lengths", "short_sequences", "one_token_each", "empty_sequences", "one_sequence", "large_values", "random"],
+        "tolerance": "outputs: half the bfloat16 spacing + 2^-18 x (|BIAS| + sum |W e|) + 2^-126; new state and padding rows bit-identical; inputs bit-identical"
+      },
+      "cpu_gate": {
+        "checks": ["synccheck", "racecheck"],
+        "numsim": "causal_conv_silu_n2048_t4096_c5376_w4_reference.numsim_case (mixed), assessed by causal_conv_silu_n2048_t4096_c5376_w4_reference.assess"
+      }
     }
   },
   "banned_paths": []

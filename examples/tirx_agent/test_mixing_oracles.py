@@ -174,6 +174,11 @@ class CausalConvSiluTests(MixingContract, unittest.TestCase):
         np.testing.assert_array_equal(expected['state'], inputs['STATE'].reshape(-1, o.C))
 
 
+class CausalConvSiluShortTests(CausalConvSiluTests):
+    SHAPE = 'n2048_t4096_c5376_w4'
+    REJECTED = {name: (options, cases[:1]) for name, (options, cases) in CausalConvSiluTests.REJECTED.items()}
+
+
 class AttentionResidualTests(MixingContract, unittest.TestCase):
     TASK = 'attention_residual'
     # Correct FP32 kernels: the order of the sums, how the norm is taken, and the softmax over all scores at once or

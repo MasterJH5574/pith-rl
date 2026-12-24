@@ -133,6 +133,10 @@ class OracleContract:
             if self.CALIBRATED:
                 self.assertEqual(task_registry.require_runnable(self.TASK, self.SHAPE).task_id, self.shape.task_id)
                 return
+            if not self.ACTIVE:  # its task cannot run yet either
+                with self.assertRaisesRegex(ValueError, 'cpu_only'):
+                    task_registry.require_runnable(self.TASK, self.SHAPE)
+                return
             with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
                 task_registry.require_runnable(self.TASK, self.SHAPE)
             return
@@ -2349,8 +2353,10 @@ class ShapeOracleCopyTests(unittest.TestCase):
               ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'): (
                   'paged_gqa_decode_reference', {'B': 64, 'HQ': 32, 'HKV': 8, 'D': 128, 'PAGE': 16}),
               ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512'): (
-                  'gqa_window_attention_reference', {'S': 8192, 'HQ': 4, 'HKV': 1, 'D': 256, 'W': 512})}
-    OWN = {'gqa_window_attention': {'PERIOD'},
+                  'gqa_window_attention_reference', {'S': 8192, 'HQ': 4, 'HKV': 1, 'D': 256, 'W': 512}),
+              ('causal_conv_silu', 'n2048_t4096_c5376_w4'): (
+                  'causal_conv_silu_reference', {'N': 2048, 'T': 4096, 'C': 5376, 'WIDTH': 4})}
+    OWN = {'gqa_window_attention': {'PERIOD'}, 'causal_conv_silu': {'SHORT', 'MOST', 'TIMED', 'MIXED'},
            'paged_gqa_decode': {'MAXP', 'P', 'MIN_LEN', 'MAX_LEN', 'TOKENS', 'TIMED_LENGTHS', '_lengths'}}
     NAMED = {'TASK_ID', 'ENTRY', 'TOLERANCE'}
 
@@ -2368,7 +2374,7 @@ class ShapeOracleCopyTests(unittest.TestCase):
             if own & {*targets, *elements, getattr(node, 'name', None)}:
                 continue
             if isinstance(node, ast.Assign) and (set(targets) & ShapeOracleCopyTests.NAMED
-                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK', 'B', 'HQ', 'HKV', 'PAGE', 'S', 'W'})):
+                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK', 'B', 'HQ', 'HKV', 'PAGE', 'S', 'W', 'C', 'WIDTH'})):
                 value = node.value
                 named[tuple(targets or elements)] = (ast.unparse(value) if isinstance(value, ast.BinOp)
                                                      else ast.literal_eval(value))

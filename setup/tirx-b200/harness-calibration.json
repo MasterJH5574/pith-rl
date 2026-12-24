@@ -1279,6 +1279,11 @@
     }
   },
   "pending": {
+    "causal_conv_silu_bf16_b200_2048_4096_5376_w4_v1": {
+      "worker": "causal_conv_silu_n2048_t4096_c5376_w4_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh causal_conv_silu --shape n2048_t4096_c5376_w4 (control rl/controls/causal_conv_silu_n2048_t4096_c5376_w4.py), then record it with rl/record_calibration.py"
+    },
     "video_qkv_projection_bf16_b200_1024_16_128_5376_v1": {
       "worker": "video_qkv_projection_worker.py",
       "reference_ms": null,
