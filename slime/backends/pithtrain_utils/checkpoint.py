@@ -34,7 +34,14 @@ def save_checkpoint(root: Path, step: int) -> None:
     """
     fresh = [optimizer for optimizer in training.optimizers if not optimizer.state]
     if fresh:
-        get_state_dict(training.model, training.optimizers)
+        # torch's empty step is no update: keep it from what wraps the optimizer's own step, the scheduler's counter
+        # and the run's guard, which admits one step a rollout (--custom-pithtrain-before-optimizer-step-hook-path).
+        wrappers = [(optimizer, optimizer.__dict__.pop("step")) for optimizer in fresh if "step" in vars(optimizer)]
+        try:
+            get_state_dict(training.model, training.optimizers)
+        finally:
+            for optimizer, wrapper in wrappers:
+                optimizer.step = wrapper
         for optimizer in fresh:
             for state in optimizer.state.values():
                 state["step"].zero_()

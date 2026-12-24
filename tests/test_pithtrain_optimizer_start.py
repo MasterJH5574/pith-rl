@@ -1,5 +1,6 @@
 """The optimizer's step count through PithTrain's checkpoint load and save (slime/backends/pithtrain_utils/checkpoint.py):
 the first update after a model-only load is Adam's first, and a resumed run continues where the saved one was."""
+import json
 import logging
 from pathlib import Path
 import sys
@@ -16,6 +17,8 @@ import torch.distributed.checkpoint as dcp
 from pithtrain.contexts import logging as pith_logging, training
 from pithtrain.modules import checkpoint as pithtrain_checkpoint
 
+from examples.tirx_agent import one_step
+from examples.tirx_agent.async_steps import step_output
 from slime.backends.pithtrain_utils import checkpoint as ours
 
 NUM_GPUS = 0
@@ -133,3 +136,33 @@ def test_a_save_before_the_first_update_does_not_count_one(start):
     assert steps() == {0} and training.schedulers[0].last_epoch == 1
     update()
     assert steps() == {1} and all(map(torch.equal, expected, weights()))
+
+
+def test_saves_after_guarded_updates_that_were_skipped_and_made(start, tmp_path, monkeypatch):
+    """The run's guard wraps the optimizer's step, which torch calls for an optimizer without state in the save."""
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path / 'out'))
+    monkeypatch.setattr(one_step, 'authorize_rollout', lambda *_: None)
+    args = SimpleNamespace(num_rollout=2, save=str(start.saved), save_interval=1, commit_checkpoints=True, load=None)
+    build()
+    ours.load_checkpoint(start.root, 0)
+    for rollout_id, made in enumerate([0, 1]):
+        output = Path(step_output(str(tmp_path / 'out'), 2, rollout_id))
+        output.mkdir(parents=True, exist_ok=True)
+        (output / 'fresh-replay-rank-0.json').write_text(json.dumps({'status': 'passed', 'withheld': not made}))
+        one_step.guard_optimizer_step_pithtrain(args, rollout_id, 0, torch.tensor(1.), training.optimizers)
+        update()
+        ours.save_checkpoint(start.saved, rollout_id + 1)
+        record = json.loads((output / 'optimizer-completed-rank-0.json').read_text())
+        assert record['status'] == ('completed' if made else 'skipped')
+        assert steps() == ({1} if made else set())
+        with pytest.raises(FileExistsError):  # the save leaves the guard in place: one update a rollout
+            training.optimizers[0].step()
+    # The schedule was at step 1, half the learning rate, and this was Adam's first update.
+    running = weights()
+    for before, after in zip(start.weights, running, strict=True):
+        assert torch.allclose((before - after) / LR, torch.full_like(before, .5), atol=2e-3)
+    for step in (1, 2):
+        build()
+        ours.load_checkpoint(start.saved, step)
+        assert steps() == {step - 1}
+    assert all(map(torch.equal, running, weights()))
