@@ -34,6 +34,7 @@ against; a step beyond it is recorded as failed, since the alignment guard alone
 
 Torch-free, so the launch checks and the step layout are tested without the training stack.
 """
+import json
 from pathlib import Path
 
 FULLY_ASYNC = 'slime.rollout.fully_async_rollout.generate_rollout_fully_async'
@@ -43,17 +44,25 @@ GROUP_SIZE = 20
 # Groups the worker may keep in flight. Two is what the two-node layout's sandbox slots (24 per
 # node, at 4 CPUs and a sandbox_memory of 16g) and one TP8 engine carry; more needs another node.
 MAX_GROUPS_IN_FLIGHT = 2
-# The PithTrain trainer's training.sequence_length (pithtrain_config.py), here so that the launch can check it
-# before anything starts. A multiple of 2 x cp_size.
-SEQUENCE_LENGTH = 32768
+# The trainer pads each sequence to a multiple of this: 2 x its context_parallel_size (pithtrain_config.py).
+SEQUENCE_UNIT = 16
 
 
-def require_training_context(context, sequence_length=SEQUENCE_LENGTH):
-    """Refuse a training run whose episodes' context is not the length the trainer is set up for."""
+def training_context(path):
+    """The trainer's training.sequence_length (pithtrain_config.py): context_tokens of the RL config at `path`,
+    which is also the rollout's limit (rollout_args.sh). There is no other setting of the context length."""
+    context = json.loads(Path(path).read_text())['context_tokens']
+    if type(context) is not int or context <= 0 or context % SEQUENCE_UNIT:
+        raise ValueError(f'context_tokens of {path} is {context!r}: the trainer needs a positive multiple of '
+                         f'{SEQUENCE_UNIT}')
+    return context
+
+
+def require_training_context(context, sequence_length):
+    """Refuse a training run whose episodes may be longer than the trainer's sequences, or the reverse."""
     if context != sequence_length:
-        raise ValueError(f'The RL config\'s context_tokens is {context}, but the trainer\'s sequence_length is '
-                         f'{sequence_length} (examples/tirx_agent/pithtrain_config.py). Train with a config of '
-                         f'{sequence_length} context tokens and its own prompt data (prepare_data.py)')
+        raise ValueError(f'--rollout-max-context-len is {context}, but the trainer\'s sequence_length is '
+                         f'{sequence_length}: both must be the RL config\'s context_tokens')
 
 
 def step_output(output, num_rollout, rollout_id):

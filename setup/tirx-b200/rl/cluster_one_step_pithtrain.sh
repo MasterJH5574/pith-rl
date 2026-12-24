@@ -100,9 +100,9 @@ if (report.get('kind') != 'group_replay'
 if not Path(os.environ['TIRX_PITHTRAIN_LOAD'], 'torch-dcp', '00000000').is_dir():
     raise RuntimeError('Missing the step-0 DCP checkpoint')
 sys.path.insert(0, 'setup/tirx-b200/rl')
-from examples.tirx_agent.async_steps import require_training_context
+from examples.tirx_agent.async_steps import training_context
 from prepare_launch import prepare
-require_training_context(json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())['context_tokens'])
+print('Context length:', training_context(os.environ['TIRX_RL_CONFIG']), flush=True)
 # The nodes with sandbox slots, node 0 first.
 devices = prepare([(node, int(slots)) for node, slots in
                    zip(os.environ['TIRX_STEP_NODES'].split(','), os.environ['TIRX_SANDBOX_SLOTS'].split(','))])

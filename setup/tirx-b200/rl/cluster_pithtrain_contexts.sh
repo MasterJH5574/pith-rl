@@ -30,7 +30,7 @@ BASE_PYTHON=$(dirname "$(dirname "$(dirname "$(readlink -f "$VENV/bin/python")")
 export TIRX_PITHTRAIN_SRC=${TIRX_PITHTRAIN_SRC:-$PITHTRAIN_DIR}
 # The controller venv's interpreter link names the workspace through the checkout it was built in.
 CONTROLLER_WORKSPACE=$(sed -n 's#^home = \(.*/workspace\)/.*#\1#p' workspace/runtime/controller-venv/pyvenv.cfg)
-export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
+export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
 [[ $VENV == "$RL_REPO"/* ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$VENV"
 export TIRX_CONTAINER_ENGINE=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)

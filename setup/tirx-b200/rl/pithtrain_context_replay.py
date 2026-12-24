@@ -79,11 +79,15 @@ def rollout_data_for(batch, index, device):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--checkpoint', required=True)
-    parser.add_argument('--sequence-length', type=int, default=32768)
+    parser.add_argument('--sequence-length', type=int, help='Default: context_tokens of TIRX_RL_CONFIG, else 32768')
     parser.add_argument('--log-probs-chunk-size', type=int, default=128)
     parser.add_argument('--cp', type=int, default=int(os.environ.get('TIRX_REPLAY_CP', '1')),
                         help='Context parallel size of the replay: the training layout (8 for pp1 x cp8)')
     args = parser.parse_args()
+    if args.sequence_length is None:
+        from examples.tirx_agent.async_steps import training_context
+        config = os.environ.get('TIRX_RL_CONFIG')
+        args.sequence_length = training_context(config) if config else 32768
 
     import torch
     import torch.distributed as dist

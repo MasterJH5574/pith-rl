@@ -9,9 +9,14 @@ RL_REPO=$PWD
 VENV=$(readlink -f "$RL_REPO/.venv-pithtrain")
 PITHTRAIN_DIR=$(python3 -c "import json;print(json.load(open('$VENV/environment-versions.json'))['pithtrain_dir'])")
 BASE_PYTHON=$(dirname "$(dirname "$(dirname "$(readlink -f "$VENV/bin/python")")")")
+# The PithTrain source: the venv's editable checkout, or a copy that megatron_env.sh puts ahead of it. A rollout-only
+# run parses the trainer's configuration too, so both need a PithTrain whose TrainingCfg takes prepare.
 export TIRX_PITHTRAIN_SRC=${TIRX_PITHTRAIN_SRC:-$PITHTRAIN_DIR}
+grep -q 'cfg\.prepare(model)' "$TIRX_PITHTRAIN_SRC/pithtrain/modules/training.py" || {
+  echo "No PithTrain with training.prepare (e4fad19 or later) at $TIRX_PITHTRAIN_SRC; name one in TIRX_PITHTRAIN_SRC" >&2
+  exit 2; }
 CONTROLLER_WORKSPACE=$(sed -n 's#^home = \(.*/workspace\)/.*#\1#p' workspace/runtime/controller-venv/pyvenv.cfg)
-export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
+export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
 [[ $VENV == "$RL_REPO"/* ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$VENV"
 export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
