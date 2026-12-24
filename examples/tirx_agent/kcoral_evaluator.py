@@ -955,9 +955,15 @@ def check_judge(client):
 
     Every GPU instruction holds kcoral's exclusive GPU lease (the only path to the
     B200), so concurrent requests cannot overlap our timed GPU work. The server
-    queues a busy submission itself.
+    queues a busy submission itself. A server that has closed answers 503 until it is restarted: nothing was
+    sent, so the caller tries again as after a lost connection.
     """
-    health = client.health()
+    try:
+        health = client.health()
+    except KCoralError as error:
+        if getattr(error, 'status_code', None) == 503:
+            raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
+        raise
     if health.get('target', {}).get('arch') != 'sm_100a':
         raise EvaluationInfrastructureError('Unexpected service target')
     if health.get('versions', {}).get('tvm_tirx') != COMPILER:

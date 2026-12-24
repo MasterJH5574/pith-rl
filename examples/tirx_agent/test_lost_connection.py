@@ -15,7 +15,7 @@ from .kcoral_evaluator import JUDGE_BUSY, JUDGE_DISCONNECTED, EvaluationInfrastr
 
 class LostConnectionTests(unittest.TestCase):
     """attempts: what each attempt meets: 'silent' (no answer before the slot), 'health' (the check in the slot loses the
-    connection), 'lost' (the sent request does), 'busy' or 'ok'. ready: what judge_ready then says, True once it is empty."""
+    connection), 'closed' (it is answered with 503), 'lost' (the sent request does), 'busy' or 'ok'. ready: what judge_ready then says, True once it is empty."""
 
     def execute(self, attempts, ready=(), window=60, control=None, clock=None):
         from kcoral.errors import KCoralError, TransportError
@@ -53,11 +53,17 @@ class LostConnectionTests(unittest.TestCase):
                     raise KCoralError(status_code=503, message='no worker slot')
                 return found
 
-        def check(client):
+        def health():
             if attempts[0] == 'health':
                 attempts.pop(0)
                 raise TransportError('[Errno 111] Connection refused')
-            return {'instance_id': 'i'}
+            if attempts[0] == 'closed':
+                attempts.pop(0)
+                raise KCoralError(status_code=503, message='HTTP 503')
+            return {'instance_id': 'i', 'target': {'arch': 'sm_100a'}, 'versions': {'tvm_tirx': kcoral_evaluator.COMPILER}}
+
+        def check(client):
+            return kcoral_evaluator.check_judge(SimpleNamespace(health=health))
 
         def judge_ready(url):
             test.asked += 1
@@ -88,7 +94,7 @@ class LostConnectionTests(unittest.TestCase):
             self.assertEqual(len(caught.exception.client_timing), len(attempts) - 1)
 
     def test_a_request_not_sent_yet_waits_for_the_judge(self):
-        outcome, _ = self.execute(['silent', 'health', 'health', 'health', 'ok'])
+        outcome, _ = self.execute(['silent', 'health', 'closed', 'closed', 'health', 'ok'])
         self.assertEqual((outcome, self.sent), ({'said': 'ok'}, 1))
 
     def test_a_judge_that_does_not_come_back_ends_the_wait(self):
@@ -137,7 +143,8 @@ class JudgeReadyTests(unittest.TestCase):
         url = f'http://127.0.0.1:{server.server_address[1]}/'
         for status, body, ready in ((200, {'status': 'ok', 'load': {'request_capacity': 8}}, True),
                                     (200, {'status': 'ok', 'load': {'request_capacity': 0}}, False),
-                                    (503, {'status': 'closing', 'load': {'request_capacity': 8}}, False), (200, {}, False)):
+                                    (503, {'status': 'closing', 'load': {'request_capacity': 8}}, False), (200, {}, False),
+                                    (503, {'status': 'unavailable', 'load': {'request_capacity': 0}}, False)):
             answer.status, answer.body = status, body
             with self.subTest(status=status, body=body):
                 self.assertEqual(kcoral_evaluator.judge_ready(url), ready)
