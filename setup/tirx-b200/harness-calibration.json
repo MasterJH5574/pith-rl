@@ -515,7 +515,7 @@
       "reference_ms": 0.003824,
       "worker": "nvfp4_quantize_worker.py",
       "worker_sha256": "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
-      "reference_sha256": "3469d79d0695a80c443f43dfdd2eec7f99977e77d18313469dfb2a1551c632fb",
+      "reference_sha256": "3967205bce9d000368238d8ab99974def5be0ded8b8228d341c41f809ef2f7ca",
       "timing_backends": [
         "cupti",
         "cupti",

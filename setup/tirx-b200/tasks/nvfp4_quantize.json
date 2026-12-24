@@ -16,7 +16,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "nvfp4_reference.numsim_case (rounding_ties), assessed by nvfp4_reference.assess"
+    "numsim": "nvfp4_reference.numsim_case (mixed_blocks), assessed by nvfp4_reference.assess"
   },
   "oracle": {
     "module": "nvfp4_reference.py",
@@ -70,7 +70,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "nvfp4_quantize_t512_d14336_reference.numsim_case (rounding_ties), assessed by nvfp4_quantize_t512_d14336_reference.assess"
+        "numsim": "nvfp4_quantize_t512_d14336_reference.numsim_case (mixed_blocks), assessed by nvfp4_quantize_t512_d14336_reference.assess"
       }
     }
   },
