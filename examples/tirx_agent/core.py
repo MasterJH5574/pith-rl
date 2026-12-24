@@ -388,6 +388,19 @@ def _clip(text, limit=MESSAGE_CHARS):
     return text if len(text) <= limit else text[:limit - 30].rstrip() + f' [... {len(text) - limit + 30} chars cut]'
 
 
+# Beside a wrong result on the GPU, and nowhere else (the user, 2026-12-24): a model whose kernel works must not start to
+# doubt it, and 6 of the 32 graded kernels with the finding are correct.
+REGISTER_READ = ('Note: this kernel reads a register before writing it (uninitialized_read). The CPU checks used 0 for it; on '
+                 'a GPU its value is undefined. This may or may not be related to the wrong result.')
+
+
+def _reads_unwritten_register(checks):
+    """Whether a CPU check of these ({tool: result}) lists an uninitialized_read of a register."""
+    return any(finding.get('kind') == 'uninitialized_read' and (finding.get('details') or {}).get('space') == 'register'
+               for check in (checks or {}).values() if isinstance(check, dict)
+               for finding in (check.get('report') or {}).get('findings') or [] if isinstance(finding, dict))
+
+
 def _failed_where(parts):
     """One bounded line per wrong output of a failed test case (public_case.failed_where): how many of its
     checked elements fail, at which indices of each axis, how many of them the kernel left as they were before
@@ -783,6 +796,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 if failed.get('where'):
                     details['failed_where'] = _failed_where(failed['where'])
                 details['cases_passed_before'] = sum(1 for case in cases if case.get('ok'))
+                if _reads_unwritten_register(unfinished or report.get('cpu_checks')):
+                    details['note'] = REGISTER_READ
             elif STAGES.get(kind) == 'gpu_run':
                 shown['message'] = _cuda_error(error)
             else:
