@@ -12,7 +12,8 @@ Correctness is a property of the kernel, settled when it is added: rl/check_star
 through the CPU gate and the GPU check and writes start-kernels/correctness/<sha256>.json, which is
 committed. A later change of the checkers does not invalidate it; the episodes record which parts of the
 evaluator have changed since (correctness_changed), and rerunning that script is a step of every release.
-A stored failure of any start kernel stops a run that has the option on (failed_kernels).
+A stored failure of any start kernel stops a run that has the option on (failed_kernels). A start kernel without
+a record starts no episode, whatever the option says: nobody has shown that it is correct (configure).
 
 Latency depends on the setup it is measured on, so it is stored apart, in $TIRX_RL_RUNTIME/start-timings,
 under the digest of what affects it (timing_identity, and the library versions the judge's /health names; it
@@ -386,6 +387,10 @@ def configure(config, variant, image, runtime, output, directory=CORRECTNESS, gr
     enabled = config.get('start_kernel_pregraded', False)
     if not isinstance(enabled, bool):
         raise ValueError('start_kernel_pregraded must be true or false')
+    correctness, missing = load_correctness(variant, directory) if variant is not None else (None, None)
+    if missing:
+        raise ValueError(f'Start kernel {variant.id} cannot start an episode: {missing} '
+                         f'({directory.name}/{variant.sha256}.json); run rl/check_start_kernels.py for it first')
     if not enabled:
         return None, None
     if failed_kernels(directory):
@@ -393,10 +398,7 @@ def configure(config, variant, image, runtime, output, directory=CORRECTNESS, gr
                          f'{failed_kernels(directory)}; fix the checker or remove their variants and records')
     if variant is None:
         return None, None
-    record = {'sha256': variant.sha256, 'used': False}
-    correctness, record['reason'] = load_correctness(variant, directory)
-    if correctness is None:
-        return None, record
+    record = {'sha256': variant.sha256, 'used': False, 'reason': None}
     if 'task_worker.py' not in trusted_files(variant.task)[3]:
         return None, {**record, 'reason': 'the task has no staged measure'}
     now = evaluator_identity(variant, image, runtime)
