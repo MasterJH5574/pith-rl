@@ -9,6 +9,8 @@ the order of their positions; FlashInfer's top_k_varlen returns the same set in 
 SCORES is FP32 [B, S], SEQ_LEN int32 [B] in 0 .. S and OUT int32 [B, K]. Every element of SCORES, left over or not, is
 finite and 0 or normal, and none is -0.0, so comparing values and comparing bits agree. The answer is exact.
 """
+import os
+
 import numpy as np
 
 from oracle_common import MIN_NORMAL, finite, same_bits
@@ -154,12 +156,11 @@ def assess(before, after, expected):
             'failed_rows': int((~ok).any(axis=1).sum()), 'inputs_unchanged': unchanged}
 
 
-def torch_reference(SCORES, SEQ_LEN, OUT):
-    """Torch topk for the K-th largest value, then running counts for the tie rule and the order of the positions: the
-    timing baseline and a cross-check."""
+def _by_threshold(scores, lengths):
+    """Torch topk for the K-th largest value, then running counts for the tie rule and the order of the positions."""
     import torch
-    inside = torch.arange(S, device=SCORES.device) < SEQ_LEN[:, None]
-    x = SCORES.masked_fill(~inside, -torch.inf)
+    inside = torch.arange(S, device=scores.device) < lengths[:, None]
+    x = scores.masked_fill(~inside, -torch.inf)
     bound = x.topk(K, dim=1, sorted=False).values.amin(dim=1, keepdim=True)
     above, equal = x > bound, (x == bound) & inside
     keep = above | (equal & (equal.cumsum(dim=1) <= K - above.sum(dim=1, keepdim=True)))
@@ -167,4 +168,21 @@ def torch_reference(SCORES, SEQ_LEN, OUT):
     place = torch.where(keep, keep.cumsum(dim=1) - 1, K)
     positions = torch.arange(S, device=x.device, dtype=torch.int32).expand(B, S)
     out = torch.full((B, K + 1), -1, dtype=torch.int32, device=x.device).scatter_(1, place, positions)
-    return {'OUT': out[:, :K]}
+    return out[:, :K]
+
+
+_compiled = []  # _by_threshold under torch.compile, from the second call on a GPU on
+
+
+def torch_reference(SCORES, SEQ_LEN, OUT):
+    """The timing baseline and a cross-check. The first call on a GPU runs without the compiler, so the cross-check of a
+    wrong kernel does not wait for it; the timer's untimed launches make the second, which compiles."""
+    import torch
+    select = _by_threshold
+    if SCORES.is_cuda:
+        if _compiled:
+            select = _compiled[0]
+        else:
+            os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', '/tmp/torchinductor')
+            _compiled.append(torch.compile(_by_threshold))
+    return {'OUT': select(SCORES, SEQ_LEN)}
