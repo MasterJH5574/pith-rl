@@ -100,6 +100,9 @@ class RunError(Exception):
 
 NO_TASK_CASE = ('--task-case works only in a task\'s workspace, when run_kernel.py is run by itself or as the application of '
                 'kcoral_ncu.py, kcoral_nsys.py, kcoral_compute_sanitizer.py or kcoral_iket.py')
+# The result of a profiler's application on the task case.
+CASE_NOT_COMPARED = ('ran on the task case; the outputs were not compared with its expected values under a profiler '
+                     '(run_kernel.py --task-case by itself compares them)')
 # In a --check-args answer, which the controller and gpu_precheck.py read: the run they send gets --task-case.
 TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 
@@ -1630,8 +1633,10 @@ def main(argv=None, stdout=None):
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
         elif options.stage == 'run':
             entry, params = compiled_signature(options)
-            # With --task-case the compare stage evaluates --expect.
-            before = ({} if options.profiled or options.task_case else
+            # A run that leaves its outputs to the compare stage (--out) evaluates --expect there. A profiler's
+            # application has no such stage: it evaluates --expect and --show itself, as with inputs of its own.
+            compared_later = options.task_case and options.out
+            before = ({} if options.profiled or compared_later else
                       before_launch(options.expect, params, values, fill, options.raw))
             host = host_values(options, entry, params, values, fill)
             if options.wait_go:
@@ -1643,9 +1648,8 @@ def main(argv=None, stdout=None):
             executable, args, outputs, changed = gpu_stage(options, entry, params, host, values, printer)
             if options.profiled:
                 return 0
-            if options.task_case:
-                if options.out:  # not as a profiler's application, which has no compare stage
-                    keep_outputs(options.out, outputs, changed)
+            if compared_later:
+                keep_outputs(options.out, outputs, changed)
                 if options.bench:
                     bench(printer, executable, args, options.reps)
                 if options.profile:
@@ -1694,6 +1698,8 @@ def main(argv=None, stdout=None):
             printer.add(f'saved to {options.save} ({", ".join(kept or outputs) or "none"}; narrow floats as float32)')
         if case is not None:
             compare_case(printer, case, outputs)
+        elif options.task_case:
+            printer.add(CASE_NOT_COMPARED)
         for text in options.expect:
             name, expression = assignment(text, '--expect')
             if name not in outputs:

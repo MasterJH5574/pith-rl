@@ -538,10 +538,15 @@ class CompareStageTests(unittest.TestCase):
                     launched.append({name: np.asarray(value).tolist() for name, value in given.items()})
                     return None, None, {**given, 'Y': given['X'] * 2}, ['Y']
                 argv = ['--stage', 'run', '--compiled', directory, 'k.py', '--task-case', '--bench', '--profile',
+                        '--expect', 'Y=X*2', '--show', 'Y.sum()', '--save', directory + '/o.npz',
                         *(['--out', directory + '/case'] if out else [])]
+                said = io.StringIO()
                 with mock.patch.multiple(kernel, gpu_stage=gpu_stage, bench=mock.DEFAULT, profile=mock.DEFAULT,
                                          open_task_case=mock.DEFAULT, _mark=mock.DEFAULT) as mocks:
-                    self.assertEqual(kernel.main(argv, stdout=io.StringIO()), 0)
+                    self.assertEqual(kernel.main(argv, stdout=said), 0)
+                # Without a compare stage the run evaluates --expect and --show itself, and says what it did not compare.
+                for text in (kernel.CASE_NOT_COMPARED, 'expect Y: MATCH: 0 of 4', 'Y.sum() =\n12.'):
+                    self.assertEqual(text in said.getvalue(), not out, said.getvalue())
                 self.assertEqual(launched, [{'X': [0, 1, 2, 3], 'Y': [1, 1, 1, 1]}])
                 mocks['bench'].assert_called_once()
                 mocks['profile'].assert_called_once()
@@ -662,7 +667,7 @@ class RequestTests(unittest.TestCase):
         self.assertIn('the GPU launch process ended with SIGSEGV', crashed[0])
         self.assertNotIn(self.gpu_run.NOT_COMPARED, crashed[0])
         for lost in ({}, {'case': {'exit_code': None, 'timed_out': True}}, {'case_error': 'x'}):
-            self.assertEqual(describe(task_case=True, **lost), (head + '\n' + self.gpu_run.NOT_COMPARED, 1))
+            self.assertEqual(describe(task_case=True, **lost), (head + '\n' + self.gpu_run.NOT_COMPARED, 0))
 
 
 class RemoteRunnerTests(unittest.TestCase):

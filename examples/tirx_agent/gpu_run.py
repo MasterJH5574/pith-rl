@@ -813,8 +813,7 @@ class GpuRunner:
             lines.append(case.get('stdout', '').rstrip())
             code, stderr = case['exit_code'], case.get('stderr', '')
         elif envelope.get('task_case'):
-            lines.append(NOT_COMPARED)
-            code = 1
+            lines.append(NOT_COMPARED)  # the exit code stays the launch's: ours failed, not the run
         if envelope.get('step') == 'compile':
             stderr = COMPILE_CUDA_WARNING.sub('', stderr)
         if code not in (0, 2) and stderr.strip():
