@@ -519,7 +519,7 @@
       "requests": 3,
       "worker": "top_k_top_p_worker.py",
       "worker_sha256": "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
-      "reference_sha256": "8a0f8226ae937e0426caf8a0551d6ac1fdfb4432324cc94f5c6146c4639f1972",
+      "reference_sha256": "bb46b60ad52f4d6de29c8f3a0897eb33330c3eb5ab8e96920ba595f0227ed97c",
       "timing_backends": [
         "cupti",
         "cupti",

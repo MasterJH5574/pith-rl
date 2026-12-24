@@ -174,7 +174,8 @@ def cases(seed):
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
     mistakes (examples/tirx_agent, assert_rejected). Rows with few distinct probabilities (ties at both bounds), with
-    half of the tokens at 0, without a filter, with U = 0, and rows that draw the last token of the vocabulary."""
+    half of the tokens at 0, without a filter, with U = 0, rows that draw the last token of the vocabulary, and rows with
+    64 consecutive FP32 values around the bounds."""
     rng = np.random.default_rng(0)
     probs = _language_model(rng).astype('float64')
     probs[::2] = np.exp2(np.floor(2 * np.log2(probs[::2])) / 2)
@@ -186,7 +187,17 @@ def numsim_case():
     ks[4::16], qs[4::16], qs[1::8], qs[3::8] = V, 1, 1, 1
     us = rng.random(B)
     us[2::8], us[3::8] = 0, 0.9995
-    return 'mixed', _case(rng, probs / probs.sum(axis=1, keepdims=True), ks, qs, us)
+    probs = (probs / probs.sum(axis=1, keepdims=True)).astype('float32')
+    near = np.float32(0.9 / 64).view('int32') + np.arange(64, dtype='int32')
+    for b in range(7, B, 8):
+        probs[b] *= np.float32(0.1)
+        tokens = rng.permutation(V)
+        probs[b, tokens[:64]] = (near + b // 16 % 2).view('float32')
+        ks[b], qs[b] = rng.integers(20, 60), 1 if b % 32 == 7 else rng.uniform(0.3, 0.7)
+        if b % 16 == 15:
+            probs[b, tokens[V // 2:]], ks[b] = 0, V
+            probs[b, tokens[64]] += 1 - probs[b].sum(dtype='float64')
+    return 'mixed', _case(rng, probs, ks, qs, us)
 
 
 def assess(before, after, expected):

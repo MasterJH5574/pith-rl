@@ -241,6 +241,8 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         'zeros_kept_by_top_p': ({'zeros': True}, ['k_above_the_support']),
         'bf16_ranking': ({'rounding': 'bfloat16'}, ['last_bit_differences']),
         'fp16_ranking': ({'rounding': 'float16'}, ['last_bit_differences']),
+        'last_bit_ignored': ({'rounding': lambda p: (p.view('int32') & ~1).view(F32)}, ['last_bit_differences']),
+        'low_4_bits_ignored': ({'rounding': lambda p: (p.view('int32') & ~15).view(F32)}, ['last_bit_differences']),
         'draw_not_renormalized': ({'draw': 'row'}, ['random', 'top_p_of_the_rest']),
         'draw_in_ranked_order': ({'draw': 'ranked'}, ['random', 'ends_of_the_vocabulary']),
         'draw_at_least_u': ({'draw': 'at_least'}, ['top_p_of_the_rest']),
@@ -256,7 +258,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         def sample(p, k, q, u):
             if tokens is not None:
                 p = np.append(p[:tokens], F32(0))
-            rank = p if rounding is None else p.astype(BF16 if rounding == 'bfloat16' else rounding).astype(F32)
+            rank = p if rounding is None else rounding(p) if callable(rounding) else p.astype(BF16 if rounding == 'bfloat16' else rounding).astype(F32)
             order = np.argsort(-rank, kind='stable')
             ranked, size = rank[order], k if top_k else len(p)
             if ties:
@@ -282,6 +284,39 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
             rows = zip(state['PROBS'], state['TOP_K'], state['TOP_P'], state['U'])
             return {**state, 'OUT': np.array([sample(*row) for row in rows], dtype='int32')}
         return run
+
+    def test_the_visible_case_rejects_searches_that_stop_early(self):
+        """Kernels that find each bound by halving the range [0, 2^30) of the bits of a probability. Five of a run
+        (5498018.2247) took too few steps and passed the visible case of that time."""
+        def kernel(top_k_steps=30, top_p_steps=30):
+            def search(holds, low, steps):
+                high = 1 << 30
+                for _ in range(steps):
+                    middle = (low + high) // 2
+                    low, high = (middle, high) if holds(middle) else (low, middle)
+                return low
+
+            def sample(p, k, q, u):
+                bits, p = p.view('int32'), p.astype('float64')
+                ranked = np.sort(bits)
+                mass = np.append(np.cumsum(np.sort(p)[::-1])[::-1], 0)
+                at = lambda value: np.searchsorted(ranked, value)
+                bound = search(lambda value: len(p) - at(value) >= k, 0, top_k_steps)
+                if q < 1:
+                    needed = float(q) * mass[at(bound)]
+                    bound = search(lambda value: mass[at(value)] >= needed, bound, top_p_steps)
+                running = np.cumsum(np.where(bits >= bound, p, 0))
+                return np.searchsorted(running, float(u) * running[-1], side='right'), (bits >= bound).sum()
+
+            def run(state):
+                rows = zip(state['PROBS'], state['TOP_K'], state['TOP_P'], state['U'])
+                return {**state, 'OUT': np.array([sample(*row) for row in rows], dtype='int32')}
+            return run
+        self.assertTrue(self.numsim_check(kernel())['ok'])
+        for steps in (29, 28, 26, 24, 19):
+            for options in ({'top_k_steps': steps}, {'top_p_steps': steps}):
+                with self.subTest(**options):
+                    self.assertFalse(self.numsim_check(kernel(**options))['ok'])
 
     def test_reference_matches_a_plain_loop(self):
         """The rule written out with exact fractions for a few rows of every case."""

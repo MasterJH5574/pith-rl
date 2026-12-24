@@ -368,6 +368,8 @@ Step 4 does not apply. Calibration (step 5486805.1439): nine correct requests, m
   zero probabilities, and found on the public case. A full launch of the control on the public case takes 165 s in
   racecheck (93 s on zeros, peak 1.5 GiB) and 90 s in synccheck, with 4 CPUs of a GPU node.
 - 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
+- Recalibrate before this goes live: the visible case got rows whose values differ in their last bits, and the recorded
+  time's oracle digest was updated by hand, not by a new measurement.
 
 New shapes, a new task and new references (December 23; timed on the judge December 24):
 - `nvfp4_quantize` `t512_d14336`: 512 rows at Llama 3.1 8B's MLP width, as `mxfp8_quantize` has. 896 blocks of
