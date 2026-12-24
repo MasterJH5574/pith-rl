@@ -1,6 +1,6 @@
 {
   "name": "block_sparse_attention",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Block-sparse attention as in video diffusion models: BF16 Q, K, V [8160, 8, 128]; each block of 128 queries attends the 64-token key blocks on its list (offsets [65] into indices [1024], shared by the heads, possibly empty), BF16 O.",
   "entry": "block_sparse_attention",
   "parameters": ["Q", "K", "V", "BLOCK_OFFSETS", "BLOCK_INDICES", "O"],

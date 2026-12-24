@@ -16,6 +16,28 @@
    "calibration_ms": 0.11003,
    "calibration_requests": 9
   },
+  "block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1": {
+   "baseline_ms": 75.768,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 68.387,
+   "p90_ms": 83.234,
+   "min_ms": 68.387,
+   "max_ms": 83.234,
+   "calibration_ms": 75.768,
+   "calibration_requests": 9
+  },
+  "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1": {
+   "baseline_ms": 36.623,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 32.808,
+   "p90_ms": 38.412,
+   "min_ms": 32.808,
+   "max_ms": 38.412,
+   "calibration_ms": 36.623,
+   "calibration_requests": 9
+  },
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": {
    "baseline_ms": 0.8364,
    "baseline_from": "all requests",

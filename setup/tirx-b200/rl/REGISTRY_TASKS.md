@@ -408,8 +408,8 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
   integers steer it: with the public ones, a full launch takes 16 s in racecheck and 88 s in synccheck, compilation
   included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
 
-Block-sparse attention (`block_sparse_attention`, `block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1`, not
-calibrated): the attention of video diffusion models. 8160 BF16 tokens, 8 heads of dimension 128, no causal mask; each
+Block-sparse attention (`block_sparse_attention`, `block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1`,
+active December 24): the attention of video diffusion models. 8160 BF16 tokens, 8 heads of dimension 128, no causal mask; each
 block of 128 queries attends the 64-token key blocks on its list, the same for every head. The lists are offsets [65]
 into indices [1024], ascending, 0 to 128 blocks long. It is meant for training and held back (`training_hold`)
 until synccheck and racecheck run on its lists and its first 20 rollouts are in.
@@ -430,10 +430,16 @@ until synccheck and racecheck run on its lists and its first 20 rollouts are in.
   `bsa_attn_sm100_blk64` (query blocks of 64). The kernel library's three block-sparse kernels follow the same shapes:
   the closest (vsa, blk64) has this layout and 64-token key blocks, but 64-row query blocks and one length for all
   lists. None has 128 rows by 64 tokens with offsets, a partial last block and empty lists; a port has to change these.
+- Calibration (5501454.357 and .358; nine correct requests each, and the kernel that skips the odd last block rejected on
+  the GPU): control 87.6 us (spread 0.3%), PyTorch 36.6 ms (17%). The matrix products of the timed lists are 25.0 GFLOP,
+  11 us at the 2243 TFLOP/s of `tcgen05` in BF16, so the control runs at 13% of that; `gqa_causal_prefill`'s is as far.
+- PyTorch's time is no measure of the GPU: `torch_reference` loops over the query blocks in Python and waits for the
+  GPU once in each of them.
 - The second shape, `t16380_h4_d128` (`block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1`), is for evaluation:
   no training row names a second shape. 16380 tokens, 4 heads, and timed lists of very different lengths: 8 of 64
   blocks, 24 of 16 to 32 and 96 of 1 to 4, at random places (1317 blocks, 4% of all pairs). 8 of the 128 query
-  blocks hold 39% of the work, so how the lists are spread over the GPU can set the time.
+  blocks hold 39% of the work, so how the lists are spread over the GPU can set the time. Control 120.1 us (spread
+  0.2%), PyTorch 75.8 ms (22%); 22.1 GFLOP, 10 us at that rate, and 18 us for a list of 64 blocks on one SM.
 
 ## 1. Task specifications and promotion (CPU)
 

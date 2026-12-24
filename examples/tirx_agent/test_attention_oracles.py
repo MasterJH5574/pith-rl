@@ -608,6 +608,7 @@ class PagedGqaDecodeB64Tests(PagedGqaDecodeTests):
 
 class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
     TASK = 'block_sparse_attention'
+    ACTIVE = True
     TIMED = {'listed': 749, 'lengths': (7, 13)}  # blocks in all, and in the shortest and the longest timed list
     # Mistakes in reading the lists. Each fails the NumSim case too, which is the only one a kernel's author can run.
     REJECTED = {**AttentionContract.REJECTED,
@@ -803,6 +804,7 @@ class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
 class BlockSparseAttentionH4Tests(BlockSparseAttentionTests):
     """Lists of very different lengths: 8 of 64 blocks, 24 of 16 to 32 and 96 of 1 to 4."""
     SHAPE = 't16380_h4_d128'
+    CALIBRATED = True
     TIMED = {'listed': 1317, 'lengths': (1, 64)}
     # The last key block lacks only 4 tokens here: too few to move the mean of a long list.
     REJECTED = {**BlockSparseAttentionTests.REJECTED,

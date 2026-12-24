@@ -48,6 +48,18 @@
    "51824c784c69ed229be2c075c728db15ecf82df0e64595a3c72996631b77c729",
    "6a8141ca8bc1554aa803582a881ddbeef322082bd21375a37fae0859d38a4bbb"
   ],
+  "block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1": [
+   0.1201275,
+   "block_sparse_attention_t16380_h4_d128_worker.py",
+   "66e7bf15113e9379386eb5ac0a77d2ea554d4e4f7471351d5368848692b68b7e",
+   "250b8bc0d3bf04b3cc3681d562c724af8612de74c81cf732c36762220eaeb740"
+  ],
+  "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1": [
+   0.08755199999999999,
+   "block_sparse_attention_worker.py",
+   "c470c0df8490306367ddea4aaf43fa1f50789d1eb9ce3dcc375a1f148aca02fa",
+   "6f5512634a623f5f746e3292f0501a53c22e828ffa5871542cf07183697e885e"
+  ],
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1": [
    0.0336155,
    "fp8_blockwise_gemm_worker.py",
@@ -465,6 +477,7 @@
  },
  "committed_jsonl_sha256": {
   "add_rmsnorm": "4bf1ccd2b4cbe8562340dc8418e1466a22404fa600fa602fa638f0f65eefc3a7",
+  "block_sparse_attention": "e494e08374549b613a1a16bb01b99cdf559cf7d4b5c2af2b23b49143ebb5741d",
   "fp8_blockwise_gemm": "949f809b889330d6cd0ad03d1a4d9ae095a1eaf95b255e144634fb8e99110e94",
   "gdn_decode": "43caf801372ca0c9a30947020140e88276d76959852fdec5163d0442135809d8",
   "gdn_prefill": "c4f974ce7331c79a09cc4e7bdd90a4fc4dce875c66f601ab34a93a28cfb9ec68",
@@ -502,6 +515,7 @@
  },
  "generate_TASK_IDS": {
   "add_rmsnorm": "gemma_add_rmsnorm_bf16_b200_1536_4096_v3",
+  "block_sparse_attention": "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1",
   "fp8_blockwise_gemm": "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2",
   "gdn_decode": "gdn_decode_fp32_b200_32_16_128_v2",
   "gdn_prefill": "gdn_prefill_fp32_b200_3_4096_16_128_v2",
@@ -535,6 +549,8 @@
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8",
+  "block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1",
+  "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1",
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1",
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2",
   "gdn_decode_fp32_b200_32_16_128_v1",
@@ -750,7 +766,8 @@
   "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98",
   "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d",
   "5d98e721227674e87913c66728b1ab3f3b9ee0bd1002b48aa7370373e4fc049a",
-  "1e18238d1d1f9c80aa1811b5857fd2cf68bbf554cd558ad749528cbe48303a66"
+  "1e18238d1d1f9c80aa1811b5857fd2cf68bbf554cd558ad749528cbe48303a66",
+  "e494e08374549b613a1a16bb01b99cdf559cf7d4b5c2af2b23b49143ebb5741d"
  ],
  "task_prompt_errors": {
   "(128, 0, 1, 'gemm')": "ValueError",
