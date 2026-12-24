@@ -46,6 +46,7 @@ cleanup() {
   else
     echo "[trial $id] results not published; kept $(hostname):$run_local/output" >&2
   fi
+  echo "$status" > "$results/exit-node$node"  # after the results: watch_trial.py reads them then
   echo "[trial $id] node $node exit $status $(date -u +%FT%TZ)"
   exit "$status"
 }

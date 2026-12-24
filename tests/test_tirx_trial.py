@@ -96,6 +96,8 @@ class Watching(unittest.TestCase):
             results = Path(directory)
             self.assertIsNone(watch_trial.ending(results))
             (results / 'console.log').write_text('')
+            self.assertIsNone(watch_trial.ending(results))
+            (results / 'exit-node0').write_text('0\n')
             self.assertFalse(watch_trial.ending(results)[0])
             for name in ('driver-result', 'checkpoint-verification'):
                 (results / f'{name}.json').write_text('{"status": "passed"}')
@@ -142,6 +144,7 @@ class Step(unittest.TestCase):
                 self.assertTrue(other.exists())
                 self.assertFalse((local / 'output/checkpoint').exists())
                 self.assertEqual(local.exists(), publish is None, run.stdout + run.stderr)
+                self.assertEqual((root / f'workspace/async-pithtrain/{job}.4/exit-node0').read_text(), '7\n')
                 passed = (root / 'env').read_text()
                 self.assertIn(f'TIRX_WANDB_NAME=t-{job}.4\n', passed)
                 self.assertNotIn('TIRX_CHECKPOINT_ROOT', passed)

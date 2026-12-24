@@ -129,6 +129,8 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       TIRX_WANDB_NAME TIRX_WANDB_OFFLINE TIRX_WANDB_HOST NETRC TIRX_SLOT_CLASS TIRX_DRY_RUN; do
     if [[ -v $name ]]; then environment+=(--env "$name=${!name}"); fi
   done
+  # A dry run has no GPU: keep Enroot's NVIDIA hook from looking for one.
+  if [[ ${TIRX_DRY_RUN:-0} == 1 ]]; then environment+=(--env NVIDIA_VISIBLE_DEVICES=void); fi
   if [[ -v TIRX_RUNTIME_PROBE_OUTPUT ]]; then
     environment+=(--env "TIRX_RUNTIME_PROBE_OUTPUT=$TIRX_RUNTIME_PROBE_OUTPUT")
   fi

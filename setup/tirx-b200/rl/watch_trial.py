@@ -138,8 +138,8 @@ class Watch:
 
 
 def ending(results):
-    """(passed, text) once the trainer node has published its results, else None. Its console is copied last thing."""
-    if not (results / 'console.log').exists():
+    """(passed, text) once the trainer node's step script has ended (trial_step.sh writes exit-node0 last), else None."""
+    if not (results / 'exit-node0').exists():
         return None
     driver, check = read(results / 'driver-result.json'), read(results / 'checkpoint-verification.json')
     passed = bool(driver and driver.get('status') == 'passed' and check and check.get('status') == 'passed')
