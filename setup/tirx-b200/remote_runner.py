@@ -23,7 +23,8 @@ the request as ``device_unavailable`` (device_failure): the service's failure, w
 retries once and never counts as the model's run.
 
 Canary: after a run that timed out, reached its launch deadline or ended by a signal or a CUDA error,
-``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
+``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox: gpu_check.py, and at any doubt
+in it the full check (run_kernel.py --stage canary), which alone can fail the GPU. If that fails, a marker on this host
 makes later run requests check the GPU first and refuse while it still fails; evaluations are not
 affected by the marker.
 """
@@ -31,7 +32,7 @@ affected by the marker.
 import time as _time
 
 LOADED = _time.monotonic()
-TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py')
+TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
 # A run_kernel request with --task-case (manifest task_case) brings the task's public case as well: this
 # file and what it reads, all of which the task's own sandbox shows the model.
 TASK_CASE = 'public_case.py'
@@ -151,6 +152,9 @@ def _user_files(manifest):
 
 READY_SECONDS = 120
 CANARY_SECONDS = 60
+QUICK_CHECK_SECONDS = 10                # gpu_check.py takes well under 1 s
+QUICK_CHECK_OK = 'gpu check ok'         # gpu_check.OK
+MARKED = 'marked unhealthy'
 UNHEALTHY = 'tirx-run-gpu-unhealthy.json'
 # The launcher's device check after go (tool_launcher.DEVICE_LINE, DEVICE_FAILED; spelled out here,
 # test_run_tool requires them to match): the first stdout line after go, before any of the request's
@@ -363,13 +367,32 @@ def _unhealthy_path():
 
 
 def _canary(trusted, marks, reason):
-    """The GPU check; its start, end and ``reason`` are recorded in ``marks``."""
+    """The GPU check; its start, end and ``reason`` are recorded in ``marks``. The quick check can only pass: unless it
+    does, and always for a GPU marked unhealthy, the full check decides and the quick one's end is kept as 'quick'."""
     span = {'reason': reason, 'start': _time.monotonic()}
     marks.setdefault('canaries', []).append(span)
+    quick = None if reason == MARKED else _quick_check(trusted)
+    if quick is not None and quick['ok']:
+        span.update(end=_time.monotonic(), quick=True)
+        return quick
     result, box = _launch(trusted, {}, ['--stage', 'canary', '-'], gpu=True, timeout=CANARY_SECONDS)
     box.close()
     span['end'] = _time.monotonic()
-    return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout']}
+    return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout'],
+            **({'quick': quick} if quick is not None else {})}
+
+
+def _quick_check(trusted):
+    """gpu_check.py's result; 'ok' only for its exit 0 with its line as the whole of what it printed."""
+    import sys
+    try:
+        result, box = _launch(trusted, {}, (), gpu=True, timeout=QUICK_CHECK_SECONDS,
+                              program=(sys.executable, '-I', '/opt/trusted/gpu_check.py'))
+        box.close()
+    except Exception as error:
+        return {'ok': False, 'error': f'{type(error).__name__}: {error}'[:500]}
+    lines = result['stdout'].splitlines()
+    return {**result, 'ok': result['exit_code'] == 0 and len(lines) == 1 and lines[0].startswith(QUICK_CHECK_OK + ';')}
 
 
 def launch_deadline(result, deadline, seconds):
@@ -484,7 +507,7 @@ def run_user(prepared, trusted, manifest, args):
     try:
         marker = _unhealthy_path()
         if marker.exists():
-            check = _canary(trusted, marks, 'marked unhealthy')
+            check = _canary(trusted, marks, MARKED)
             if not check['ok']:
                 return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
                         'canary': check, 'marks': marks}
@@ -650,7 +673,7 @@ def _check_gpu(trusted, marks):
     """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
     marker = _unhealthy_path()
     if marker.exists():
-        check = _canary(trusted, marks, 'marked unhealthy')
+        check = _canary(trusted, marks, MARKED)
         if not check['ok']:
             return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
                     'canary': check, 'returncode': 1, 'stdout': '', 'stderr': '', 'marks': marks}

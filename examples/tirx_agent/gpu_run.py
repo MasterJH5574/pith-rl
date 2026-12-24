@@ -49,7 +49,7 @@ from .kcoral_evaluator import RequestCancelled, precheck_judge
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
            'harness_benchmark_common.py': BASE / 'upstream/benchmark_common.py',
-           'tool_launcher.py': BASE / 'tool_launcher.py'}
+           'tool_launcher.py': BASE / 'tool_launcher.py', 'gpu_check.py': BASE / 'gpu_check.py'}
 # The RL config's "precompile_python" (default false: no part of a request changes). "files" compiles the kernels
 # of the Python files sent with a kcoral_python request in its cpu_only step, "script" also runs the script there
 # until it needs the GPU; the script's compiles under the lease then find them (setup/tirx-b200/precompile.py).
