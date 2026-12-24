@@ -104,6 +104,30 @@ class GateOrderTests(unittest.TestCase):
             self.assertEqual((calls, list(checks)), (['racecheck', 'synccheck'], ['synccheck', 'racecheck']))
             self.assertEqual(checks['synccheck']['failure_kind'], 'checker_findings')
 
+    def test_a_stopped_gate_leaves_the_name_of_the_check_that_ran(self):
+        from .checked_evaluator import _stopped_checks, split_gate_timing
+
+        def stopped(ends_in):
+            read, write = os.pipe()
+
+            def check(path, mode):
+                if mode == ends_in:
+                    raise KeyboardInterrupt
+                return {'source_sha256': 'x', 'failure_kind': 'checker_unsupported'}
+            gate = load_gate(check)
+            gate.MARKS = write
+            with self.assertRaises(KeyboardInterrupt):
+                gate.checks_and_diagnosis('kernel.py')
+            os.close(write)
+            with os.fdopen(read) as stream:
+                rest, marks = split_gate_timing(stream.read() + 'Killed\n')
+            self.assertEqual(rest, 'Killed\n')
+            return _stopped_checks(types.SimpleNamespace(returncode=137, check_marks=list(marks)))
+        self.assertEqual(stopped('racecheck'), {'cpu_checks_stopped': {'unfinished': ['racecheck'], 'not_started': ['synccheck']}})
+        self.assertEqual(stopped('synccheck'), {'cpu_checks_stopped': {'unfinished': ['synccheck'], 'not_started': []}})
+        self.assertEqual(stopped('dump'), {})
+        self.assertEqual(_stopped_checks(types.SimpleNamespace(returncode=137)), {})
+
     def test_a_blocked_racecheck_still_gets_the_compile_diagnosis(self):
         blocked = {'status': 'unsupported', 'failure_kind': 'checker_unsupported', 'report': {'verdict': 'incomplete'}}
         calls = []
@@ -753,12 +777,36 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((report['failure_kind'], failure_credit(report), report['evaluated_by']),
                                  ('correctness', -1., 'gpu'))
                 self.assertEqual(report['cpu_gate_unfinished']['failure_kind'], kind)
+                # Beside it, why the CPU checks did not finish.
+                shown = tool_result(report, 3, None, next_steps='v2')
+                self.assertRegex(shown['details'].pop('cpu_check'), "^The CPU safety check(s|er|er's) ")
                 plain = {**self.WRONG, 'evaluated_by': 'gpu'}
-                self.assertEqual(tool_result(report, 3, None, next_steps='v2'), tool_result(plain, 3, None, next_steps='v2'))
+                self.assertEqual(shown, tool_result(plain, 3, None, next_steps='v2'))
                 # A failure of ours: ungraded and deferrable, as for any candidate.
                 report, _ = await self.evaluate(self.cpu(kind), self.OURS)
                 self.assertEqual((report['failure_kind'], failure_credit(report)), ('gpu_worker_cpu_limit', None))
                 self.assertTrue(deferrable(report))
+
+    async def test_a_gpu_failure_says_which_cpu_check_did_not_finish_and_why(self):
+        # The GQA window episode 12: the gate ran out of memory, and the crash on the GPU was all that evaluate said.
+        from .core import tool_result
+        crash = {**self.WRONG, 'failure_kind': 'gpu_runtime_error', 'error': 'CUDA error: an illegal memory access was encountered'}
+        race = {'unfinished': ['racecheck'], 'not_started': ['synccheck']}
+        sync = {'unfinished': ['synccheck'], 'not_started': []}
+        blocked = {name: {'tool': name, 'failure_kind': 'checker_execution', 'report': {}} for name in ('racecheck', 'synccheck')}
+        for cpu, text in (
+                ({**self.cpu('cpu_check_memory_exceeded'), 'cpu_checks_stopped': race},
+                 'The CPU safety checks ran out of memory while analyzing this kernel. racecheck did not finish. synccheck was not started.'),
+                ({**self.cpu('cpu_check_budget_exceeded'), 'budget_seconds': 70, 'cpu_checks_stopped': sync},
+                 'The CPU safety checks did not finish within their 70 s limit. synccheck did not finish.'),
+                ({**self.cpu('cpu_check_memory_exceeded')}, 'The CPU safety checks ran out of memory while analyzing this kernel.'),
+                ({**self.cpu('checker_execution'), 'cpu_checks': blocked}, 'racecheck and synccheck did not finish.')):
+            with self.subTest(text=text):
+                report, _ = await self.evaluate(cpu, crash)
+                shown = tool_result(report, 2, None, messages='v11', next_steps='v2')
+                self.assertEqual((shown['status'], shown['stage'], shown['details']['cpu_check']), ('failed', 'gpu_run', text))
+                report, _ = await self.evaluate(cpu, self.PASS)
+                self.assertTrue(tool_result(report, 2, None, messages='v11')['message'].endswith('is not scored. ' + text))
 
     async def test_other_gate_outcomes_never_reach_the_gpu(self):
         for kind in ('checker_findings', 'compile_error', 'trace_error', 'source_contract'):
@@ -1117,6 +1165,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             return gate
         report, gates, gpu, _ = await self.evaluate(oom_gate())
         self.assertEqual((report['failure_kind'], report['exit_code'], gates), ('cpu_check_memory_exceeded', 0, 1))
+        self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['synccheck'], 'not_started': []})
         gpu.assert_not_called()
 
     async def test_rustc_killed_by_the_memory_limit_is_ungraded(self):
@@ -1304,6 +1353,25 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         for gates in ((absent(),), (killed_gate(exit_code=134, checks_seconds=50.), absent())):
             with self.assertRaises(SandboxInfrastructureError):
                 await self.evaluate(*gates)
+
+    async def test_a_repeat_does_not_say_that_a_check_the_first_run_reached_was_not_started(self):
+        from .core import tool_result
+        race = 'tirx-gate-timing racecheck_start 1.0\n'
+        sync = race + 'tirx-gate-timing synccheck_start 2.0\n'
+        for repeat, text in (
+                (dict(), 'The CPU safety checker crashed, and its repeat on the same kernel did not finish within its 600 s limit.'),
+                (dict(checks_seconds=80., oom_kills=1),
+                 'The CPU safety checker crashed, and its repeat on the same kernel ran out of memory.'),
+                (dict(exit_code=134, checks_seconds=80.), 'The CPU safety checker crashed twice.')):
+            with self.subTest(text=text):
+                report, _, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244., message=sync + 'Aborted'),
+                                                      killed_gate(message=race + 'Killed', **repeat))
+                self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['racecheck'], 'not_started': []})
+                gpu = {'failure_kind': 'gpu_runtime_error', 'evaluated_by': 'gpu', 'error': 'CUDA error', 'cpu_gate_unfinished': report}
+                self.assertEqual(tool_result(gpu, 2, None, messages='v11')['details']['cpu_check'], text + ' racecheck did not finish.')
+        # A single run that stopped in racecheck did not reach synccheck.
+        report, _, _, _ = await self.evaluate(killed_gate(checks_seconds=80., oom_kills=1, message=race + 'Killed'))
+        self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['racecheck'], 'not_started': ['synccheck']})
 
     async def test_a_crash_then_a_timed_out_repeat_keeps_the_crash(self):
         report, gates, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244.), killed_gate())

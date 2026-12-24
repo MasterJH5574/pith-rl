@@ -24,8 +24,11 @@ from .task_registry import CPU_GATE_MEMORY, CPU_GATE_SECONDS, ESCALATION_SECONDS
 # still growing by 10-44 GB a minute, so twice the memory may rescue none (2026-12-23).
 
 
-# Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
-GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
+# Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND), and cpu_gate.py's at the start of
+# each check (CHECK_MARKS, in the gate's order).
+CHECK_MARKS = {'racecheck_start': 'racecheck', 'synccheck_start': 'synccheck', 'dump_start': None}
+GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done|'
+                              r'racecheck_start|synccheck_start|dump_start) '
                               r'(\d+(?:\.\d+)?)')
 GATE_DURATIONS = {'slurm_step_wait': ('sandbox_enter_start', 'worker_started'),
                   'failed_start': ('sandbox_enter_start', 'start_failed'),
@@ -45,7 +48,7 @@ def split_gate_timing(stderr):
     """
     lines = stderr.splitlines(keepends=True)
     marks, taken = {}, set()
-    for name in ('registry_copy_start', 'registry_copy_done', 'python_start', 'python_done'):
+    for name in ('registry_copy_start', 'registry_copy_done', 'python_start', *CHECK_MARKS, 'python_done'):
         order = reversed(range(len(lines))) if name == 'python_done' else range(len(lines))
         for index in order:
             match = GATE_TIMING_LINE.fullmatch(lines[index].rstrip('\n'))
@@ -167,6 +170,25 @@ class CheckerOutputOverflow(Exception):
     def __init__(self, sizes, stdout, stderr):
         super().__init__('CPU checker output exceeded the capture limit: ' + json.dumps(sizes))
         self.sizes, self.stdout, self.stderr = sizes, stdout, stderr
+
+
+def _stopped_checks(result, repeat=False):
+    """{'cpu_checks_stopped': {'unfinished': [...], 'not_started': [...]}} of a gate run that reached no verdict: the
+    check that its last mark names, or, where the gate ended by itself, those that ran out of memory; {} when unknown.
+    repeat: the repeat of a run that crashed, which may have started a check that this one did not reach."""
+    names = [name for name in CHECK_MARKS.values() if name]
+    if result.returncode == 0:
+        try:
+            checks = json.loads(result.stdout)
+        except ValueError:
+            return {}
+        unfinished = [name for name in names if isinstance(checks.get(name), dict)
+                      and checks[name].get('failure_kind') == 'checker_execution']
+        return {'cpu_checks_stopped': {'unfinished': unfinished, 'not_started': []}} if unfinished else {}
+    begun = [CHECK_MARKS[mark] for mark in getattr(result, 'check_marks', None) or ()]
+    if not begun or begun[-1] is None:
+        return {}
+    return {'cpu_checks_stopped': {'unfinished': begun[-1:], 'not_started': [] if repeat else names[names.index(begun[-1]) + 1:]}}
 
 
 def _checker_crash(result):
@@ -363,7 +385,7 @@ class CheckedEvaluator:
                       'exit_code': 124, 'sha256': source_hash, 'budget_seconds': ESCALATION_SECONDS,
                       'cpu_check_timeouts': [escalation['first_attempt'],
                                              {'attempt': run.name, 'exit_code': 124, **_killed(result)}],
-                      'cpu_gate_escalated': escalation, **self._gate_time(result),
+                      'cpu_gate_escalated': escalation, **self._gate_time(result), **_stopped_checks(result),
                       'error': f'CPU safety analysis exceeded its {ESCALATION_SECONDS} s limit '
                                'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
@@ -378,7 +400,7 @@ class CheckedEvaluator:
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': result.returncode, 'sha256': source_hash, 'memory_limit': CPU_GATE_MEMORY,
-                      **_memory(result), **_oom_kills(result), **self._gate_time(result),
+                      **_memory(result), **_oom_kills(result), **self._gate_time(result), **_stopped_checks(result),
                       'error': 'CPU safety analysis ran out of its memory on these exact bytes; '
                                'GPU numerical evaluation was not run.'}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -404,6 +426,7 @@ class CheckedEvaluator:
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
                           'exit_codes': [first, second], 'sha256': source_hash, **self._gate_time(result),
+                          **_stopped_checks(result, repeat=True),
                           **({'oom_kills': kills} if kills != [None, None] else {}),
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
                                    f'({first}, then {second}); GPU numerical evaluation was not run.'}
@@ -418,7 +441,7 @@ class CheckedEvaluator:
             # names the limit (core.tool_result).
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_execution', 'exit_code': result.returncode,
-                      'error': result.stderr[-2500:], **_cpu_limit(result)}
+                      'error': result.stderr[-2500:], **_cpu_limit(result), **_stopped_checks(result)}
         else:
             checks = json.loads(result.stdout)
             # The gate runs racecheck first and leaves synccheck out after a definite racecheck fault
@@ -502,7 +525,7 @@ class CheckedEvaluator:
                             **_killed(result), **_memory(result), **self._gate_time(result)},
                   **({'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds}
                      if outcome == 'timed_out' else {}),
-                  **self._gate_time(result),
+                  **self._gate_time(result), **_stopped_checks(result, repeat=True),
                   'error': f'CPU safety analysis crashed on these exact bytes and its repeat {then}; '
                            'GPU numerical evaluation was not run.'}
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -566,6 +589,7 @@ class CheckedEvaluator:
                     # wall-clock one: exit 124, which is cpu_check_budget_exceeded.
                     result = subprocess.CompletedProcess([], 124 if killed else code,
                         checked['stdout'].decode(errors='replace'), stderr)
+                    result.check_marks = [name for name in CHECK_MARKS if name in timing]
                     if killed:
                         result.budget_kill = killed
                         timing['budget_kill'] = killed
