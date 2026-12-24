@@ -590,6 +590,9 @@ def kernel_files(root, script):
     return [path for _, path in sorted(found)][:MAX_FILES]
 
 
+TOOLS = None                        # endless_iteration.py, beside the launcher (main)
+
+
 def load(path):
     """The module of a sent file, under its own name so that the files' imports of each other share it."""
     import importlib.util
@@ -599,8 +602,12 @@ def load(path):
         if getattr(known, '__file__', None) == path:
             return known
         name = '_tirx_sent_' + name
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
+    if TOOLS is not None:  # the file's text, not its cached bytecode, as run_kernel.load
+        spec, module = TOOLS.load_text(name, path)
+        TOOLS.import_text(os.path.dirname(path))
+    else:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     sys.path.insert(0, os.path.dirname(path))
     try:
@@ -685,6 +692,12 @@ def main(argv):
     spec = importlib.util.spec_from_file_location('tool_launcher', launcher)
     tool_launcher = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool_launcher)
+    global TOOLS
+    shared = os.path.join(os.path.dirname(launcher), 'endless_iteration.py')
+    if os.path.isfile(shared):
+        spec = importlib.util.spec_from_file_location('endless_iteration', shared)
+        TOOLS = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(TOOLS)
     # As the launcher before go: tvm_ffi's Torch bridge would call cuInit.
     os.environ[tool_launcher.DEFER_BRIDGE] = '1'
     for name in tool_launcher.PRELOAD:

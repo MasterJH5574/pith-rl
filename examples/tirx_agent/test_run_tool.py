@@ -1363,6 +1363,60 @@ print(r.noted_load({path!r}))
                                 r'slow\.py:[45] `(while|pass)')
         self.assertRegex(last, r'^run_kernel: compile: slow\.py was loaded after 1 s and its kernel was being compiled$')
 
+    def test_a_kernel_and_its_helpers_run_from_their_text_not_from_cached_bytecode(self):
+        # Python takes cached bytecode for a source of the same size and whole-second mtime.
+        code = """
+import importlib.util, json, os, sys, traceback, types
+sys.path.insert(0, {directory!r})
+sys.modules['tvm_tirx'] = types.ModuleType('tvm_tirx')
+import run_kernel as r
+from pathlib import Path
+path = Path({path!r})
+if {loader!r} == 'run_kernel':
+    entry, func = r.load(path)
+    r.BESIDE = path.parent
+    print(r.evaluate('mine.VALUE', {{}}, '--show'))
+else:
+    spec = importlib.util.spec_from_file_location('precompile', {precompile!r})
+    p = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(p)
+    p.TOOLS = r.shared()
+    func = p.kernels(p.load(str(path)))[0]
+    print(sys.modules['mine'].VALUE)
+print(func.params, func.body, func.where)
+try:
+    func.fail()
+except ZeroDivisionError as error:
+    print([[f.filename, f.lineno, f.line] for f in traceback.extract_tb(error.__traceback__)][1:])
+"""
+        kernel = ('import mine\nfrom part.inner import SMALL\nimport sys\nclass K:\n    params, body, attrs = {0}, (mine.VALUE, SMALL), 0\n'
+                  '    where = [sys._getframe().f_code.co_filename, sys._getframe().f_lineno]\n    def fail():\n        mine.fail({0})\n'
+                  'k = K\ndel K\n')
+        helper = 'VALUE = {0}\ndef fail(x):\n    return x / 0  # {0}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(os.path.realpath(directory))
+            (root / 'part').mkdir()
+            files = {root / 'kernel.py': kernel, root / 'mine.py': helper, root / 'part/__init__.py': '# {0}\n',
+                     root / 'part/inner.py': 'SMALL = {0}\n'}
+            for value in (2, 8):
+                for path, text in files.items():
+                    path.write_text(text.format(value))
+                    os.utime(path, (1_000_000_000, 1_000_000_000))
+                    if value == 2:
+                        import py_compile
+                        py_compile.compile(str(path), doraise=True)
+            stale = subprocess.run([sys.executable, '-c', 'import mine; print(mine.VALUE)'], cwd=root, capture_output=True, text=True)
+            self.assertEqual(stale.stdout, '2\n')  # what plain Python does
+            source = Path(_module('run_kernel').__file__)
+            for loader in ('run_kernel', 'precompile'):
+                with self.subTest(loader=loader):
+                    done = subprocess.run([sys.executable, '-c', code.format(
+                        directory=str(source.parent), path=str(root / 'kernel.py'), loader=loader,
+                        precompile=str(source.with_name('precompile.py')))], cwd=root, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(done.stdout.splitlines(), [
+                        '8', f"8 (8, 8) ['{root}/kernel.py', 6]",
+                        str([[f'{root}/kernel.py', 8, 'mine.fail(8)'], [f'{root}/mine.py', 3, 'return x / 0  # 8']])], done.stderr)
+
     def test_a_slow_load_names_the_kernels_largest_expression(self):
         # On the GPU machine there is no harness_check.py, and in the sandbox the shared file is sitecustomize.py. --cpu shows
         # each line, and so has it in one of them only.

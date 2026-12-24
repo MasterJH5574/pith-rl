@@ -280,6 +280,49 @@ def checked_expression(frame):
         return None
 
 
+def source_loader():
+    """A loader of Python files that runs their text, never __pycache__'s bytecode, as factory_contract.load_kernel does.
+    Python takes the bytecode for the file's while the size and the whole second of its time match, so a kernel changed within
+    a second at the same length, or restored with its old time, would run as it was before."""
+    from importlib.machinery import SourceFileLoader
+
+    class TextLoader(SourceFileLoader):
+        def get_code(self, fullname):
+            return self.source_to_code(self.get_data(self.path), self.path)
+    return TextLoader
+
+
+def load_text(name, path):
+    """(spec, module) of the Python file path, not yet run: spec.loader.exec_module(module) runs its text."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path, loader=source_loader()(name, str(path)))
+    return spec, importlib.util.module_from_spec(spec)
+
+
+IMPORTED_AS_TEXT = set()
+
+
+def import_text(directory):
+    """From now on, imports of Python files in or below directory run their text (source_loader)."""
+    root = os.path.join(os.path.realpath(directory), '')
+    if root in IMPORTED_AS_TEXT:
+        return
+    from importlib.machinery import EXTENSION_SUFFIXES, SOURCE_SUFFIXES, ExtensionFileLoader, FileFinder
+    finder = FileFinder.path_hook((ExtensionFileLoader, EXTENSION_SUFFIXES), (source_loader(), SOURCE_SUFFIXES))
+
+    def below(entry):
+        return os.path.join(os.path.realpath(entry), '').startswith(root)
+
+    def hook(entry):
+        if not below(entry):
+            raise ImportError('another directory', path=entry)
+        return finder(entry)
+    sys.path_hooks.insert(0, hook)
+    for entry in [entry for entry in sys.path_importer_cache if below(entry)]:
+        del sys.path_importer_cache[entry]
+    IMPORTED_AS_TEXT.add(root)
+
+
 if __name__ == 'sitecustomize':
     try:
         install()

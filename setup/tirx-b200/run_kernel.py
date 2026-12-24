@@ -219,8 +219,12 @@ def load(path, entry=None):
         tools.install()
     import tvm_tirx  # noqa: F401  (the DSLs register their types on import)
     name = 'run_kernel_' + re.sub(r'\W', '_', path.stem)
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
+    if tools:
+        spec, module = tools.load_text(name, path)
+        tools.import_text(path.resolve().parent)  # the files beside it, which it may import
+    else:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     sys.path.insert(0, str(path.resolve().parent))
     try:
@@ -555,10 +559,12 @@ def helpers(expression, values):
 def evaluate(expression, values, what):
     # The names are the expression's globals, not its locals: a lambda or comprehension in it sees
     # only globals, so `np` and the parameters would otherwise be undefined there.
-    path = list(sys.path)
+    path, tools = list(sys.path), shared()
     try:
         if BESIDE is not None:
             sys.path.insert(0, str(BESIDE))
+            if tools:
+                tools.import_text(BESIDE)
         modules = {name: importlib.import_module(name) for name in helpers(expression, values)}
         return eval(expression, {**modules, **namespace(values), '__builtins__': __builtins__})
     except Exception as error:
