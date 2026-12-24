@@ -317,7 +317,8 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                             await environment.artifact()
         self.assertIn('argv, limit = ARTIFACT_ARGV, 1_000_000', Path(enroot_worker.__file__).read_text())
         self.assertEqual(enroot_worker.ARTIFACT_SECONDS, 60)
-        self.assertIn("seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout",
+        self.assertEqual(enroot_worker.REQUEST_SECONDS['artifact'], enroot_worker.ARTIFACT_SECONDS)
+        self.assertIn('seconds = min(args.timeout, REQUEST_SECONDS.get(method, args.timeout))',
                       Path(enroot_worker.__file__).read_text())
         self.assertIn('argv, timeout=seconds, limit=limit,', Path(enroot_worker.__file__).read_text())
 

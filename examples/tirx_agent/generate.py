@@ -857,6 +857,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
+            checked.load_check = getattr(env, 'load_check', None)
             if runner:
                 await run_tool.seed(env, launch_deadline=launch_deadline)
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',

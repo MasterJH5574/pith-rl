@@ -129,6 +129,10 @@ PREBUILT = Path('opt/tirx-numsim-build')
 # (core.read_kernel).
 ARTIFACT_MISSING = 66
 ARTIFACT_SECONDS = 60  # its wall-clock limit; it takes 0.1 s
+# A load that takes longer is left to the CPU gate (load_check.py). Of 2,984 kernels, 99% loaded within 6 s and all within
+# 82 s; an iteration that never ends reaches the load's memory limit (harness_check.TRACE_BYTES) after about 55 s.
+LOAD_CHECK_SECONDS = 90
+REQUEST_SECONDS = {'artifact': ARTIFACT_SECONDS, 'load_check': LOAD_CHECK_SECONDS}
 ARTIFACT_ARGV = ['/bin/sh', '-c', 'p=$(readlink -f /workspace/kernel.py) && '
                  'case $p in /proc/*|/sys/*|/dev/*) false;; esac && test -f "$p" && test -r "$p" && cat "$p"; '
                  f's=$?; test $s = 1 && exit {ARTIFACT_MISSING}; exit $s']
@@ -1377,13 +1381,16 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             elif method == 'cpu_gate':
                 argv = ['/bin/sh', '-c', GATE_COMMAND]
                 limit = 1_000_000
+            elif method == 'load_check':  # from /, where no file of the model can be imported
+                argv = ['/usr/bin/env', '-C', '/', '/opt/venv/bin/python', '-c', (SPEC_ROOT / 'load_check.py').read_text()]
+                limit = 1_000_000
             else:
                 raise ValueError('Unknown RPC method')
             # The CPU time of the request's processes, as judge_prepare reports it: each process runs
             # under RLIMIT_CPU (enroot_entry.py), so a kill at that limit is told apart from other kills
             # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request
-            # but the kernel's read.
-            seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout
+            # but those of REQUEST_SECONDS.
+            seconds = min(args.timeout, REQUEST_SECONDS.get(method, args.timeout))
             cpu_seconds = cpu_time_limit(method, seconds, allotted_cpus)
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()

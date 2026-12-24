@@ -241,6 +241,8 @@ class CheckedEvaluator:
         self.count = 0
         self.cpu_cache = {}
         self.cpu_gate_times = {}  # sha256 -> the cpu_gate_time of the gate run that cleared those bytes
+        # The episode sandbox's load_check(source) (EnrootEnvironment), set once that sandbox is open; None: the gate only.
+        self.load_check = None
         self.gate_runs = []  # the CPU gate runs since the last report (cpu_gate_runs)
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         self.task = task
@@ -335,7 +337,7 @@ class CheckedEvaluator:
             report = {**copy.deepcopy(report), 'cpu_checks_reused_from': original}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        result = await self._run_cpu_gate(source, stem)
+        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
         run, escalation = stem, None  # run: the files of the gate run whose result is used
         if result.returncode == 124:
             # The bytes exceed the budget: run the same checks again with the resources an
@@ -461,6 +463,32 @@ class CheckedEvaluator:
         report.update(self._gate_time(result))
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
+
+    async def _load_failure(self, source, source_hash, stem):
+        """The CPU gate's result for a kernel that breaks a source rule or does not load, found in the episode's own
+        sandbox before the gate waits for free CPUs (load_check.py); None for any other kernel, which the gate checks."""
+        if self.load_check is None:
+            return None
+        started = time.time()
+        stdout = await self.load_check(source)
+        seconds = time.time() - started
+        try:
+            checks = json.loads(stdout or '{}')
+            race = checks['racecheck']
+            if (set(checks) != {'racecheck'} or race['source_sha256'] != source_hash
+                    or race['failure_kind'] not in ('source_contract', 'trace_error')):
+                return None
+        except (ValueError, KeyError, TypeError):
+            return None
+        result = subprocess.CompletedProcess([], 0, stdout, '')
+        result.gate_seconds, result.limit_seconds = seconds, self.cpu_gate_seconds
+        durations = {'checks': round(seconds, 3), 'total': round(seconds, 3)}
+        self.gate_runs.append({'attempt': stem.name, **durations})
+        stem.with_suffix('.stdout').write_text(stdout)
+        stem.with_suffix('.stderr').write_text('')
+        stem.with_suffix('.timing.json').write_text(json.dumps(
+            {'call_start': started, 'load_check': True, 'durations': durations}, indent=2))
+        return result
 
     def _ungraded_retry(self, stem, source_hash, result, first, outcome):
         """The ungraded report of a gate whose first run crashed (first) and whose repeat gave no verdict
