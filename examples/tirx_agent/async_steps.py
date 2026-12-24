@@ -43,6 +43,17 @@ GROUP_SIZE = 20
 # Groups the worker may keep in flight. Two is what the two-node layout's sandbox slots (24 per
 # node, at 4 CPUs and a sandbox_memory of 16g) and one TP8 engine carry; more needs another node.
 MAX_GROUPS_IN_FLIGHT = 2
+# The PithTrain trainer's training.sequence_length (pithtrain_config.py), here so that the launch can check it
+# before anything starts. A multiple of 2 x cp_size.
+SEQUENCE_LENGTH = 32768
+
+
+def require_training_context(context, sequence_length=SEQUENCE_LENGTH):
+    """Refuse a training run whose episodes' context is not the length the trainer is set up for."""
+    if context != sequence_length:
+        raise ValueError(f'The RL config\'s context_tokens is {context}, but the trainer\'s sequence_length is '
+                         f'{sequence_length} (examples/tirx_agent/pithtrain_config.py). Train with a config of '
+                         f'{sequence_length} context tokens and its own prompt data (prepare_data.py)')
 
 
 def step_output(output, num_rollout, rollout_id):

@@ -40,34 +40,9 @@ export TIRX_CONTEXT_REPLAY_RESULT=${1:?Supply a passed PithTrain broad-replay re
 export TIRX_PITHTRAIN_LOAD=$(readlink -f "${2:?Supply the step-0 DCP root (holding torch-dcp/)}")
 node=${SLURM_NODEID:?}
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
-RL_REPO=$PWD
-# The venv may be a symlink to another checkout's (a scratch copy of the repo): mount its real path.
-VENV=$(readlink -f "$RL_REPO/.venv-pithtrain")
-PITHTRAIN_DIR=$(python3 -c "import json;print(json.load(open('$VENV/environment-versions.json'))['pithtrain_dir'])")
-BASE_PYTHON=$(dirname "$(dirname "$(dirname "$(readlink -f "$VENV/bin/python")")")")
-export TIRX_PITHTRAIN_SRC=${TIRX_PITHTRAIN_SRC:-$PITHTRAIN_DIR}
-CONTROLLER_WORKSPACE=$(sed -n 's#^home = \(.*/workspace\)/.*#\1#p' workspace/runtime/controller-venv/pyvenv.cfg)
-export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
-[[ $VENV == "$RL_REPO"/* ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$VENV"
-export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
-export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
-export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
 export TIRX_RUN_SCRIPT=${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}
-source setup/tirx-b200/rl/node_local_output.sh \
+source setup/tirx-b200/rl/launch_env.sh \
   "$PWD/${TIRX_RESULTS_ROOT:-workspace/one-step-pithtrain}/$SLURM_JOB_ID.$SLURM_STEP_ID"
-export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
-# The executor the run copies and localizes: the validated one unless an arm names a validated candidate.
-export TIRX_SOURCE_EXECUTOR=${TIRX_SOURCE_EXECUTOR:-$TIRX_RL_RUNTIME/tirx-enroot/validated/executor.json}
-# The task runtime and the default RL config come from the executor's own directory (a validated
-# candidate holds all three), so a candidate image is never paired with the live runtime's ID.
-executor_dir=$(dirname -- "$(readlink -f -- "$TIRX_SOURCE_EXECUTOR")")
-[[ -e $executor_dir/task-runtime.json ]] || executor_dir=$TIRX_RL_RUNTIME/tirx-enroot/validated
-export TIRX_TASK_RUNTIME="$executor_dir/task-runtime.json"
-export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$executor_dir/config.json}
-export TIRX_KCORAL_KEY="$PWD/workspace/ssh/kcoral"
-export TIRX_KCORAL_KNOWN_HOSTS="$PWD/workspace/ssh/known_hosts"
-export PITH_TIRX_JUDGE_WAIT_SECONDS=${PITH_TIRX_JUDGE_WAIT_SECONDS:-3600}
-export OMP_NUM_THREADS=6
 step_nodes=${TIRX_STEP_NODES:-$(scontrol show hostnames "$SLURM_STEP_NODELIST" | paste -sd,)}
 export TIRX_STEP_NODES=$step_nodes
 IFS=, read -r -a step_nodes <<< "$step_nodes"
@@ -110,8 +85,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import socket
-import subprocess
+import sys
 
 sources = [*Path('setup/tirx-b200').glob('*.py'), *Path('examples/tirx_agent').glob('*.py'),
            *Path('setup/tirx-b200/rl').glob('*.py'), *Path('setup/tirx-b200/rl').glob('*.sh'),
@@ -123,41 +97,15 @@ report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
 if (report.get('kind') != 'group_replay'
         and (report.get('status') != 'passed' or len(report.get('contexts', [])) != 3)):
     raise RuntimeError('PithTrain broad replay has not passed')
-verification = json.loads(Path('workspace/runtime/checkpoint-verification.json').read_text())
-if verification['status'] != 'passed' or verification['checkpoint'] != os.environ['TIRX_HF_CHECKPOINT']:
-    raise RuntimeError('Exact checkpoint is not verified')
 if not Path(os.environ['TIRX_PITHTRAIN_LOAD'], 'torch-dcp', '00000000').is_dir():
     raise RuntimeError('Missing the step-0 DCP checkpoint')
-devices = subprocess.check_output(['nvidia-smi', '--query-gpu=uuid', '--format=csv,noheader'], text=True).split()
-if len(devices) != 8:
-    raise RuntimeError(f'Expected eight assigned GPUs, got {devices}')
-if subprocess.check_output(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid', '--format=csv,noheader'], text=True).strip():
-    raise RuntimeError('Assigned GPUs are already in use')
-runtime = json.loads(Path(os.environ['TIRX_SOURCE_EXECUTOR']).read_text())
-for name, expected in runtime['execution_sha256'].items():
-    if hashlib.sha256((Path('examples/tirx_agent') / name).read_bytes()).hexdigest() != expected:
-        raise RuntimeError('Validated executor changed: ' + name)
-for task in runtime['tasks'].values():
-    root = Path(task['rootfs'])
-    if root.with_name(root.name + '.image-sha256').read_text().strip() != task['source_image'].removeprefix('sha256:'):
-        raise RuntimeError('Task rootfs identity mismatch')
-    task['node'] = socket.gethostname()
-runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
-# Sandboxes read a verified node-local extraction of the same image, at one path on every node, not the shared one.
-import sys
 sys.path.insert(0, 'setup/tirx-b200/rl')
-from localize_rootfs import cpu_model, localize
-import sandbox_memory
-import sandbox_widths
-# Where sandbox steps go (environment.make_environment): the nodes with slots, node 0 first.
-nodes = [{'node': node, 'slots': int(slots), 'state_directory': runtime['state_directory']} for node, slots in
-         zip(os.environ['TIRX_STEP_NODES'].split(','), os.environ['TIRX_SANDBOX_SLOTS'].split(',')) if int(slots)]
-print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
-print('Sandbox CPUs:', sandbox_widths.apply(runtime, os.environ), flush=True)
-runtime['placement'] = {'nodes': nodes}
-print('Sandbox placement:', json.dumps(nodes), flush=True)
-print('Sandbox memory:', json.dumps(sandbox_memory.check(nodes, os.environ)), flush=True)
-Path(os.environ['TIRX_ENROOT_CONFIG']).write_text(json.dumps(runtime, indent=2))
+from examples.tirx_agent.async_steps import require_training_context
+from prepare_launch import prepare
+require_training_context(json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())['context_tokens'])
+# The nodes with sandbox slots, node 0 first.
+devices = prepare([(node, int(slots)) for node, slots in
+                   zip(os.environ['TIRX_STEP_NODES'].split(','), os.environ['TIRX_SANDBOX_SLOTS'].split(','))])
 print('Verified checkpoint, PithTrain replay gate, step-0 DCP and eight idle GPUs:', devices, flush=True)
 PY
 echo "Ray head $TIRX_RAY_ADDRESS"

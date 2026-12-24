@@ -67,6 +67,9 @@ else:
     elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
         raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
 pithtrain = args.train_backend == 'pithtrain'
+if pithtrain:
+    from examples.tirx_agent.async_steps import require_training_context
+    require_training_context(args.rollout_max_context_len, args.pithtrain.training.sequence_length)
 # Under slime's rollout correction (--use-tis) both arms take the frozen trainer's old log-probs and
 # correct the train/inference gap with the TIS weights; SGLang's would count that gap twice.
 if args.normalize_advantages or args.use_rollout_logprobs or not args.use_tis:
