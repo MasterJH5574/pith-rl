@@ -105,6 +105,20 @@
       "sha256": "ec7070e1412285b13e26d84fc11042b99c26f2b1752bbc639aa4f2adff5b845b",
       "latency_ms": 0.41227250000000004,
       "latency_source": "v12r-g7c12-lc128 5474515.949 group-0-episode-15: median of the final rechecks of 8fc03f12, the same kernel with its comments"
+    },
+    "gqa_varlen_prefill__start_slow_03325cde": {
+      "task": "gqa_varlen_prefill",
+      "rung": "slow",
+      "sha256": "03325cde209fb79aa78c273212dec4d20af4c6ac6d7a71691e88950ce875d5bb",
+      "latency_ms": 0.98323975,
+      "latency_source": "calibrate_registry_task.sh --kernel, 5483315.2246 (slow): median of 4 judge runs of this file"
+    },
+    "gqa_varlen_prefill__start_median_bbe72a43": {
+      "task": "gqa_varlen_prefill",
+      "rung": "median",
+      "sha256": "bbe72a4308c35ae1a99d61cf3b3e4f108b334a4a91b7ec657a15e8df626456e7",
+      "latency_ms": 0.27733575,
+      "latency_source": "calibrate_registry_task.sh --kernel, 5483315.2246 (median): median of 4 judge runs of this file"
     }
   }
 }
