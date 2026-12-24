@@ -259,6 +259,9 @@ BARRIER_SEEN = {event: (re.compile(pattern.replace('BARRIER', BARRIER_ID).replac
      '{op1} uses {barrier} for phase {h} ({what}). The checker found no synchronization that orders the wait for '
      'phase {g} before this use.'),
 )}
+# mbarrier waits compare the phase's parity: once phases g and g+1 are complete, a wait for g reads as one for g+2. Single-stage
+# pipelines of an MXFP8 run waited so at their end, and the models took it for a limit of the checker.
+OVERTAKEN_NEXT = ' If phase {h} completes first, this wait returns only after phase {next} has completed too.'
 BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
 REPORTED = 'The checker reported: {message}'
 # The fact comes first: NVFP4 episodes 2 and 9 read "gives no verdict" and evaluated a kernel that then hung on the GPU.
@@ -863,7 +866,9 @@ def _barrier_seen(record):
     warps = facts['warps'] or [{'warp': None, 'place': None}]
     numbers = {k: BARRIER_USES.get(v, v) for k, v in facts['numbers'].items()}
     return _sentence(BARRIER_SEEN[facts['event']][1].format(
-        barrier=_barrier_name(facts['barrier'], set()), op1=_warp(warps[0]), op2=_warp(warps[-1]), **numbers), warps, record)
+        barrier=_barrier_name(facts['barrier'], set()), op1=_warp(warps[0]), op2=_warp(warps[-1]), **numbers) + (
+            OVERTAKEN_NEXT.format(h=numbers['h'], next=int(numbers['h']) + 1)
+            if facts['event'] == 'wait overtaken' and int(numbers['h']) == int(numbers['g']) + 1 else ''), warps, record)
 
 
 def _access_seen(record):

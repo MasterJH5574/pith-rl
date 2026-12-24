@@ -29,7 +29,8 @@ SEEN = {
     'overtaken wait': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 5 at kernel.py:524 '
                       '`line_524 = 524` (called from kernel.py:583) waits for phase 0 of the mbarrier at shared-memory '
                       'byte 211112 of CTA 0. The checker found nothing that keeps phase 1, which warp 0 at kernel.py:477 '
-                      '`line_477 = 477` signals, from completing before this wait returns. ',
+                      '`line_477 = 477` signals, from completing before this wait returns. If phase 1 completes first, this wait returns only after '
+                      'phase 2 has completed too. ',
     'phase value': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 32 at kernel.py:114 '
                    '`line_114 = 114` waits on the mbarrier at shared-memory byte 8192 of CTA 4 with phase value 2. The '
                    'checker accepts only 0 or 1. ',
