@@ -19,6 +19,8 @@ def gemm(A: T.Tensor((8,8), "bfloat16"), B: T.Tensor((8,8), "bfloat16"), C: T.Te
     for j in T.serial(2):
         C[(t*2+j)//8,(t*2+j)%8] = s[((t+16)%32)*2+j]
 '''
+# The same kernel with the gemm task's buffers: the checks of the task's kernel refuse others (harness_check.check_declared).
+TASK_SOURCE = SOURCE.replace('(8,8)', '(128,128)')
 
 class SplitRuntimeTests(unittest.TestCase):
     def run_check(self, source, tool):
@@ -29,23 +31,30 @@ class SplitRuntimeTests(unittest.TestCase):
     def test_vectorized_shared_handoff(self):
         for tool in ('synccheck','racecheck'):
             with self.subTest(tool=tool):
-                r=self.run_check(SOURCE,tool)
+                r=self.run_check(TASK_SOURCE,tool)
                 self.assertEqual(r['status'],'passed',r)
 
+    def test_other_buffers_than_the_tasks_are_refused(self):
+        for tool in ('synccheck','racecheck'):
+            with self.subTest(tool=tool):
+                r=self.run_check(SOURCE,tool)
+                self.assertEqual(r['failure_kind'],'trace_error',r)
+                self.assertIn('this kernel declares bfloat16 of shape [8, 8]',r['error'])
+
     def test_race_is_not_clean(self):
-        r=self.run_check(SOURCE.replace('    T.cuda.cta_sync()\n',''),'racecheck')
+        r=self.run_check(TASK_SOURCE.replace('    T.cuda.cta_sync()\n',''),'racecheck')
         self.assertEqual(r['failure_kind'],'checker_findings',r)
 
     def test_divergent_barrier_is_not_clean(self):
-        r=self.run_check(SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'),'synccheck')
+        r=self.run_check(TASK_SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'),'synccheck')
         self.assertEqual(r['failure_kind'],'checker_findings',r)
 
     def test_out_of_bounds_is_not_clean(self):
-        r=self.run_check(SOURCE.replace('s[t*2+j] =','s[t*2+j+64] ='),'racecheck')
+        r=self.run_check(TASK_SOURCE.replace('s[t*2+j] =','s[t*2+j+64] ='),'racecheck')
         self.assertEqual(r['failure_kind'],'checker_findings',r)
 
     def test_bad_api_reports_trace_error(self):
-        r=self.run_check(SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),'synccheck')
+        r=self.run_check(TASK_SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),'synccheck')
         self.assertEqual(r['failure_kind'],'trace_error',r)
         self.assertIn('no_such_operation',r['error'])
 
