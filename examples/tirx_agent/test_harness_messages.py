@@ -660,6 +660,74 @@ class If:
             self.assertIsNone(tool.past_parameters(error.format(65, 66), inputs))
             self.assertIsNone(tool.past_parameters('another error', inputs))
 
+    def test_an_access_outside_a_buffer_fails_the_models_own_numsim(self):
+        import numpy as np
+        start = 'NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 762 failed: '
+        past = start + ('out-of-bounds access: buffer physical_pointer: pointer byte range [1048576, 1048578) exceeds 1048576 bytes '
+                        'on lane 1')
+
+        def check(tool, error, own=True, mode='numsim'):
+            params = [types.SimpleNamespace(name='Q', dtype='uint8', shape=(1 << 20,))]
+            stop = mock.Mock(side_effect=RuntimeError(error))
+            quiet = {name: mock.DEFAULT for name in ('validate', 'check_declared', 'check_expression_size', 'note_warnings',
+                                                     'note_mbarriers', 'refuse_uncompilable', 'with_target_arch')}
+            with tempfile.TemporaryDirectory() as directory, mock.patch.multiple(tool, **quiet), \
+                    mock.patch.object(tool, 'bounded_load', return_value=types.SimpleNamespace(params=params)), \
+                    mock.patch.object(tool, 'static_shape', lambda param, *_: param.shape), \
+                    mock.patch.object(tool, 'storage_dtype', np.dtype), mock.patch.object(tool, 'checked_loop_form', stop), \
+                    mock.patch.object(tool, 'WARNINGS', [] if own else None), \
+                    mock.patch.dict(sys.modules, {'tirx_harness': mock.MagicMock(), 'tirx_harness.numsim': types.SimpleNamespace(
+                        UnsupportedTIRxError=type('Unsupported', (Exception,), {}))}):
+                path = Path(directory) / 'kernel.py'
+                path.write_text('x = 1\n')
+                return tool.check_registry_task(path, mode, {'entry': 'k', 'parameters': ['Q']})
+        with self.tool() as tool:
+            result = check(tool, past)
+            self.assertEqual((result['status'], result['failure_kind'], result['stage']), ('failed', 'out_of_bounds', 'numsim'))
+            shown = tool.one_shape(tool.with_where(tool.with_next_steps(tool.with_facts(result, '')), ''))
+            self.assertEqual((shown['status'], shown['next_step']), ('failed', tool.NEXT_STEPS['out_of_bounds']))
+            self.assertIn('If the buffer is a parameter, it is one with exactly 1048576 bytes: Q.', shown['error'])
+            self.assertNotIn('did not reach a verdict', json.dumps(shown))
+            probe = {'tool': 'probe', 'status': 'failed', 'stage': 'numsim', 'failure_kind': 'out_of_bounds',
+                     'report': {'ok': False, 'steps': {'numsim': result}}}
+            probe = tool.one_shape(tool.with_where(tool.with_next_steps(tool.with_facts(probe, '')), ''))
+            self.assertEqual(probe['status'], 'failed')
+            self.assertNotIn('verdict', json.dumps(probe))
+            outside = 'out-of-bounds access: '
+            for error in ('buffer K: pointer byte range [96, 100) exceeds 64 bytes on lane 0',
+                          'buffer physical_pointer: negative physical pointer byte offset -130304 on lane 0',
+                          'shared physical byte range [64, 68) exceeds allocation 64 bytes on lane 0',
+                          'remote shared physical byte range [64, 68) exceeds allocation 64 bytes on lane 0',
+                          'shared physical byte range [64, 68) exceeds allocation 64 bytes on target CTA 1 lane 0'):
+                self.assertEqual(check(tool, start + outside + error)['failure_kind'], 'out_of_bounds')
+            # Measured from the array that the access names: proven for a parameter; in shared memory a neighbour can be there.
+            elements = 'buffer element 16 (4 bytes) is outside 64 bytes on lane 3', 'negative buffer index -1 on lane 7'
+            for error in (*elements,
+                          'runtime physical byte range [64, 68) is outside 64 bytes on lane 0',
+                          'copy_async source index -4 is negative on lane 0', 'copy_async destination index -4 is negative on lane 0'):
+                self.assertEqual(check(tool, start + outside + 'buffer Q: ' + error)['failure_kind'], 'out_of_bounds')
+                for buffer in ('', 'buffer physical_pointer: ', 'buffer keys: '):
+                    other = check(tool, start + outside + buffer + error)
+                    self.assertEqual(other['failure_kind'], 'checker_execution')
+                    self.assertTrue(other['error'].endswith('\n' + tool.PERHAPS_SHARED))
+                    # A kernel that indexes no shared memory by element, as every txl kernel: a thread's own array.
+                    with mock.patch.object(tool, 'indexes_shared', lambda func: False):
+                        self.assertEqual(check(tool, start + outside + buffer + error)['failure_kind'],
+                                         'out_of_bounds' if error in elements else 'checker_execution')
+            for found, expected in (([], False), ([('buffer_load', 'global'), ('func_call', None)], False),
+                                    ([('buffer_load', 'global'), ('buffer_store', 'shared.dyn')], True), ([('tile_op', None)], True)):
+                report = types.SimpleNamespace(violations=[types.SimpleNamespace(kind=kind, scope=scope) for kind, scope in found])
+                ir = types.SimpleNamespace(inspect_low_level_ir=lambda func, report=report: report)
+                with mock.patch.dict(sys.modules, {'tirx_kernels': mock.MagicMock(), 'tirx_kernels.tirx_lite': mock.MagicMock(),
+                                                   'tirx_kernels.tirx_lite.low_level_ir': ir}):
+                    self.assertEqual(tool.indexes_shared(None), expected)
+            # Which access this is, the engine does not settle; and what evaluate's checks give stays as it was.
+            view = 'out-of-bounds access: pointer byte range [64, 68) is outside tvm_access_ptr range [0, 64) on lane 0'
+            shared = ("out-of-bounds access: raw shared address 70000 (lane 0) exceeds allocation or does not name a declared shared-memory "
+                      "view: the CTA's shared memory is bytes [0, 64) and the address is 69936 bytes past its end")
+            for other in (check(tool, start + view), check(tool, start + shared), check(tool, past, own=False), check(tool, past, mode='racecheck')):
+                self.assertEqual(other['failure_kind'], 'checker_execution')
+
     def test_the_lines_of_a_tensor_memory_access_are_named(self):
         error = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 16 failed: synchronization error: collective '
                  'tcgen05.access[op=0]@cta[2]#path=[] publication failed: TMEM access columns [24944, 24948) are outside [0, 512)')
@@ -685,6 +753,7 @@ class If:
                     ('with if_(a() and True):\n    pass', '`and`'), ('x = f(not a())', '`not`'),
                     ('with if_(a()\n         or not True):\n    pass', '`or` and `not`'),
                     ('if a() and True:\n    pass', None), ('with if_(a()):\n    b = c and d', None),
+                    ('for x in f(not a()):\n    b = c and d', '`not`'), ('for x in f(a()):\n    b = c and d', None),
                     ('x = 1 if a() and True else 2', None), ('y = a()', None)):
                 source = f'def a():\n    raise ValueError(MESSAGE)\n{statement}\n'
                 path.write_text(source)
@@ -695,7 +764,6 @@ class If:
                     with mock.patch.object(tool, 'kernel_frames', lambda exc, path: [(3, '<module>')]):
                         shown = tool.explain_trace(source, error, path)
                 with self.subTest(statement):
-                    ('for x in f(not a()):\n    b = c and d', '`not`'), ('for x in f(a()):\n    b = c and d', None),
                     self.assertTrue(shown.endswith(said.format(operators) if operators else message), shown)
 
     def test_a_misaligned_tensor_is_not_called_no_evidence_of_a_wrong_result(self):

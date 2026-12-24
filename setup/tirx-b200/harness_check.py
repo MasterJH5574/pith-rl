@@ -380,6 +380,8 @@ NEXT_STEPS = {
     'checker_findings': 'The check failed because a finding proves a defect in the kernel.',
     'checker_execution': 'The check reached no verdict: it neither clears the kernel nor proves a defect.',
     'missing_file': NO_FILE_STEP,
+    'out_of_bounds': "On the inputs of this case the kernel accessed memory outside a parameter, a thread's own array or the "
+                     "CTA's shared memory, which is an error in the kernel. numsim stopped there and compared no outputs.",
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
                           'for each output, the failed elements per axis, a sample of them and, in still_initial, how '
                           'many of them have the same value as before the launch. numsim is a test you can use, on one '
@@ -2295,6 +2297,43 @@ def past_parameters(error, inputs):
     return PAST_PARAMETERS.format(size=found[1], names=', '.join(names)) if names else None
 
 
+# numsim's errors for an access outside a buffer, which prove it on the inputs of its case. These are measured on the whole
+# memory: a pointer counts from the start of its parameter, or of the CTA's shared memory whichever array it was formed from
+# (engine-rs operand.rs canonicalize_pointer_buffer), so a step from one shared array into its neighbour gives none of them.
+OUTSIDE_MEMORY = re.compile(
+    r'out-of-bounds access: (?:buffer [^\s:]+: )?(?:pointer byte range \[\d+, \d+\) exceeds \d+ bytes'
+    r'|negative physical pointer byte offset -\d+|(?:remote )?shared physical byte range \[\d+, \d+\) exceeds allocation \d+ bytes(?: on target CTA \d+)?)(?: on)? lane \d+')
+# These are measured from the array that the access names. In shared memory the address can be inside a neighbour from the
+# same pool, which the GPU allows, so they prove an error only for an array that the message names as a parameter, and for
+# an element where the kernel reads and writes none of shared memory by index: the array is then thread-local or a parameter.
+OUTSIDE_AN_ARRAY = re.compile(
+    r'out-of-bounds access: (?:buffer (?P<name>[^\s:]+): )?(?:(?P<element>buffer element \d+ \(\d+ bytes\) is outside \d+ bytes'
+    r'|negative buffer index -\d+)|runtime physical byte range \[\d+, \d+\) is outside \d+ bytes'
+    r'|copy_async (?:source|destination) index -\d+ is negative) on lane \d+')
+PERHAPS_SHARED = ('The access is outside the array it was addressed from. The error does not say that this array is a parameter; if it '
+                  "is a shared-memory array, the address can still be inside the CTA's shared memory.")
+
+
+def indexes_shared(func):
+    """Whether the kernel can read or write shared memory by element index, itself or in a tile operation, neither of which
+    a txl kernel may; True when unknown."""
+    try:
+        from tirx_kernels.tirx_lite.low_level_ir import inspect_low_level_ir
+        return any(finding.kind == 'tile_op' or str(finding.scope).startswith('shared')
+                   for finding in inspect_low_level_ir(func).violations)
+    except Exception:
+        return True
+
+
+def outside_access(error, inputs, func):
+    """(whether numsim's error proves an access outside a parameter or outside the CTA's shared memory, PERHAPS_SHARED for
+    one that it does not prove, else None)."""
+    array = OUTSIDE_AN_ARRAY.search(error)
+    proven = OUTSIDE_MEMORY.search(error) is not None or array is not None and (
+        array['name'] in inputs or array['element'] is not None and not indexes_shared(func))
+    return proven, PERHAPS_SHARED if array and not proven else None
+
+
 def check_registry_task(path, mode, spec):
     """One check of a kernel: the task's entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
@@ -2336,8 +2375,14 @@ def check_registry_task(path, mode, spec):
         return {**diagnostic(result), **result}
     except Exception as exc:
         said = explain(source, entry, parameters, stage, exc, path=path)
-        past = past_parameters(str(exc), inputs) if mode == 'numsim' and stage == 'checker_execution' else None
-        return with_checked_inputs(failure(identity, stage, exc, f'{said}\n{past}' if past else said), exc)
+        proven, note = False, None
+        if mode == 'numsim' and stage == 'checker_execution':
+            proven, note = outside_access(str(exc), inputs, func)
+            note = note or past_parameters(str(exc), inputs)
+        result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said), exc)
+        if proven and WARNINGS is not None:  # only the model's own check: no evaluation runs numsim
+            result.update(stage=mode, failure_kind='out_of_bounds')
+        return result
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
