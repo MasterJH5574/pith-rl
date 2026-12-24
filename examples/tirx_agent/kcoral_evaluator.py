@@ -143,15 +143,64 @@ class EvaluationInfrastructureError(RuntimeError):
     pass
 
 
-def printed_report(text, step):
-    """The report a finished worker printed. One that cannot be read is our failure, never the kernel's."""
+# A worker that ended well (exit 0) and printed no report that can be read (printed_report): no verdict or timing was
+# seen. It costs that evaluation alone: the identical request is repeated once, and then the candidate stays ungraded.
+UNREADABLE = 'gpu_worker_unreadable'
+UNREADABLE_RETRIES = 1
+# So many different kernels left so, with no measure's report read in between, are a broken worker, which stops the run
+# (note_unreadable): else every episode would end ungraded without anyone noticing.
+UNREADABLE_KERNELS = 3
+# The phase of an unreadable build report. The kernel's own Python runs in that step, so, as in the measure's candidate_*
+# phases, the kernel may be what spoiled it: not measured again at the episode's end (deferred_remeasure.deferrable).
+BUILD_PHASE = 'candidate_build'
+REPORT_FIELDS = {'task_id', 'sha256', 'reference_sha256', 'compiler_version', 'correct', 'eligible',
+                 'numerically_correct', 'failure_kind'}
+
+
+def printed_report(text):
+    """The report a finished worker printed, or None when it cannot be read as a whole one: every report has
+    REPORT_FIELDS, and one without a failure_kind is a pass, or a timing alone, with its times. Whose it is
+    (_check_identity) is another question: a whole report of another source or device is not unreadable."""
     try:
         report = json.loads(text)
-    except ValueError:
-        report = None
-    if not isinstance(report, dict):
-        raise EvaluationInfrastructureError(f'The {step} worker printed no readable report: {text[:300]!r}')
-    return report
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(report, dict) or not REPORT_FIELDS <= set(report):
+        return None
+    if not isinstance(report['correct'], bool) or not isinstance(report['eligible'], bool):
+        return None
+    if report['failure_kind'] is not None:
+        return report if isinstance(report['failure_kind'], str) and not report['correct'] else None
+    passed = report['correct'] and report['eligible'] and report['numerically_correct'] is True
+    latency, samples = report.get('latency_ms'), report.get('candidate_samples_ms')
+    timed = isinstance(latency, float) and math.isfinite(latency) and isinstance(samples, list) and samples
+    return report if timed and (passed or report.get('timing_only') is True) else None
+
+
+PREPARED = {'prepared': True}
+
+
+def build_report(text):
+    """What a finished build printed: PREPARED, or the report of a kernel that failed there; None: unreadable."""
+    try:
+        if json.loads(text) == PREPARED:
+            return PREPARED
+    except (ValueError, RecursionError):
+        return None
+    report = printed_report(text)
+    return report if report is not None and report['failure_kind'] is not None else None
+
+
+_unreadable_kernels = set()  # sha256 of the kernels left unreadable since the last report read, in this run's process
+
+
+def note_unreadable(digest):
+    """Count a kernel whose report stayed unreadable after its repeat; raise at UNREADABLE_KERNELS of them."""
+    _unreadable_kernels.add(digest)
+    if len(_unreadable_kernels) >= UNREADABLE_KERNELS:
+        raise EvaluationInfrastructureError(
+            f'{len(_unreadable_kernels)} different kernels in a row got no readable report, also when repeated; the '
+            f'evaluation worker is likely broken: {", ".join(sorted(k[:12] for k in _unreadable_kernels))}')
 
 
 JUDGE_BUSY = 'kcoral is busy; retry when idle'
@@ -422,7 +471,7 @@ WORKER_TIMEOUT = 'gpu_worker_timeout'
 # or failed its check after it.
 WORKER_RETRIED = {**{kind: 'worker_kill_retries' for kind in WORKER_KILLED},
                   WORKER_TEARDOWN: 'worker_teardown_retries', WORKER_TIMEOUT: 'worker_timeout_retries',
-                  DEADLINE_KIND: 'kernel_deadline_retries'}
+                  DEADLINE_KIND: 'kernel_deadline_retries', UNREADABLE: 'worker_unreadable_retries'}
 WORKER_KILL_RETRIES = 2
 
 # Bytes this evaluator (one episode) has already measured correct are "proven": a later evaluation
@@ -1124,6 +1173,9 @@ class KcoralEvaluator:
                 break
             if DEFERRED.get() and hang is None:
                 break  # a deferred re-measure (deferred_remeasure.py): its next attempt is the retry
+            if kind == UNREADABLE and (report['worker_step'] == 'prepare'  # built again already (_build)
+                                       or len(retried.get(retryable[kind], [])) == UNREADABLE_RETRIES):
+                break
             if proof is None:
                 if attempt == WORKER_KILL_RETRIES:
                     break
@@ -1140,6 +1192,7 @@ class KcoralEvaluator:
                  'worker_cpu_seconds': report.get('worker_cpu_seconds'),
                  'host_pressure_suspected': report.get('host_pressure_suspected'),
                  'timeout_detail': report.get('timeout_detail'), 'measure_seconds': budget,
+                 **({'phase': report['phase'], 'printed': report['printed']} if kind == UNREADABLE else {}),
                  'service_request_id': report.get('service_request_id')})
             attempt += 1
         report.update(retried)
@@ -1149,6 +1202,8 @@ class KcoralEvaluator:
             report['proven_budget'] = {'measure_seconds': budget, 'k': PROVEN_K, **proof}
         if retried or proof or hangs:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+        if report.get('failure_kind') == UNREADABLE and not DEFERRED.get():  # a deferred one was not repeated
+            note_unreadable(digest)
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
         seconds = measured_seconds(report)
@@ -1231,16 +1286,23 @@ class KcoralEvaluator:
         if key in self.builds:
             build, original = self.builds[key]
             stem.with_suffix('.build.json').write_text(json.dumps({'reused_from': original}, indent=2))
-            return build | {'reused_from': original}
-        build = await build_judge_artifacts(self.execution_runtime, self.image, self.task, files, self.worker,
-                                            large_compile=large_compile, log_dir=stem.with_suffix('.build'))
-        stem.with_suffix('.build.json').write_text(json.dumps(describe(build), indent=2, default=str))
+            # What an earlier evaluation's build printed is on that evaluation's record alone.
+            return {k: v for k, v in build.items() if k != 'unreadable_before'} | {'reused_from': original}
+        build = await self._built(files, stem, large_compile)
+        if build['exit_code'] == 0 and not build['timed_out'] and not build_report(build['stdout']):
+            # Built once more, in a fresh sandbox. A second unreadable report leaves the candidate ungraded (_evaluate_once).
+            print(f'{stem}: the build printed no readable report, built again: {build["stdout"][:300]!r}', flush=True)
+            first, build = build, await self._built(files, stem.with_name(stem.name + '-rebuild'), large_compile)
+            build['unreadable_before'] = first['stdout'][:300]
         if build['timed_out']:
             raise EvaluationInfrastructureError('Trusted build exceeded its wall-clock budget')
         expected = set(self.shape.artifacts)
         build['ready'] = False
         if build['exit_code'] == 0:
-            build['ready'] = printed_report(build['stdout'], 'build') == {'prepared': True}
+            build['report'] = build_report(build['stdout'])
+            if build['report'] is None:
+                return build
+            build['ready'] = build['report'] == PREPARED
             if build['ready'] and set(build['artifacts']) != expected:
                 raise EvaluationInfrastructureError('Trusted build exported an unexpected artifact set')
         if build['exit_code'] == 0 or build_cpu_limit_reached(build, large_compile):
@@ -1248,6 +1310,24 @@ class KcoralEvaluator:
             while len(self.builds) > BUILD_CACHE_SIZE:
                 self.builds.pop(next(iter(self.builds)))
         return build
+
+    async def _built(self, files, stem, large_compile):
+        build = await build_judge_artifacts(self.execution_runtime, self.image, self.task, files, self.worker,
+                                            large_compile=large_compile, log_dir=stem.with_suffix('.build'))
+        stem.with_suffix('.build.json').write_text(json.dumps(describe(build), indent=2, default=str))
+        return build
+
+    def _unreadable(self, source, stem, step, phase, text):
+        """The ungraded report of a worker that ended well and printed no whole report. Nothing is read from what it
+        printed. Each is logged with its phase: a kernel that could spoil its own report would turn a failure into an
+        ungraded candidate, so a person has to look at repeated ones of a candidate_* phase."""
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        print(f'UNREADABLE REPORT: {stem}: kernel {digest[:12]}, {step} step, phase {phase}: {text[:300]!r}', flush=True)
+        return {'correct': False, 'eligible': False, 'numerically_correct': None,
+                'failure_kind': UNREADABLE, 'stage': 'gpu_worker', 'worker_step': step, 'phase': phase,
+                'sha256': digest, 'task_id': self.task_id, 'reference_sha256': self.hashes[self.reference_name],
+                'exit_code': 0, 'printed': text[:300],
+                'error': f'The {step} worker printed no readable report: {text[:300]!r}'}
 
     def _killed(self, source, exit_code, cpu, step, phase=None, envelope=None):
         expected_hash = hashlib.sha256(source.encode()).hexdigest()
@@ -1286,7 +1366,8 @@ class KcoralEvaluator:
             raise EvaluationInfrastructureError('Built evaluator/source identity mismatch')
         prepare_step = {'exit_code': build['exit_code'], 'worker_cpu_seconds': build.get('worker_cpu_seconds'),
                         'wall_seconds': build.get('wall_seconds'), 'host': 'local',
-                        'reused_from': build.get('reused_from')}
+                        'reused_from': build.get('reused_from'),
+                        **({'unreadable_before': build['unreadable_before']} if 'unreadable_before' in build else {})}
         if build_cpu_limit_reached(build, large_compile):
             report = self._unfinished_build(source, build, large_compile)
             report['worker_steps'] = {'prepare': prepare_step}
@@ -1300,11 +1381,15 @@ class KcoralEvaluator:
         if build['exit_code']:
             # No GPU in this sandbox, so no CUDA fault can be candidate feedback here.
             raise EvaluationInfrastructureError(f"Trusted build exit {build['exit_code']}: {build['stderr'][-4000:]}")
+        if build['report'] is None:
+            report = self._unreadable(source, stem, 'prepare', BUILD_PHASE, build['stdout'])
+            report['worker_steps'] = {'prepare': prepare_step}
+            stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+            return report
         if not build['ready']:
             # The worker's own verdict before any GPU work (source contract, compile error).
             # It leaves the GPU's identity fields empty; no judge request is made.
-            report = printed_report(build['stdout'], 'build')
-            report = self._check_identity(report, source)
+            report = self._check_identity(dict(build['report']), source)
             report.update(service_request_id=None, service_instance_id=None, device_uuid=None,
                           isolation=BUILD_ISOLATION, trusted_source_hashes=build['source_hashes'],
                           worker_steps={'prepare': prepare_step})
@@ -1480,7 +1565,11 @@ class KcoralEvaluator:
                 if kind == 'gpu_execution_error' and in_own_phase(report):
                     report['failure_kind'] = 'execution'  # not the kernel's by itself: _execution_verdict decides
         else:
-            report = printed_report(envelope['stdout'], 'measure')
+            report = printed_report(envelope['stdout'])
+            if report is None:
+                report = self._unreadable(source, stem, 'measure', envelope.get('phase'), envelope['stdout'])
+            else:
+                _unreadable_kernels.clear()
             if report.get('failure_kind') == 'execution' and envelope.get('phase'):
                 report['phase'] = envelope['phase']  # where it was raised (refused_tensor_map)
         report = self._check_identity(report, source)

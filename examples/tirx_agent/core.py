@@ -402,7 +402,7 @@ STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_er
           'gpu_runtime_error': 'gpu_run', 'gpu_execution_error': 'gpu_run', 'gpu_environment_error': 'gpu_run',
           'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
           'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'gpu_worker_teardown': 'gpu_run',
-          'gpu_worker_timeout': 'gpu_run',
+          'gpu_worker_timeout': 'gpu_run', 'gpu_worker_unreadable': 'gpu_run',
           'runtime_crash': 'gpu_run', 'kernel_timeout': 'gpu_run', 'kernel_deadline': 'gpu_run'}
 CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
@@ -420,12 +420,16 @@ UNGRADED = {
     'gpu_worker_killed': 'The GPU evaluation worker was killed.',
     'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
     'gpu_worker_timeout': 'The GPU evaluation service did not finish this request within its time limit.',
+    'gpu_worker_unreadable': 'The GPU machine returned no readable result; this is not a finding about your kernel.',
     'gpu_environment_error': 'The GPU or its driver failed during the run.',
     # A launch deadline the GPU check did not confirm (kcoral_evaluator.deadline_confirmed): the GPU never
     # began the launch, or failed its check after it.
     'kernel_deadline': 'The GPU did not start the kernel, or failed a health check after the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
 }
+# The same outcome of our build step, which runs before the GPU machine.
+UNREADABLE_BUILD = ('The build step of the evaluation returned no readable result; this is not a finding about your '
+                    'kernel.')
 # A hang in the kernel and a stall of the service look the same, so this message names both.
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
@@ -592,7 +596,7 @@ NEXT_STEP_NOT_GRADED = 'No verdict was reached. This outcome can differ between 
 # SERVICE_FAILURES). A check that did not finish, or a GPU fault, leaves the kernel as a possible cause.
 NEXT_STEP_SERVICE_FAILED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
                             'differ between evaluations of the same kernel.py.')
-SERVICE_FAILURES = ('gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout')
+SERVICE_FAILURES = ('gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout', 'gpu_worker_unreadable')
 # For gpu_timeout, whose message says that the kernel may be the cause.
 NEXT_STEP_TIMEOUT = 'This outcome can differ between evaluations of the same kernel.py.'
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
@@ -794,6 +798,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown['message'] = GPU_OTHER_ERROR
                 if error:
                     details['error'] = _other_error(error)
+            elif kind == 'gpu_worker_unreadable':
+                build = report.get('worker_step') == 'prepare'
+                shown['stage'] = 'compile' if build else shown['stage']
+                shown['message'] = (UNREADABLE_BUILD if build else UNGRADED[kind]) + ' The kernel was not graded.'
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + (

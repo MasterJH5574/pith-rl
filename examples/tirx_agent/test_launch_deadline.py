@@ -570,6 +570,7 @@ class Judge:
         passed = {'sha256': hashes['kernel.py'], 'task_id': evaluator.task_id,
                   'reference_sha256': evaluator.hashes[evaluator.reference_name], 'compiler_version': COMPILER,
                   'numerically_correct': True, 'correct': True, 'eligible': True, 'latency_ms': 0.1,
+                  'failure_kind': None, 'candidate_samples_ms': [0.1],
                   'baseline_ms': 1.0}
 
         def response(i, outcome):

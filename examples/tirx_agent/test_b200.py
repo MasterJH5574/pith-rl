@@ -302,7 +302,8 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as root:
    evaluator=make_evaluator(root)
    src='candidate'; digest=hashlib.sha256(src.encode()).hexdigest()
-   report={'sha256':digest,'task_id':evaluator.task_id,'correct':True,
+   report={'sha256':digest,'task_id':evaluator.task_id,'correct':True,'eligible':True,
+           'numerically_correct':True,'failure_kind':None,'latency_ms':0.1,'candidate_samples_ms':[0.1],
            'compiler_version':'0.1.0rc3','reference_sha256':evaluator.hashes[evaluator.reference_name]}
    client=MagicMock();client.__enter__.return_value=client
    client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},
@@ -566,7 +567,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     evaluator = make_evaluator(root); source = 'candidate'
     report = {'sha256':judge_hashes(evaluator,source)['kernel.py'],'task_id':evaluator.task_id,
               'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
-              'numerically_correct':True,'correct':True,'eligible':True,'latency_ms':0.1,'baseline_ms':1.0}
+              'numerically_correct':True,'correct':True,'eligible':True,'failure_kind':None,'latency_ms':0.1,'candidate_samples_ms':[0.1],'baseline_ms':1.0}
     envelope = {'exit_code':0,'stdout':json.dumps(report),'stderr':'','source_hashes':judge_hashes(evaluator,source),
                 'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     # kcoral keeps the discarded envelope in a FAILED result; it must not be read as a verdict.
@@ -606,7 +607,7 @@ class ProvenBytesTests(unittest.TestCase):
   Failed=make_dataclass('Failed',['status','results','request_id','error'])
   report={'sha256':judge_hashes(evaluator,source)['kernel.py'],'task_id':evaluator.task_id,
           'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
-          'numerically_correct':True,'correct':True,'eligible':True,'latency_ms':0.1,'baseline_ms':1.0}
+          'numerically_correct':True,'correct':True,'eligible':True,'failure_kind':None,'latency_ms':0.1,'candidate_samples_ms':[0.1],'baseline_ms':1.0}
   def response(i,item):
    if item in ('timeout','timeout-no-phase'):
     phase='trusted_timing' if item=='timeout' else 'none'
@@ -966,7 +967,8 @@ class KcoralQueueTests(unittest.TestCase):
   from unittest.mock import MagicMock
   evaluator=make_evaluator(root);src='candidate'
   digest=hashlib.sha256(src.encode()).hexdigest()
-  report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,
+  report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,'eligible':False,'numerically_correct':False,
+          'failure_kind':'correctness','compiler_version':COMPILER,
           'reference_sha256':evaluator.hashes[evaluator.reference_name]}
   envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
             'source_hashes':judge_hashes(evaluator,src),
@@ -995,18 +997,6 @@ class KcoralQueueTests(unittest.TestCase):
   self.assertEqual((timing['busy_retries'],timing['queue']),(2,'fifo'))
   self.assertIn(timing['slot_index'],range(module.KCORAL_MAX_IN_FLIGHT))
   self.assertIsInstance(timing['queue_position'],int)
-
- def test_an_unreadable_report_is_an_infrastructure_error_with_its_first_bytes(self):
-  import tempfile
-  from . import kcoral_evaluator as module
-  for change in (lambda text:'cudnn_handle created for device_id = 0\n'+text,lambda text:'',lambda text:f'[{text}]'):
-   with tempfile.TemporaryDirectory() as root:
-    evaluator,client,src=self.evaluator_and_client(root)
-    envelope=client.execute.return_value.results['evaluation'];envelope['stdout']=change(envelope['stdout'])
-    with patch.object(module,'Client',return_value=client),self.assertRaises(module.EvaluationInfrastructureError) as caught:
-     evaluate(evaluator,src,Path(root)/'evaluation')
-    self.assertIn(repr(envelope['stdout'][:300]),str(caught.exception))
-    self.assertNotIn(str(caught.exception),module.RETRYABLE_JUDGE_ERRORS)
 
  def test_the_retry_window_starts_when_the_request_leaves_the_slot_queue(self):
   # 2026-12-12 v12i: 81 min in the slot queue closed a window counted from the evaluate call.
@@ -1233,6 +1223,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
  def correct(self,evaluator):
   return {'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name],
           'compiler_version':COMPILER,'correct':True,'eligible':True,'numerically_correct':True,
+          'failure_kind':None,'candidate_samples_ms':[0.007],
           'latency_ms':0.007,'baseline_ms':0.04,'generated_code':{'candidate_cuda':'code'}}
 
  def submitted(self,directory,split=True):
@@ -1310,7 +1301,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
    def build(files):
     verdict={'task_id':evaluator.task_id,'sha256':hashlib.sha256(files['kernel.py'].encode()).hexdigest(),
              'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
-             'device':None,'compute_capability':None,'correct':False,'eligible':False,
+             'device':None,'compute_capability':None,'correct':False,'eligible':False,'numerically_correct':None,
              'failure_kind':'compile_error','error':'bad dtype'}
     return {**ready_build(files,{}),'stdout':json.dumps(verdict)}
    with patch.object(module,'Client') as cls:
@@ -1418,7 +1409,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   import asyncio,tempfile
   from . import kcoral_evaluator as module
   timed={'compiler_version':COMPILER,'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':None,
-         'timing_only':True,'latency_ms':0.007,'baseline_ms':0.04}
+         'timing_only':True,'latency_ms':0.007,'candidate_samples_ms':[0.007],'baseline_ms':0.04}
   with tempfile.TemporaryDirectory() as directory:
    evaluator=make_evaluator(directory,task='silu_and_mul')
    async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):

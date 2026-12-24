@@ -1212,6 +1212,18 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertAlmostEqual(sample.reward, reward)
 
+    async def test_an_unreadable_report_leaves_an_earlier_correct_kernel_graded(self):
+        latency = start_kernel.get_variant(VARIANT.id).latency_ms
+        lost = StartCorrectTests.failed('gpu_worker_unreadable')
+        with tempfile.TemporaryDirectory() as scratch:
+            sample, _, _ = await self.run_generate(Path(scratch) / 'earlier', latency=[latency / 4, lost], source=['first', 'last'])
+            self.assertEqual([c['report'].get('failure_kind') for c in sample.metadata['tirx_candidates']],
+                             [None, 'gpu_worker_unreadable'])
+            self.assertAlmostEqual(sample.reward, performance_reward.math.log(4.))
+            sample, [placeholder], _ = await self.run_generate(Path(scratch) / 'alone', latency=[lost], source='only')
+            self.assertTrue(placeholder.remove_sample)  # excluded, never -1
+            self.assertEqual(placeholder.metadata['tirx_excluded']['failure_kinds'], ['gpu_worker_unreadable'])
+
     async def test_a_judge_that_stays_away_ends_the_episode(self):
         # Refused at once each time: such attempts use up no JudgeWindow.
         from . import kcoral_evaluator
