@@ -1,19 +1,19 @@
 {
-  "runtime_id": "stable010-enroot-3f4f90503ffa",
+  "runtime_id": "stable010-enroot-c3eccc8b0b5b",
   "images": {
-    "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
+    "gemm": "sha256:c3eccc8b0b5b5da5f32e679c1ff7adc9e777a35b88c5781d025e073ba41f451c"
   },
   "image_format": "enroot-squashfs",
   "compiler": "0.1.1.dev17+g3b42a814f",
   "ffi": "0.1.16",
-  "harness_commit": "0f9c751f503acf775e3a2a3867e16c4df1d6b630",
-  "image_path": "/mnt/weka/shrd/ci/haok/pith-rl/image-v12r/runtime/tirx-enroot/tirx-3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a.sqsh",
+  "harness_commit": "4660b00fdd9ce67edbf3cf065b19562a263eebd3",
+  "image_path": "/mnt/weka/shrd/ci/haok/pith-rl/image-v12u/runtime/tirx-enroot/tirx-c3eccc8b0b5b5da5f32e679c1ff7adc9e777a35b88c5781d025e073ba41f451c.sqsh",
   "versions": {
     "torch": "2.15.0+cpu",
     "apache-tvm-tirx": "0.1.1.dev17+g3b42a814f",
     "apache-tvm-ffi": "0.1.16",
     "tirx-harness": "0.1.3",
-    "tirx-kernels": "0.1.4.dev10+g14c672dbb",
+    "tirx-kernels": "0.1.4.dev13+g813beebcd",
     "kcoral": "0.1.2",
     "nvidia-cuda-nvrtc": "13.4.59"
   },

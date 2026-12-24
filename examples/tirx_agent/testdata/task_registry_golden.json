@@ -495,7 +495,7 @@
   "top_k_top_p": "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d"
  },
  "default_image": {
-  "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
+  "gemm": "sha256:c3eccc8b0b5b5da5f32e679c1ff7adc9e777a35b88c5781d025e073ba41f451c"
  },
  "default_image_enroot": {
   "gemm": "G"
