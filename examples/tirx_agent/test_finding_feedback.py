@@ -17,6 +17,8 @@ from .core import compute_reward, tool_result
 from .performance_reward import failure_credit
 from .test_harness_messages import BASE, HarnessTool
 
+cr = ff.check_record
+
 SOURCE = '\n'.join(f'statement_{n} = {n}' for n in range(1, 301))
 KERNEL = '/workspace/kernel.py'
 
@@ -29,6 +31,23 @@ def operation(op_id, line, op_name='tirx.ptx.st'):
     return {'kernel_index': 0, 'global_warp_id': 6, 'per_warp_sequence': 1366, 'source_op_id': op_id,
             'loop_frames': [{'loop_site_id': 5641, 'iteration_ordinal': 1}],
             'source': {'source_op_id': op_id, 'kind': 'Call', 'op_name': op_name, 'source_span': span(line)}}
+
+
+def record(finding, source=None, others=(), report=None):
+    kernel = cr.Kernel(source)
+    return cr.finding_record(finding, kernel, cr.operation_lines([finding, *others], kernel), cr.loops_kept(report))
+
+
+def where(finding, source=None, others=()):
+    return cr.say(record(finding, source, others), 'where')
+
+
+def order(finding):
+    return cr.say(record(finding), 'order')
+
+
+def step(findings, report):
+    return cr.order_step([record(finding, report=report) for finding in findings])
 
 
 def race(write_line, read_line, offset=35840, space='shared'):
@@ -90,10 +109,10 @@ class SettingTests(unittest.TestCase):
                                           source=SOURCE, report_files={'racecheck': 'x'}))
         self.assertEqual((old['stage'], old['message']), ('sync_check', 'synccheck REVIEW (65536 findings, native execution)'))
         self.assertEqual(len(old['details']['findings']), 10)
-        # Each finding says where it is, before its clipped details (finding_feedback.location).
+        # Each finding says where it is, before its clipped details (check_record).
         self.assertEqual(list(old['details']['findings'][0])[:3], ['kind', 'where', 'message'])
         self.assertEqual(old['details']['findings'][0]['where'],
-                         ff.NO_LINE + ff.ANCHORED.format(what='whole kernel', site='kernel.py:40 `statement_40 = 40`'))
+                         cr.NO_LINE + cr.ANCHORED.format(what='whole kernel', site='kernel.py:40 `statement_40 = 40`'))
 
 
 class SeverityTests(unittest.TestCase):
@@ -123,26 +142,26 @@ class WhereTests(unittest.TestCase):
     def test_lines_are_found_past_the_clip_with_their_text(self):
         finding = race(104, 192)
         self.assertGreater(json.dumps(finding['details']).find('"line": 104'), 400)
-        self.assertEqual(ff.where(finding, SOURCE),
+        self.assertEqual(where(finding, SOURCE),
                          'write at kernel.py:104 `statement_104 = 104` / read at kernel.py:192 `statement_192 = 192`')
-        self.assertEqual(ff.where(finding), 'write at kernel.py:104 / read at kernel.py:192')
+        self.assertEqual(where(finding), 'write at kernel.py:104 / read at kernel.py:192')
 
     def test_a_call_chain_names_the_statement_and_its_callers(self):
         finding = race(81, 192)
         finding['details']['prior']['operation']['source']['source_span'] = {
             'kind': 'sequential', 'spans': [span(95), span(81)]}
-        self.assertEqual(ff.where(finding, SOURCE), 'write at kernel.py:81 `statement_81 = 81` (called from '
+        self.assertEqual(where(finding, SOURCE), 'write at kernel.py:81 `statement_81 = 81` (called from '
                                                     'kernel.py:95) / read at kernel.py:192 `statement_192 = 192`')
 
     def test_anchor_and_failed_warp_roles(self):
-        self.assertEqual(ff.where(uninitialized(83), SOURCE),
+        self.assertEqual(where(uninitialized(83), SOURCE),
                          'no kernel.py line recorded for the operation; the finding is attributed to the whole kernel '
                          '(kernel.py:83 `statement_83 = 83`), not to one statement')
         oob = {'kind': 'oob', 'message': 'warp 960 failed: kernel:0/warp:960/seq:43872/source:op:4087/'
                                          'loops:[op:5646@63] kind:load active_mask:0xffffffff: out-of-bounds access: '
                                          'pointer byte range [2097152, 2097156) exceeds 2097152 bytes on lane 28',
                'details': {'kind': 'oob', 'operation': operation(4087, 84, 'tirx.ptx.ld_vec')}}
-        self.assertEqual(ff.where(oob), 'read at kernel.py:84')
+        self.assertEqual(where(oob), 'read at kernel.py:84')
         self.assertEqual(ff.plain(oob['message']), 'warp 960 load failed: out-of-bounds access: pointer byte range '
                                                    '[2097152, 2097156) exceeds 2097152 bytes on lane 28')
 
@@ -155,45 +174,44 @@ class WhereTests(unittest.TestCase):
     def test_a_finding_without_kernel_lines_has_no_where(self):
         finding = {'kind': 'mbarrier_arrival_overflow', 'message': 'generation 0 received 2 arrivals, expected 1',
                    'details': {'operation': {'source_op_id': 739}}}
-        self.assertIsNone(ff.where(finding, SOURCE))
-        self.assertEqual(ff.location(finding, SOURCE), ff.NO_LINE)
+        self.assertEqual(where(finding, SOURCE), cr.NO_LINE)
+        self.assertEqual(record(finding, SOURCE)['unknown'], ['line'])
 
     def test_an_operation_named_by_id_takes_the_line_another_finding_of_the_report_records(self):
         overflow = {'kind': 'mbarrier_arrival_overflow',
                     'message': 'generation 0 received 2 arrivals, expected 1 at kernel:0/warp:16/seq:35/source:op:1621/loops:[]',
                     'details': {'operation': {'kernel_index': 0, 'source_op_id': 1621}}}
-        operations = ff.operation_lines([overflow, race(104, 192)])
-        self.assertEqual(operations, {(0, 983): (104,), (0, 1621): (192,)})
-        self.assertEqual(ff.where(overflow, SOURCE, operations=operations), 'kernel.py:192 `statement_192 = 192`')
+        others = [race(104, 192)]
+        self.assertEqual(cr.operation_lines([overflow, *others], cr.Kernel(SOURCE)), {(0, 983): (104,), (0, 1621): (192,)})
+        self.assertEqual(where(overflow, SOURCE, others), 'kernel.py:192 `statement_192 = 192`')
         overflow['details'] = {}
-        self.assertEqual(ff.where(overflow, SOURCE, operations=operations), 'kernel.py:192 `statement_192 = 192`')
+        self.assertEqual(where(overflow, SOURCE, others), 'kernel.py:192 `statement_192 = 192`')
         # An anchored finding naming the operation in its message takes the operation's line, not the anchor.
         engine = uninitialized(40)
         engine['message'] = ('warp 7 failed: kernel:0/warp:7/seq:1/source:op:983/loops:[] kind:store '
                              'active_mask:0xffffffff: mapa CTA rank is outside the active cluster')
-        self.assertEqual(ff.where(engine, SOURCE, operations=operations), 'write at kernel.py:104 `statement_104 = 104`')
+        self.assertEqual(where(engine, SOURCE, others), 'write at kernel.py:104 `statement_104 = 104`')
         # Ids are per kernel: the same id in kernel 1, or an id whose kernel is unknown, is not looked up.
         other = race(104, 192)
         other['details']['current']['operation']['kernel_index'] = 1
         overflow['message'] = overflow['message'].replace('kernel:0/', 'kernel:1/')
-        self.assertEqual(ff.where(overflow, SOURCE, operations=ff.operation_lines([other])),
+        self.assertEqual(where(overflow, SOURCE, [other]),
                          'kernel.py:192 `statement_192 = 192`')
         overflow['message'] = overflow['message'].replace('kernel:1/', 'kernel:2/')
-        self.assertIsNone(ff.where(overflow, SOURCE, operations=ff.operation_lines([other])))
+        self.assertEqual(where(overflow, SOURCE, [other]), cr.NO_LINE)
         overflow['message'] = 'generation 0 received 2 arrivals, expected 1 at source:op:1621'
-        self.assertIsNone(ff.where(overflow, SOURCE, operations=operations))
+        self.assertEqual(where(overflow, SOURCE, others), cr.NO_LINE)
         overflow['message'] = 'generation 0 received 2 arrivals, expected 1 at kernel:0/warp:16/seq:35/source:op:1621/loops:[]'
         # A looked-up line takes the role of the record that names the operation, and keeps its caller.
         caller = race(104, 192)
         caller['details']['prior']['operation']['source']['source_span'] = {
             'kind': 'sequential', 'spans': [span(95), span(81)]}
-        ops = ff.operation_lines([caller])
         named = {'kind': 'oob', 'message': 'kernel:0/warp:1/seq:2/source:op:983/loops:[] kind:load',
                  'details': {'current': {'access_kind': 'write', 'operation': {'kernel_index': 0, 'source_op_id': 983}}}}
-        self.assertEqual(ff.where(named, SOURCE, operations=ops),
+        self.assertEqual(where(named, SOURCE, [caller]),
                          'write at kernel.py:81 `statement_81 = 81` (called from kernel.py:95)')
         named['details'] = {}
-        self.assertEqual(ff.where(named, SOURCE, operations=ops),
+        self.assertEqual(where(named, SOURCE, [caller]),
                          'read at kernel.py:81 `statement_81 = 81` (called from kernel.py:95)')
         # In the evaluate result, by default and with the where part.
         report = checks('clean', [], 'error', [overflow, race(104, 192)])
@@ -231,8 +249,11 @@ class GroupTests(unittest.TestCase):
                                            'evaluation.')
         self.assertEqual(shown['details']['findings'][0]['count'], 4)
 
+    def counts(self, findings):
+        return [count for _, _, count in ff.groups(findings, [record(finding) for finding in findings])]
+
     def test_grouping_without_lines_uses_the_buffer(self):
-        self.assertEqual([count for _, count in ff.groups([uninitialized(83)] * 2 + [uninitialized(83, 5)])], [2, 1])
+        self.assertEqual(self.counts([uninitialized(83)] * 2 + [uninitialized(83, 5)]), [2, 1])
 
 
 # Findings of stored rollout reports, one per kind of missing order.
@@ -323,21 +344,21 @@ ORDERS = {
 class RaceOrderTests(HarnessTool):
     def test_each_stored_race_names_the_missing_order(self):
         self.assertEqual(set(ORDERS), set(RACES))
-        with self.tool() as tool:
-            for case, order in ORDERS.items():
-                with self.subTest(case=case):
-                    self.assertEqual(ff.race_order(RACES[case]), order)
-                    self.assertEqual(tool.race_order(RACES[case]), order)
+        for case, text in ORDERS.items():
+            with self.subTest(case=case):
+                self.assertEqual(order(RACES[case]), text)
 
     def test_without_details_the_message_decides(self):
         for case, finding in RACES.items():
-            order = ff.race_order({**finding, 'details': None})
-            self.assertIsNotNone(order, case)
-            self.assertNotIn('cp.async.', order)
-            self.assertNotIn('tcgen05', order)
-            self.assertEqual(order.split(DOCS)[1:], ORDERS[case].split(DOCS)[1:])
+            guess = record({**finding, 'details': None})
+            self.assertEqual((record(finding)['guessed'], guess['guessed']), ([], ['race']))
+            text = cr.say(guess, 'order')
+            self.assertIsNotNone(text, case)
+            self.assertNotIn('cp.async.', text)
+            self.assertNotIn('tcgen05', text)
+            self.assertEqual(text.split(DOCS)[1:], ORDERS[case].split(DOCS)[1:])
             # The message holds the warps and sequences: it claims an issue order in the same cases.
-            self.assertEqual('which the same warp issued later' in order, 'which the same warp issued later' in ORDERS[case])
+            self.assertEqual('which the same warp issued later' in text, 'which the same warp issued later' in ORDERS[case])
 
     def test_the_one_line_reason_names_the_missing_order_before_the_two_places(self):
         # Six blockwise-FP8 episodes saw this line end before "no async->generic proxy bridge".
@@ -349,12 +370,12 @@ class RaceOrderTests(HarnessTool):
         with self.tool() as tool:
             for case, finding in RACES.items():
                 says = missing[finding['details']['ordering_failure']]
-                for where in (place, place * 4):
-                    with self.subTest(case=case, where=len(where)):
-                        self.assertEqual(ff.race_missing(finding), says)
-                        self.assertTrue(ff.message_of(finding).startswith(says + ': unordered '))
+                for at in (place, place * 4):
+                    with self.subTest(case=case, where=len(at)):
+                        self.assertEqual(cr.say(record(finding), 'missing'), says)
+                        self.assertTrue(ff.shown_finding(finding, record(finding), 4000, details=True)['message'].startswith(says + ': unordered '))
                         check = {'tool': 'racecheck', 'failure_kind': 'checker_findings',
-                                 'report': {'findings': [{**finding, 'where': where}]}}
+                                 'report': {'findings': [{**finding, 'where': at}]}}
                         probe = {'tool': 'probe', 'failure_kind': 'checker_findings', 'report': {'steps': {'racecheck': check}}}
                         reason = tool.reason_of(probe)
                         self.assertTrue(reason.startswith(f'racecheck: 1 finding; the first: data_race: {says} (read at '
@@ -368,31 +389,30 @@ class RaceOrderTests(HarnessTool):
                     'mma read, then copy': 'read in txl loop iteration 0, write in txl loop iteration 0/0',
                     'store, then tcgen05.cp': 'write in no txl loop, read in txl loop iteration 0'}
         for case, text in expected.items():
-            step = ff.race_step([RACES[case]], plain)
-            self.assertEqual(step, ORDERS[case] + f' First finding: {text} (from 0, outermost first; Python loops '
+            self.assertEqual(step([RACES[case]], plain), ORDERS[case] + f' First finding: {text} (from 0, outermost first; Python loops '
                              'are not counted; an asynchronous access: when issued).')
             for changed in (None, {}, {'analysis_normalization': {'verified_refolded_loops': 2, 'vectorized_loops_scalarized': 0}},
                             {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 1}}):
-                self.assertEqual(ff.race_step([RACES[case]], changed), ORDERS[case])
+                self.assertEqual(step([RACES[case]], changed), ORDERS[case])
         finding = copy.deepcopy(RACES['store, then tcgen05.cp'])
         finding['details']['current']['operation']['loop_frames'] = []
-        self.assertEqual(ff.race_loops(finding, plain), '')
+        self.assertEqual(cr.say(record(finding, report=plain), 'loops'), '')
         finding = copy.deepcopy(RACES['tcgen05.cp, then store'])
         finding['details']['prior']['access_kind'] = 'write'
-        self.assertIn('write in txl loop iteration 0, other write in txl loop iteration 6', ff.race_loops(finding, plain))
+        self.assertIn('write in txl loop iteration 0, other write in txl loop iteration 6', cr.say(record(finding, report=plain), 'loops'))
 
     def test_a_finding_that_does_not_say_stays_general(self):
-        for finding in (None, {'kind': 'data_race', 'message': 'some new text'},
+        for finding in ({'kind': 'data_race', 'message': 'some new text'},
                         {'kind': 'alias_stale_read', 'message': RACES['read, then copy']['message']},
                         {'kind': 'data_race', 'message': 'm', 'details': {'ordering_failure': 'something_new'}}):
-            self.assertIsNone(ff.race_order(finding))
-        self.assertTrue(ff.finding_next_step('racecheck', {'kind': 'data_race', 'message': 'some new text'}).startswith(
+            self.assertIsNone(order(finding))
+        self.assertTrue(ff.finding_next_step('racecheck', [record({'kind': 'data_race', 'message': 'some new text'})]).startswith(
             ff.NEXT_STEPS_BY_KIND['race']))
         # Global memory: the report does not say which access came first.
         finding = copy.deepcopy(RACES['mma read, then copy'])
         for side in ('prior', 'current'):
             finding['details'][side]['space'] = 'global'
-        self.assertEqual(ff.race_order(finding), ff.RACE_PROXIES + DOCS + 'memory_proxies.md.')
+        self.assertEqual(order(finding), cr.RACE_PROXIES + DOCS + 'memory_proxies.md.')
 
     def side(self, op, kind, warp=0, seq=0, loops=(), line=9):
         return {'operation': {'global_warp_id': warp, 'per_warp_sequence': seq,
@@ -404,7 +424,7 @@ class RaceOrderTests(HarnessTool):
         proxy = lambda side: 'async' if re.search('bulk|tcgen05', side['operation']['source']['op_name']) else 'generic'
         for side in (prior, current):
             side['space'] = space
-        return ff.race_order({'kind': 'data_race', 'message': 'm', 'details': {
+        return order({'kind': 'data_race', 'message': 'm', 'details': {
             'ordering_failure': failure, 'prior': prior, 'current': current,
             'proxy_bridge': {'prior_proxy': proxy(prior), 'current_proxy': proxy(current)}}})
 
@@ -412,9 +432,8 @@ class RaceOrderTests(HarnessTool):
         # harness_check._bound keeps a next_step whole up to 1,024 characters.
         plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
         other = {'kind': 'data_race', 'message': 'some new text'}
-        with self.tool() as tool:
-            for case, finding in RACES.items():
-                self.assertLessEqual(len(tool.race_step([finding, other], plain)), 1024, case)
+        for case, finding in RACES.items():
+            self.assertLessEqual(len(step([finding, other], plain)), 1024, case)
 
     def test_an_issue_order_is_claimed_only_within_one_warp(self):
         later = 'which the same warp issued later'
@@ -434,7 +453,7 @@ class RaceOrderTests(HarnessTool):
                 self.assertIn('if the write replaces data already read, ', other)
         # Two writes of different proxies, in two warps: no direction and no data to need.
         self.assertTrue(self.order('missing_proxy_bridge', self.side('st', 'write', 0), self.side(
-            'cp_async_bulk_tensor_g2s_cta', 'write', 1)).startswith(ff.RACE_PROXIES))
+            'cp_async_bulk_tensor_g2s_cta', 'write', 1)).startswith(cr.RACE_PROXIES))
 
     def test_an_unfinished_access_is_the_one_issued_first(self):
         copy, read = ('cp_async_cg_src_size', 'write'), ('ldmatrix', 'read')
@@ -456,12 +475,12 @@ class RaceOrderTests(HarnessTool):
                                ('missing_inter_actor_sync', (0, 1))):
             for space in ('shared', 'global'):
                 sides = [self.side('cp_async_cg_src_size', 'write', warp, 7, (1,)) for warp in warps]
-                self.assertEqual(self.order(failure, *sides, space=space), ff.RACE_SAME)
+                self.assertEqual(self.order(failure, *sides, space=space), cr.RACE_SAME)
         # Another pass of the loop, another statement or another point of the kernel is no such case.
         one = self.side('st', 'write', 0, 7, (1,))
         for other in (self.side('st', 'write', 1, 7, (2,)), self.side('st', 'write', 1, 7, (1,), line=10),
                       self.side('st', 'write', 1, 8, (1,)), self.side('st', 'write', 0, 8, (1,))):
-            self.assertNotEqual(self.order('missing_inter_actor_sync', one, other), ff.RACE_SAME)
+            self.assertNotEqual(self.order('missing_inter_actor_sync', one, other), cr.RACE_SAME)
 
     def test_a_bulk_copys_completion_needs_no_fence_and_a_store_needs_no_wait(self):
         text = self.order('missing_proxy_bridge', self.side('cp_async_bulk_tensor_g2s_cta', 'write', 0, 1),
@@ -551,13 +570,6 @@ class RaceOrderTests(HarnessTool):
                                         if isinstance(node, dict) else node)
                             self.assertEqual(rest(new), rest(old))
 
-    def test_the_two_copies_agree(self):
-        def block(path):
-            text = path.read_text()
-            start = text.index('# ---- A race says which order is missing')
-            return text[start:text.index('\n\n\n', text.index('def race_step(', start))]
-        self.assertEqual(block(BASE / 'harness_check.py'), block(Path(ff.__file__)))
-
     def test_the_pages_the_text_names_exist(self):
         for page in ('memory_proxies', 'mbarrier'):
             self.assertTrue((BASE / f'rl/tirx_lite_docs/{page}.md').is_file())
@@ -572,7 +584,7 @@ class NextStepTests(unittest.TestCase):
                           ('engine_error', 'alignment'), ('something_new', 'other')):
             self.assertEqual(ff.kind_class(kind), cls)
             finding = {'kind': kind, 'message': 'warp 0 failed: load requires 4-byte alignment on lane 1'}
-            self.assertTrue(ff.finding_next_step('synccheck', finding).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+            self.assertTrue(ff.finding_next_step('synccheck', [record(finding)]).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
 
     def test_only_the_proven_findings_are_shown_and_counted(self):
         # The gate marks the findings that decide (harness_check.diagnostic) and puts them first.
@@ -593,7 +605,7 @@ class NextStepTests(unittest.TestCase):
                     self.assertEqual(shown['details']['findings_total'], shown_total)
                     self.assertEqual(shown['message'], 'synccheck ' + said + ' These findings block the evaluation.')
                     if 'next_step' in parts:
-                        self.assertTrue(shown['next_step'].startswith(ff.race_order(proven)))
+                        self.assertTrue(shown['next_step'].startswith(order(proven)))
         # An uncut list counts what it holds.
         whole = checks('error', [proven, uninitialized(40)], 'clean', [])
         self.assertEqual(tool_result(whole, 1, None, findings=ALL, source=SOURCE)['message'],
@@ -623,8 +635,8 @@ class NextStepTests(unittest.TestCase):
                              ('warp 0 failed: raw mxf8f6f4 A format 2 is reserved', 'other'), (None, 'other')):
             with self.subTest(message=message):
                 finding = {'kind': 'engine_error', 'message': message}
-                self.assertEqual(ff.finding_class(finding), cls)
-                self.assertTrue(ff.finding_next_step('racecheck', finding).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+                self.assertEqual(ff.finding_class(record(finding)), cls)
+                self.assertTrue(ff.finding_next_step('racecheck', [record(finding)]).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
 
     def test_an_invalid_instruction_encoding_shows_the_checkers_message(self):
         message = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
@@ -646,17 +658,17 @@ class NextStepTests(unittest.TestCase):
 
     def test_race_next_step_without_and_with_report_file(self):
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'severity', 'next_step'}))
-        self.assertEqual(shown['next_step'], ff.race_order(race(104, 192)) + ff.RECHECK['racecheck'])
+        self.assertEqual(shown['next_step'], order(race(104, 192)) + ff.RECHECK['racecheck'])
         path = ff.REPORT_FILE.format(candidate=3, tool='racecheck')
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=ALL, report_files={'racecheck': path})
-        self.assertEqual(shown['next_step'], ff.race_order(race(104, 192)) + f' The full report is in {path}.')
+        self.assertEqual(shown['next_step'], order(race(104, 192)) + f' The full report is in {path}.')
         self.assertNotIn('harness_check', shown['next_step'])
         self.assertEqual(shown['details']['full_report'], path)
 
     def test_no_next_step_unless_evaluate_next_step(self):
         self.assertNotIn('next_step', tool_result(REVIEW_AND_RACE, 3, None, findings=ALL))
 
-    def test_deadlock_names_the_blocked_wait(self):
+    def test_a_deadlock_has_its_kinds_step(self):
         deadlock = {'status': 'error', 'kind': 'deadlock',
                     'message': 'executor deadlock after 42823 polls; 2048 blocked warps and 2048 synchronization waits',
                     'details': {'kind': 'deadlock', 'operation': operation(2681, 130, 'tirx.cuda.mbarrier_wait'),
@@ -665,8 +677,7 @@ class NextStepTests(unittest.TestCase):
                                                        for w in range(4)]}}
         report = checks('error', [deadlock], 'clean', [])
         shown = tool_result(report, 2, None, next_steps='v2', findings=frozenset({'next_step'}), source=SOURCE)
-        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['deadlock'] + ' The warps are blocked waiting at kernel.py:130 '
-                         '`statement_130 = 130`.' + ff.RECHECK['synccheck'])
+        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['deadlock'] + ff.RECHECK['synccheck'])
         self.assertEqual(ff.plain(deadlock['message']), 'deadlock; 2048 blocked warps and 2048 synchronization waits')
 
     def test_report_file_alone_points_at_the_file(self):
@@ -674,54 +685,6 @@ class NextStepTests(unittest.TestCase):
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'report_file'}),
                             report_files={'synccheck': path})
         self.assertEqual(shown['next_step'], ff.GENERIC_STEPS['synccheck'] + f' The full report is in {path}.')
-
-
-def blocked(warp, line, offset, phase, arrived, expected, cta=0, tx=(0, 0), library=False):
-    """A deadlock's blocked mbarrier wait as the checker records it."""
-    op = operation(2681, line, 'tirx.cuda.mbarrier_wait')
-    if library:
-        op['source']['source_span'] = {'kind': 'sequential', 'spans': [
-            span(line), {'source_name': '/opt/venv/lib/python3.12/site-packages/tvm_tirx/lang/pipeline.py', 'line': 194}]}
-    return {'warp_id': warp, 'awaited_operation': 'mbarrier.try_wait', 'phase': phase,
-            'description': f'warp {warp} awaits mbarrier.try_wait key mbarrier[allocation#0+{offset}][op=0]@cta[{cta}]'
-                           f'#path=[{offset}] phase {phase}; arrived=[], missing=[], expected=[], '
-                           f'arrival_count={arrived}/{expected}, transactions={tx[0]}/{tx[1]}',
-            'operation': op}
-
-
-class DeadlockStateTests(unittest.TestCase):
-    def deadlock(self, items):
-        return {'status': 'error', 'kind': 'deadlock',
-                'message': 'executor deadlock after 11264 polls; 4096 blocked warps and 4096 synchronization waits; '
-                           'structured details are retained as a bounded summary',
-                'details': {'kind': 'deadlock', 'blocked_operations': items}}
-
-    def test_blocked_waits_name_barrier_phase_and_arrivals(self):
-        items = ([blocked(w, 102, 49168, 1, 1, 1, cta=w // 4, library=True) for w in range(8)]
-                 + [blocked(8, 182, 49184, 0, 0, 1, tx=(16384, 65536))]
-                 + [{'warp_id': 9, 'awaited_operation': 'bar.sync',
-                     'description': 'warp 9 awaits bar.sync key named_barrier[0][op=0]@cta[2]#path=[1]; arrived=[9, 10], '
-                                    'missing=[], expected=[], arrival_count=64/256'},
-                    {'warp_id': 10, 'awaited_operation': 'engine.semantic_progress',
-                     'description': 'warp 10 awaits engine.semantic_progress key engine.park[op=1]@warp[10]#path=[]; '
-                                    'arrived=[], missing=[], expected=[]'}])
-        self.assertEqual(ff.blocked_waits(self.deadlock(items), SOURCE), [
-            'kernel.py:102 `statement_102 = 102` [cuda.mbarrier_wait]: mbarrier at byte 49168 waits for phase 1: '
-            '1/1 arrivals, 0/0 transaction bytes; 8 of the 10 blocked warps listed wait here, in CTA 0 and 1 more',
-            'kernel.py:182 `statement_182 = 182`: mbarrier at byte 49184 waits for phase 0: 0/1 arrivals, '
-            '16384/65536 transaction bytes; 1 of the 10 blocked warps listed wait here, in CTA 0',
-            'named barrier 0: 64/256 threads arrived; 1 of the 10 blocked warps listed wait here, in CTA 2'])
-        shown = tool_result(checks('error', [self.deadlock(items)], 'clean', []), 1, None, findings=ALL, source=SOURCE)
-        finding = shown['details']['findings'][0]
-        self.assertEqual(len(finding['blocked_waits']), 3)
-        self.assertEqual(finding['message'], 'deadlock; 4096 blocked warps and 4096 synchronization waits')
-
-    def test_without_described_waits_nothing_is_added(self):
-        self.assertEqual(ff.blocked_waits(self.deadlock([{'warp_id': 0, 'description': 'warp 0 awaits something'}])), [])
-        shown = tool_result(checks('error', [self.deadlock([])], 'clean', []), 1, None, findings=ALL, source=SOURCE)
-        self.assertNotIn('blocked_waits', shown['details']['findings'][0])
-        shown = tool_result(checks('error', [race(1, 2)], 'clean', []), 1, None, findings=ALL, source=SOURCE)
-        self.assertNotIn('blocked_waits', shown['details']['findings'][0])
 
 
 class UnlocatedTests(unittest.TestCase):
@@ -736,15 +699,14 @@ class UnlocatedTests(unittest.TestCase):
     def test_an_operation_without_a_line_is_named_by_its_tir_text(self):
         shown = tool_result(checks('error', [self.oob(129)], 'clean', []), 2, None, findings=ALL, source=SOURCE)
         finding = shown['details']['findings'][0]
-        self.assertNotIn('where', finding)
-        self.assertEqual(finding['operation'], '`v[129]` (an element read in TIR form; the checker recorded no '
-                                               'kernel.py line for it)')
-        self.assertIsNone(ff.unlocated_operation(race(1, 2)))
-        self.assertIsNone(ff.unlocated_operation(uninitialized(40)))
+        self.assertEqual(finding['where'], cr.NO_LINE + '; its TIR form: `v[129]` (an element read)')
+        self.assertIsNone(record(race(1, 2))['tir'])
+        self.assertIsNone(record(uninitialized(40))['tir'])
 
     def test_findings_without_lines_group_by_operation(self):
-        found = ff.groups([self.oob(129), self.oob(129), self.oob(130)])
-        self.assertEqual([count for _, count in found], [2, 1])
+        findings = [self.oob(129), self.oob(129), self.oob(130)]
+        found = ff.groups(findings, [record(finding) for finding in findings])
+        self.assertEqual([count for _, _, count in found], [2, 1])
 
 
 class LibraryOpTests(unittest.TestCase):
@@ -752,7 +714,7 @@ class LibraryOpTests(unittest.TestCase):
         finding = race(81, 192)
         finding['details']['prior']['operation']['source']['source_span'] = {'kind': 'sequential', 'spans': [
             span(81), {'source_name': '/opt/venv/lib/python3.12/site-packages/tvm_tirx/lang/pipeline.py', 'line': 7}]}
-        self.assertEqual(ff.where(finding, SOURCE), 'write at kernel.py:81 `statement_81 = 81` [ptx.st] / read at '
+        self.assertEqual(where(finding, SOURCE), 'write at kernel.py:81 `statement_81 = 81` [ptx.st] / read at '
                                                     'kernel.py:192 `statement_192 = 192`')
 
 
@@ -894,7 +856,7 @@ class EngineStopTests(unittest.TestCase):
                               'stage': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}}}
 
     def stop(self, message):
-        return ('The CPU check stopped at an operation of the kernel (kernel.py:120 `statement_120 = 120`). The '
+        return ('racecheck stopped at an operation of the kernel (kernel.py:120 `statement_120 = 120`). The '
                 'checker reported: ' + message)
 
     def test_a_gpu_failure_after_the_stop_names_it(self):

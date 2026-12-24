@@ -79,6 +79,8 @@ import threading
 import time
 import traceback
 
+import check_record
+from check_record import Kernel, called_from, clip, outcome, say, statement
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
 
@@ -359,18 +361,6 @@ def diagnostic(result):
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
-# In its place for a check that ended at a barrier: what the checker saw there is the next_step (no_verdict_stop).
-BARRIER_NOTE = 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).'
-DEADLOCK_NOTE = 'No thread can continue in the simulation, and the checker gives no verdict on it (see next_step).'
-ACCESS_NOTE = "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step)."
-ERROR_NOTE = 'The checker stopped on an error that does not prove a defect of the kernel, so there is no verdict (see next_step).'
-# A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
-# check does not take as proof: finding_class 'unfinished') says where it stopped and what the checker
-# reported, verbatim, before INCOMPLETE. It neither says the kernel is wrong nor that the checker is.
-ENGINE_STOP = 'The check stopped at an operation of the kernel ({where}). The checker reported: {message}'
-ENGINE_MESSAGE_KEPT = 600
-
-
 # What each result of the model's own check (main) means, as facts; generic, nothing task-specific.
 # The CPU gate's results carry none, and verdicts and exit codes do not depend on it.
 NEXT_STEPS = {
@@ -387,10 +377,6 @@ NEXT_STEPS = {
                           'many of them have the same value as before the launch. numsim is a test you can use, on one '
                           'case; evaluate runs other cases on the GPU.',
 }
-# An analysis that ended at a limit of the checker, which records its name: NVFP4 episode 11 read "analysis incomplete
-# (no kernel.py line recorded...)" and looked for an operation of its kernel that the checker does not know.
-LIMIT_REACHED = ('The checker reached its own limit ({limit}) before it finished the analysis. This is not evidence for '
-                 "or against the kernel's correctness.")
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.
@@ -412,67 +398,49 @@ NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffe
                   'dump, synccheck, racecheck or probe for a test kernel')
 
 
-def limit_reached(finding):
-    """LIMIT_REACHED of an analysis_incomplete finding that names the checker's limit it ended at, else None."""
-    details = finding.get('details') if isinstance(finding, dict) else None
-    if (not isinstance(details, dict) or finding.get('kind') != 'analysis_incomplete'
-            or details.get('reason') != 'resource_limit' or not isinstance(details.get('resource'), str)):
-        return None
-    limit = details.get('limit') if isinstance(details.get('limit'), dict) else {}
-    value = '' if limit.get('value') is None else f": {limit['value']}" + (' ms' if limit.get('kind') == 'milliseconds' else '')
-    return LIMIT_REACHED.format(limit=details['resource'] + value)
+def checked_kernel(source):
+    """The file that main checks, for the records of its report."""
+    return Kernel(source, KERNEL_FILE, KERNEL_PATH, MBARRIERS)
 
 
-def limit_stop(result):
-    """LIMIT_REACHED of an unsupported check whose first finding is such a limit (of a probe, its last step that did not
-    pass), else None."""
-    report = result.get('report') if isinstance(result.get('report'), dict) else {}
-    if isinstance(report.get('steps'), dict):
-        return limit_stop(last_not_passed(report) or {})
-    findings = report.get('findings')
-    return limit_reached(findings[0]) if result.get('failure_kind') == 'checker_unsupported' and findings else None
+def stop_record(result, source=''):
+    """check_record of a result; of a probe, of its last step that did not pass, which its reason is about."""
+    report = result.get('report')
+    if isinstance(report, dict) and isinstance(report.get('steps'), dict):
+        return stop_record(last_not_passed(report) or {}, source)
+    return check_record.check_record(result, checked_kernel(source), finding_class)
 
 
 def with_next_steps(result, entry=None, source=''):
-    """The result with next_step on it and on each probe step (from its failure_kind, or no_verdict_stop's text where it
-    has one); entry: main's --entry."""
+    """The result with next_step on it and on each probe step (from its failure_kind, or what kept it from a
+    verdict: stop_record), and reason on a step that the latter explains; entry: main's --entry."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
         report['steps'] = {name: with_next_steps(step, entry, source) for name, step in report['steps'].items()}
     if 'failure_kind' in result:
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
-        result['next_step'] = no_verdict_stop(result, source) or limit_stop(result) or race_next_step(
-            result) or NEXT_STEPS.get(
+        stop = stop_record(result, source)
+        result['next_step'] = say(stop, 'stop') or race_next_step(result, source) or NEXT_STEPS.get(
             result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
+        if say(stop, 'stop_reason') and result.get('tool') != 'probe' and 'error' not in result:
+            result['reason'] = clip(' '.join(say(stop, 'stop_reason').split()), REASON_CHARS)
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
             result['next_step'] += TEST_KERNEL_STEP
     return result
 
 
-def engine_stop(report, source=''):
-    """ENGINE_STOP of a report's first engine_error finding that kept its check from finishing
-    (finding_class 'unfinished'); None without one."""
-    findings = [f for f in (report or {}).get('findings') or [] if isinstance(f, dict)]
-    stop = next((f for f in findings if f.get('kind') == 'engine_error' and finding_class(f) == 'unfinished'
-                 and isinstance(f.get('message'), str)), None)
-    if stop is None:
-        return None
-    where = finding_where(stop, source.splitlines(), operation_lines(findings))
-    return ENGINE_STOP.format(where=where, message=_line(stop['message'].strip(), ENGINE_MESSAGE_KEPT))
-
-
 def with_facts(result, source=''):
-    """The result with INCOMPLETE (after engine_stop, when there is one; stop_note in its place for a check
-    that no_verdict_stop explains) appended to the error (or the report summary) of every failed or unsupported step
-    whose analysis did not finish."""
+    """The result with INCOMPLETE (after the engine error it stopped at; what else kept it from a verdict in its place)
+    appended to the error (or the report summary) of every failed or unsupported step whose analysis did not finish."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
         report['steps'] = {name: with_facts(step, source) for name, step in report['steps'].items()}
     if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
-        stop = engine_stop(report, source) if isinstance(report, dict) else None
-        fact = f'{stop}\n{INCOMPLETE}' if stop else stop_note(no_verdict_stop(result, source)) or INCOMPLETE
+        stop = stop_record(result, source)
+        engine = say(stop, 'engine')
+        fact = f'{engine}\n{INCOMPLETE}' if engine else say(stop, 'stop_note') or INCOMPLETE
         if isinstance(result.get('error'), str):
             result['error'] = result['error'].rstrip() + '\n' + fact
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
@@ -718,8 +686,7 @@ def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monoton
     for (line, mode, c), (cases, called) in found.items():
         (b, lanes), *others = cases.items()
         where = f'kernel.py:{line}' if line else 'kernel.py'
-        if called:
-            where += CALLED_FROM.format(lines=', '.join(f'kernel.py:{caller}' for caller in called))
+        where += called_from(called)
         outside = 'outside its segment or above the clamp' if c >> 8 & 31 else f'above {c & 31}'
         more = f' (and others with b = {", ".join(str(other) for other, _ in others)})' if others else ''
         if mode in ('up', 'down'):
@@ -872,8 +839,6 @@ def note_tensor_maps(report, func, path, source):
 # The checkers name an mbarrier by its byte in the CTA's shared memory, which stands nowhere in the kernel. The model's own
 # checks add the statement that initializes it.
 MBARRIERS = {}      # {byte: its initializing statements, as text}, of the kernel that main checks
-MBARRIER_SITES = 3
-MBARRIER_AT = re.compile(r'(the mbarrier at shared-memory byte (\d+) of CTA \d+)(?! \(initialized)')
 
 
 def shared_arrays(nodes):
@@ -945,7 +910,7 @@ def index_values(index, call, nodes):
 def mbarrier_sites(nodes, path, source):
     """{byte: [text]} of the statements among IR `nodes` that initialize an mbarrier of the shared-memory pool: the line
     and, for an index outside its array, the index and the array. An index whose values are not known names no statement."""
-    nodes, target, lines, sites = list(nodes), os.path.realpath(str(path)), source.splitlines(), {}
+    nodes, target, kernel, sites = list(nodes), os.path.realpath(str(path)), Kernel(source), {}
     arrays = shared_arrays(nodes)
     for node in nodes:
         if str(getattr(getattr(node, 'op', None), 'name', '')) != 'tirx.ptx.mbarrier_init':
@@ -962,11 +927,11 @@ def mbarrier_sites(nodes, path, source):
             continue
         constant = isinstance(getattr(element.indices[0], 'value', None), int)
         for index in index_values(element.indices[0], node, nodes) or ():
-            text = _statement(lines, line)
+            text = statement(kernel.place((line,)))
             if not 0 <= index < shape[0]:
                 where = next(iter(location_lines(declared, target)), None)
                 text += (f' with index {index}, which is outside the array\'s {shape[0]} element{"s" if shape[0] > 1 else ""}'
-                         + (f' ({_statement(lines, where)})' if where else ''))
+                         + (f' ({statement(kernel.place((where,)))})' if where else ''))
             elif not constant:
                 text += f' (element {index})'
             sites.setdefault(start + index * size, []).append(text)
@@ -983,24 +948,6 @@ def note_mbarriers(func, path, source):
         MBARRIERS.update(mbarrier_sites(post_order_nodes(func.body), path, source))
     except Exception:
         return
-
-
-def initialized_at(byte):
-    """'kernel.py:81 `...`' for the statements that initialize the mbarrier at this byte; '' when none is known."""
-    sites = MBARRIERS.get(int(byte), [])
-    more = f' and at {len(sites) - MBARRIER_SITES} more places' if len(sites) > MBARRIER_SITES else ''
-    return ' and at '.join(sites[:MBARRIER_SITES]) + more
-
-
-def with_mbarriers(text):
-    """The text with the initializing statement after each mbarrier it names, the first time."""
-    seen = set()
-
-    def named(found):
-        sites = '' if found[2] in seen else initialized_at(found[2])
-        seen.add(found[2])
-        return found[1] + (f' (initialized at {sites})' if sites else '')
-    return MBARRIER_AT.sub(named, text)
 
 
 def registry_task():
@@ -2273,22 +2220,11 @@ def simulator_error(error):
 
 
 def deadlock_text(error):
-    """DEADLOCK_SEEN for an executor's deadlock message, with its first BLOCKED_WAITS_SHOWN different waits and the
-    statements that initialize their mbarriers; None for any other text."""
+    """What an executor's deadlock message says, with the first different waits and the statements that initialize their
+    mbarriers; None for any other text."""
     if not re.search(r'(?:^|: )executor deadlock after \d+ polls', error):
         return None
-    warps, waits = DEADLOCK_WARPS.search(error), []
-    for part in error.split('; warp ')[1:]:
-        warp, mbarrier, named = part.split(' ', 1)[0], MBARRIER_AWAITED.search(part), NAMED_AWAITED.search(part)
-        if mbarrier or named:  # the same wait in another CTA is listed once
-            key = mbarrier.group(1, 3, 4, 5, 6, 7) if mbarrier else named.group(1, 3, 4)
-            if key not in [one[0] for one in waits]:
-                waits.append((key, f'warp {warp} waits' + (MBARRIER_HAS.format(*mbarrier.groups()) if mbarrier
-                                                           else NAMED_HAS.format(*named.groups()))))
-        if len(waits) == BLOCKED_WAITS_SHOWN:
-            break
-    text = DEADLOCK_SEEN.format(count=f': {len(warps[1].split(","))} warps were blocked' if warps else '')
-    return with_mbarriers(text + (f' For example, {"; ".join(one[1] for one in waits)}.' if waits else ''))
+    return say(check_record.finding_record({'kind': 'deadlock', 'message': error}, checked_kernel('')), 'deadlock')
 
 
 def failure(identity, stage, exc, message=None):
@@ -2398,16 +2334,11 @@ CLOSING_FINISHED = '{tool} finished: {outcome}; result in {file}'
 CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running; result in {file}'
 
 
-def outcome(result):
-    """How a finished check ended, for its closing progress line; of a probe, with the step that ended it."""
+def closing_outcome(result):
+    """The outcome of a finished check, for its closing progress line; of a probe, with the step that ended it."""
     steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
-    at = [name for name, step in steps.items() if step.get('status') != 'passed'][-1:] if steps else []
-    at = at[0] if at else ''
-    if result['status'] == 'passed':
-        return 'passed'
-    if result.get('failure_kind') in NO_VERDICT_KINDS:
-        return NO_VERDICT + (f' from {at}' if at else '')
-    return 'failed' + (f' at {at}' if at else '')
+    at = next((name for name, step in reversed((steps or {}).items()) if outcome(step) != 'passed'), None)
+    return outcome(result) + (f'{" from" if outcome(result) == "no verdict" else " at"} {at}' if at else '')
 
 
 def check(path, mode, entry=None):
@@ -2597,21 +2528,13 @@ SAVED_BUDGET = 1_000_000
 # line. Ids are per kernel, so an operation whose kernel index is not known is not looked up. A finding with no
 # kernel.py line of an operation at all says what is known: the operation's TIR text, and the line of
 # the kernel or launch the checker attributes the whole finding to. The CPU gate's results carry none.
-WHERE_SHOWN = 3
-WHERE_ROLES = {'reader_operation': 'read', 'writer_operation': 'write', 'blocked_operations': 'wait'}
-OPERATION_ID = re.compile(r'kernel:(\d+)/warp:\d+/seq:\d+/source:op:(\d+)')
-MESSAGE_ACCESS = re.compile(r'\bkind:(load|store)\b')
-NO_LINE = 'no kernel.py line recorded for the operation'
+NO_LINE = check_record.NO_LINE
 # The name of the file that main checks. The texts of this file say kernel.py; for a check of /workspace/kernel2.py
 # file_named puts the file's own name before their line numbers. A SwiGLU episode read "no kernel.py line recorded"
 # for a wait at line 133 of its kernel2.py and changed another barrier.
 KERNEL_FILE = 'kernel.py'
 KERNEL_PATH = None  # its path, when the name is another: a span of the library's pipeline.py is not the model's file
 KERNEL_PLACE = re.compile(r'(?<![\w/.-])kernel\.py(?=:\d)|(?<=\bno )kernel\.py(?= line recorded)')
-TIR_FORM = '; its TIR form: `{text}`'
-CALLED_FROM = ' (called from {lines})'
-ANCHOR = {'kernel': '; the finding is attributed to the whole kernel (kernel.py:{line}), not to one statement',
-          'launch': '; the finding is attributed to the launch (kernel.py:{line}), not to one statement'}
 
 
 def file_named(node):
@@ -2625,159 +2548,6 @@ def file_named(node):
     return KERNEL_PLACE.sub(lambda _: KERNEL_FILE, node) if isinstance(node, str) else node
 
 
-def _span_chain(span):
-    """The kernel.py (KERNEL_FILE) lines of a source span, outermost call first: the last is the statement itself, the
-    others the lines it is called from (a helper's statement)."""
-    if not isinstance(span, dict):
-        return ()
-    if span.get('kind') == 'sequential':
-        return tuple(line for part in span.get('spans') or [] for line in _span_chain(part))
-    line = span.get('line')
-    named = str(span.get('source_name') or '')
-    ours = (os.path.realpath(named) == KERNEL_PATH if KERNEL_PATH and '/' in named
-            else named.rsplit('/', 1)[-1] == KERNEL_FILE)
-    return (line,) if ours and isinstance(line, int) and line > 0 else ()
-
-
-def _int(value):
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _records(node, role=None, kernel=None):
-    """(role, kernel index, dict) of every dict in a finding's details: the role from the nearest access
-    kind, the kernel index from the nearest record that names one."""
-    if isinstance(node, dict):
-        if isinstance(node.get('access_kind'), str):
-            role = node['access_kind']
-        kernel = _int(node.get('kernel_index')) if _int(node.get('kernel_index')) is not None else kernel
-        yield role, kernel, node
-        for key, value in node.items():
-            yield from _records(value, WHERE_ROLES.get(key, role), kernel)
-    elif isinstance(node, list):
-        for value in node:
-            yield from _records(value, role, kernel)
-
-
-def operation_lines(findings):
-    """{(kernel index, source_op_id): its kernel.py lines (_span_chain)} of every operation the findings
-    record with a span."""
-    lines = {}
-    for finding in findings:
-        if isinstance(finding, dict):
-            for _, kernel, record in _records(finding.get('details')):
-                chain = _span_chain(record.get('source_span'))
-                op = _int(record.get('source_op_id'))
-                if chain and 'scope' not in record and op is not None and kernel is not None:
-                    lines.setdefault((kernel, op), chain)
-    return lines
-
-
-def _statement(source_lines, line, callers=()):
-    text = source_lines[line - 1].strip() if 0 < line <= len(source_lines) else ''
-    return (f'kernel.py:{line}' + (f' `{_line(text, 120)}`' if text else '')
-            + (CALLED_FROM.format(lines=', '.join(f'kernel.py:{c}' for c in callers)) if callers else ''))
-
-
-def _line(text, keep):
-    return text if len(text) <= keep else text[:keep - 3] + '...'
-
-
-def finding_where(finding, source_lines, operations):
-    """Where a finding is in kernel.py, as one line: 'write at kernel.py:104 `A[i] = x` / read at ...';
-    without an operation's line, what is known (NO_LINE, TIR_FORM, ANCHOR)."""
-    details = finding.get('details')
-    access = MESSAGE_ACCESS.search(str(finding.get('message') or ''))
-    default = {'load': 'read', 'store': 'write'}[access[1]] if access else None
-    sites, anchor, tir, named = {}, None, None, None
-    for role, kernel, record in _records(details):
-        chain = _span_chain(record.get('source_span'))
-        if 'scope' in record:
-            # An anchor of the scope operation is the statement itself, as evaluate reads it (finding_feedback.kernel_sites).
-            named = named or (chain if record['scope'] == 'operation' else None)
-            anchor = anchor or ((record['scope'], chain[-1]) if chain and record['scope'] in ANCHOR else None)
-            continue
-        if not chain and _int(record.get('source_op_id')) is not None and kernel is not None:
-            chain = operations.get((kernel, record['source_op_id']), ())
-        if chain:
-            line = chain[-1]
-            if line not in sites or (sites[line][0] is None and role):
-                sites[line] = (role, chain[:-1])
-        elif tir is None and isinstance(record.get('source_text'), str) and record['source_text'].strip():
-            tir = ' '.join(record['source_text'].split())
-    if not sites:
-        for kernel, op in OPERATION_ID.findall(str(finding.get('message') or '')):
-            chain = operations.get((int(kernel), int(op)))
-            if chain:
-                sites.setdefault(chain[-1], (None, chain[:-1]))
-    if named and not sites:
-        sites[named[-1]] = (None, named[:-1])
-    if sites:
-        parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line, callers)
-                 for line, (role, callers) in list(sites.items())[:WHERE_SHOWN]]
-        if len(sites) > WHERE_SHOWN:
-            parts.append(f'{len(sites) - WHERE_SHOWN} more lines')
-        return ' / '.join(parts)
-    text = NO_LINE + (TIR_FORM.format(text=_line(tir, 160)) if tir else '')
-    return text + (ANCHOR[anchor[0]].format(line=anchor[1]) if anchor else '')
-
-
-AFTER_COMMIT = ('kernel.py:{alloc} `{code}` allocates shared memory after `{commit_code}` (line {commit}), which '
-                'fixed the size of the shared memory: what is allocated later lies outside it. Call commit() after the last '
-                'allocation, or leave it out: it is then called at the end of the kernel.')
-
-
-def after_commit(source):
-    """AFTER_COMMIT for the first allocation from a txl.smem_pool() after its commit() in the source, or None.
-    finding_feedback.after_commit is the same, for evaluate."""
-    try:
-        functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)]
-    except (SyntaxError, ValueError):
-        return None
-    lines = source.splitlines()
-    for fn in functions:
-        nodes, pools, commits = list(ast.walk(fn)), {}, {}
-        for n in sorted((n for n in nodes if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
-            value = ast.unparse(n.value)
-            for target in n.targets:  # pool = txl.smem_pool(); and pool.pool, the pool it wraps
-                if value.startswith('txl.smem_pool('):
-                    pools[ast.unparse(target)] = pools[ast.unparse(target) + '.pool'] = ast.unparse(target)
-                elif value in pools:
-                    pools[ast.unparse(target)] = pools[value]
-        calls = sorted((n for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)),
-                       key=lambda n: n.lineno)
-        for n in calls:
-            used = [ast.unparse(n.func.value)] if n.func.attr.startswith(('alloc', 'commit')) else [
-                ast.unparse(arg) for arg in n.args[:1]]  # txl.Pipeline(pool, ...), txl.MBarrier(pool, ...)
-            pool = next((pools[name] for name in used if name in pools), None)
-            if pool and n.func.attr == 'commit' and not n.args and not n.keywords:
-                commits.setdefault(pool, n.lineno)
-            elif pool and n.lineno > commits.get(pool, n.lineno):
-                return AFTER_COMMIT.format(alloc=n.lineno, code=lines[n.lineno - 1].strip()[:120], commit=commits[pool],
-                                           commit_code=lines[commits[pool] - 1].strip()[:80])
-    return None
-
-
-def past_shared_memory(finding):
-    """Whether a finding is an access that starts at or past the end of the kernel's shared memory."""
-    found = re.search(r'pointer byte range \[(\d+), \d+\) exceeds (\d+) bytes', str(finding.get('message')))
-    return bool(finding.get('kind') == 'oob' and found and int(found[1]) >= int(found[2]) <= 1 << 18
-                and '\\"shared\\"' in json.dumps(finding.get('details')))
-
-
-# A finding about an mbarrier initialized again names the first initialization only by an operation id ("prior event:
-# kernel:0/warp:8/seq:1/source:op:146"): a blockwise FP8 episode searched its reports for that id for seven turns.
-INITIALIZED_AGAIN = ('mbarrier_reinit_without_inval', 'mbarrier_reinit_while_active', 'mbarrier_reinit_before_consumption',
-                     'mbarrier_causal_already_initialized')
-INITIALIZED_AT = 'The mbarrier at shared-memory byte {byte} is initialized at {sites}.'
-
-
-def initialized_again(finding):
-    """INITIALIZED_AT for a finding about an mbarrier that is initialized again, or None."""
-    place = BARRIER_PLACE.search(str(finding.get('message')))
-    sites = place and finding.get('kind') in INITIALIZED_AGAIN and initialized_at(place[1])
-    return INITIALIZED_AT.format(byte=place[1], sites=sites) if sites else None
-
-
 def with_where(result, source):
     """The result with `where` on every finding of its report and of each probe step's report."""
     report = result.get('report')
@@ -2789,520 +2559,44 @@ def with_where(result, source):
                 with_where(step, source)
     findings = report.get('findings')
     if isinstance(findings, list):
-        lines, operations, late = source.splitlines(), operation_lines(findings), after_commit(source)
-        def cause(finding):
-            text = limit_reached(finding) or (late if late and past_shared_memory(finding) else initialized_again(finding))
-            return {'cause': text} if text else {}
-        report['findings'] = [{**{k: f[k] for k in ('status', 'kind') if k in f},
-                               'where': finding_where(f, lines, operations), **cause(f), **f}
-                              if isinstance(f, dict) else f
-                              for f in findings]
+        kernel = checked_kernel(source)
+        operations = check_record.operation_lines(findings, kernel)
+
+        def located(finding):
+            record = check_record.finding_record(finding, kernel, operations)
+            cause = say(record, 'cause')
+            return {**{k: finding[k] for k in ('status', 'kind') if k in finding}, 'where': say(record, 'where'),
+                    **({'cause': cause} if cause else {}), **finding}
+        report['findings'] = [located(f) if isinstance(f, dict) else f for f in findings]
     return result
 
 
-# ---- A check that ended at a barrier -------------------------------------------------------------
-# A barrier finding the check does not take as proof (harness_check.ENGINE_INTERNAL_KINDS: the check ends
-# without a verdict, checker_execution) is a fact about the simulated kernel, not a failure of the tool. Its
-# text says what the checker saw and at which barrier, and that the checker does not know which side is at
-# fault. The finding's class, the failure_kind and the grade do not depend on it. This block is the same in
-# setup/tirx-b200/harness_check.py (the model's own check) and examples/tirx_agent/finding_feedback.py
-# (evaluate); test_barrier_messages compares them.
-BARRIER_KIND = re.compile(r'deadlock|elect_sync_named_barrier|(?:mbarrier|named_barrier|cluster_barrier|'
-                          r'synchronization|fixed_sync|aligned_sync)_\w+')
-BARRIER_STOP = '{tool} gives no verdict because of a barrier in the simulated kernel. {seen} {undecided}'
-UNDECIDED = ('The tool did not crash. It does not know whether the kernel uses the barrier wrongly or the checker '
-             'cannot follow a correct use, so this is neither a proven defect nor a clean result.')
-BARRIER_ID = r'PhysicalBarrierId \{ allocation_id: \d+, byte_offset: \d+, target_global_cta_id: \d+ \}'
-BARRIER_PLACE = re.compile(r'byte_offset: (\d+), target_global_cta_id: (\d+)')
-BARRIER_NAME = 'the mbarrier at shared-memory byte {} of CTA {}'
-BARRIER_OPERATION = r'kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\]'
-BARRIER_OPERATION_IDS = re.compile(r'kernel:(\d+)/warp:(\d+)/seq:\d+/source:op:(\d+)')
-# (the checker's message, the same in plain words). {barrier} is the message's barrier; {op1} and {op2} are
-# its operations in order, else the finding's own: the warp, and the kernel.py line if the report records it.
-# A phase is the checker's generation: phases are numbered from 0 at the barrier's initialization.
-BARRIER_SEEN = [(re.compile(pattern.replace('BARRIER', BARRIER_ID).replace('OPERATION', BARRIER_OPERATION)), text)
-                for pattern, text in (
-    (r'transaction completion targeted already-complete mbarrier BARRIER generation (?P<g>\d+)',
-     '{op1} issued an asynchronous operation for phase {g} of {barrier}, and it completed when that phase was '
-     'already complete: the phase had received every arrival and transaction byte it was set to expect without '
-     'this operation.'),
-    (r'transaction completion for mbarrier BARRIER generation (?P<g>\d+) is stale; current generation is (?P<h>\d+)',
-     '{op1} issued an asynchronous operation for phase {g} of {barrier}, and it completed when the barrier was '
-     'already in phase {h}.'),
-    (r'mbarrier BARRIER generation (?P<g>\d+) wait OPERATION can be overtaken by generation (?P<h>\d+) completion',
-     '{op1} waits for phase {g} of {barrier}. The checker found nothing that keeps phase {h}, which {op2} signals, '
-     'from completing before this wait returns.'),
-    (r'mbarrier wait phase for BARRIER must be 0 or 1, got (?P<g>-?\d+)',
-     '{op1} waits on {barrier} with phase value {g}. The checker accepts only 0 or 1.'),
-    (r'mbarrier BARRIER generation (?P<g>\d+) received (?P<n>\d+) arrivals, expected (?P<m>\d+)',
-     # The count is taken after the arrive that passed {m}, whose active lanes count one by one.
-     '{op1} signaled {barrier}, which then had at least {n} arrivals in phase {g}; the checker expected {m}. The check '
-     'stopped at the first arrive past that count, so more may follow. An arrive executed by several threads of a warp '
-     'counts for each of them.'),
-    (r'mbarrier\.init does not happen before (?P<what>.+?) on BARRIER epoch \d+ generation (?P<g>\d+)',
-     '{op1} uses {barrier} ({what}, phase {g}). The checker found no synchronization that orders the '
-     'initialization of the barrier before this use.'),
-    (r'next-generation (?P<what>arrive|mbarrier\.expect_tx) attempted on BARRIER before generation (?P<g>\d+) was '
-     r'consumed; prior event: OPERATION at OPERATION',
-     '{op2} started the next phase of {barrier} ({what}) before the checker saw any wait return for phase {g}, '
-     'which {op1} had completed.'),
-    (r'(?P<what>mbarrier[\w. ]*) on BARRIER epoch \d+ started before generation (?P<g>\d+) was consumed',
-     '{op1} started the next phase of {barrier} ({what}) before the checker saw any wait return for phase {g}.'),
-    (r'generation (?P<g>\d+) consumption does not happen before (?P<what>.+?) on BARRIER epoch \d+ '
-     r'generation (?P<h>\d+)',
-     '{op1} uses {barrier} for phase {h} ({what}). The checker found no synchronization that orders the wait for '
-     'phase {g} before this use.'),
-)]
-BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
-BARRIER_REPORTED = 'The checker reported: {message}'
-# The fact comes first: NVFP4 episodes 2 and 9 read "gives no verdict" and evaluated a kernel that then hung on the GPU.
-DEADLOCK_STOP = '{seen} {tool} gives no verdict on it. {undecided}'
-DEADLOCK_SEEN = 'No thread can continue in the simulation{count}.'
-DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
-DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
-# A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
-MBARRIER_AWAITED = re.compile(r'key mbarrier\[allocation#\d+\+(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S* phase (\d+);.*?'
-                              r'arrival_count=(\d+)/(\d+), transactions=(\d+)/(\d+)')
-NAMED_AWAITED = re.compile(r'key named_barrier\[(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S*;.*?arrival_count=(\d+)/(\d+)')
-MBARRIER_HAS = ' for phase value {2} on ' + BARRIER_NAME.format('{0}', '{1}') + (
-    ' (recorded: {3} of {4} arrivals, {5} of {6} transaction bytes)')
-NAMED_HAS = ' at named barrier {0} of CTA {1} (recorded: {2} of {3} threads arrived)'
-BLOCKED_WAITS_SHOWN = 2
-BARRIER_MESSAGE_KEPT = 400
-# The same for an access past the end of the CTA's shared memory (harness_check.UNSETTLED_OOB in the form that
-# says so): the checker names the address, the memory's size and the nearest view, and leaves open what the GPU
-# does with it.
-ACCESS_STOP = '{tool} gives no verdict because of a shared-memory access in the simulated kernel. {seen} {undecided}'
-ACCESS_UNDECIDED = ('The tool did not crash. It does not know whether this access faults on the GPU, so this is neither a '
-                    'proven defect nor a clean result.')
-ACCESS_MESSAGE = re.compile(
-    r'raw shared address (?P<address>\d+) \(lane (?P<lane>\d+)\) exceeds allocation or does not name a declared '
-    r"shared-memory view: the CTA's shared memory is bytes \[0, (?P<size>\d+)\) and the address is (?P<past>the first "
-    r'byte past its end|\d+ bytes past its end)(?:; the nearest declared view is (?P<view>[^\n]*?\d+ bytes long), and '
-    r'the address is (?P<beside>[^\n]*))?')
-ACCESS_SEEN = ("Lane {lane} of {op} accessed shared-memory address {address}. The CTA's shared memory is bytes [0, {size}), "
-               'so the address is {past}.')
-ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
-
-
-def barrier_operation(kernel, warp, op, site):
-    """'warp 5 at kernel.py:524 `...`': site(kernel, op) is the operation's kernel.py line, else None."""
-    line = site(kernel, op)
-    return f'warp {warp}' + (f' at {line}' if line else '')
-
-
-def blocked_at(details, site):
-    """The first BLOCKED_WAITS_SHOWN different blocked waits a deadlock records, each a warp, its line and what
-    its barrier had received; '' when it records none in a known form."""
-    shown, seen = [], set()
-    blocked = details.get('blocked_operations')
-    for item in blocked if isinstance(blocked, list) else []:
-        operation = item.get('operation') if isinstance(item, dict) else None
-        text = str(item.get('description') or '') if isinstance(item, dict) else ''
-        mbarrier, named = MBARRIER_AWAITED.search(text), NAMED_AWAITED.search(text)
-        if not (mbarrier or named):
-            continue
-        operation = operation if isinstance(operation, dict) else {}
-        # The same wait in another warp or CTA is listed once.
-        key = (operation.get('source_op_id'), *(mbarrier.group(1, 3, 4, 5, 6, 7) if mbarrier else named.group(1, 3, 4)))
-        if key in seen or len(shown) == BLOCKED_WAITS_SHOWN:
-            continue
-        seen.add(key)
-        who = barrier_operation(operation.get('kernel_index'), item.get('warp_id'), operation.get('source_op_id'), site)
-        shown.append(f' For example, {who} waits' if not shown else f'; {who} waits')
-        shown[-1] += MBARRIER_HAS.format(*mbarrier.groups()) if mbarrier else NAMED_HAS.format(*named.groups())
-    return ''.join(shown) + ('.' if shown else '')
-
-
-def barrier_seen(finding, site, where):
-    """What the checker saw at the barrier of a finding, in plain words; the checker's own message when it is in
-    no known form. site gives an operation's kernel.py line (barrier_operation), where the finding's."""
-    message, details = finding['message'], finding.get('details')
-    details = details if isinstance(details, dict) else {}
-    if finding['kind'] == 'deadlock':
-        count, warps = DEADLOCK_COUNT.search(message), DEADLOCK_WARPS.search(message)
-        count = count[1] if count else len(warps[1].split(',')) if warps else None
-        waits = blocked_at(details, site)
-        return (DEADLOCK_SEEN.format(count=f': {count} warps were blocked' if count else '')
-                + (waits or f' Where: {where}.'))
-    for pattern, text in BARRIER_SEEN:
-        found = pattern.search(message)
-        if found is None:
-            continue
-        ids = BARRIER_OPERATION_IDS.findall(message[found.start():])
-        own = details.get('operation')
-        if not ids and isinstance(own, dict):
-            ids = [(own.get('kernel_index'), own.get('global_warp_id'), own.get('source_op_id'))]
-        # Each operation once, in order: a wait's message repeats it.
-        ids = list(dict.fromkeys(tuple(int(i) for i in one) for one in ids if None not in one))
-        operations = [barrier_operation(*one, site) for one in ids] or ['a warp']
-        named = {k: BARRIER_USES.get(v, v) for k, v in found.groupdict().items()}
-        seen = text.format(barrier=BARRIER_NAME.format(*BARRIER_PLACE.search(found[0]).groups()), op1=operations[0],
-                           op2=operations[-1], **named)
-        seen = seen[0].upper() + seen[1:]
-        return seen if any('kernel.py:' in one for one in operations) else f'{seen} Where: {where}.'
-    text = message if len(message) <= BARRIER_MESSAGE_KEPT else message[:BARRIER_MESSAGE_KEPT - 3] + '...'
-    return f'{BARRIER_REPORTED.format(message=text)}. Where: {where}.'
-
-
-
-def access_seen(finding, site, where):
-    """Which access past the end of the CTA's shared memory a finding names, in plain words, or None when its
-    message is not in that form; site and where as in barrier_seen."""
-    found = ACCESS_MESSAGE.search(finding['message'])
-    if finding.get('kind') != 'oob' or found is None:
-        return None
-    details = finding.get('details')
-    own = details.get('operation') if isinstance(details, dict) else None
-    ids = [own.get(k) for k in ('kernel_index', 'global_warp_id', 'source_op_id')] if isinstance(own, dict) else [None]
-    warp = re.match(r'warp (\d+) ', finding['message'])
-    operation = (barrier_operation(*ids, site) if None not in ids else f'warp {warp[1]}' if warp else 'a warp')
-    seen = ACCESS_SEEN.format(op=operation, **found.groupdict())
-    if found['view']:
-        beside = '' if found['beside'] == found['past'] else f'; the address is {found["beside"]}'
-        seen += ACCESS_VIEW.format(view=found['view'], beside=beside)
-    return seen if 'kernel.py:' in operation else f'{seen} Where: {where}.'
-
-
-# An error verdict without a finding that proves a defect or names a stop above (diagnostic, UMBRELLA_KIND,
-# BOOKKEEPING_OOB): a blockwise FP8 episode read it as "synccheck passed".
-ERROR_START = ' gives no verdict: the checker stopped on an error that does not prove a defect. '
-ERROR_REST = ' Later operations were not checked. '
-ERROR_STOP = ('{tool}' + ERROR_START + '{seen}' + ERROR_REST + 'The cause may be the kernel or the checker.')
-LATE_ARRIVAL = re.compile(
-    r'waiter for completion action PhysicalCompletionAction \{.*?byte_offset: (\d+), target_global_cta_id: (\d+) \}, '
-    r'generation: (\d+), kind: Arrival \{ warp_id: (\d+), arrival_count: \d+ \} \} did not register generation \3: '
-    r'Ready \{ generation: Some\(\3\)')
-LATE_ARRIVAL_SEEN = ('The checker counted an asynchronous arrive of warp {3} on ' + BARRIER_NAME.format('{0}', '{1}') + ' for phase '
-                     '{2}, and that phase was already complete when the arrive took effect.')
-
-
-def error_stop(first, tool, where):
-    """ERROR_STOP for the unproven error `first`."""
-    late, place = LATE_ARRIVAL.search(first['message']), BARRIER_PLACE.search(first['message'])
-    if late:
-        seen = LATE_ARRIVAL_SEEN.format(*late.groups())
-    else:
-        seen = BARRIER_REPORTED.format(message=_line(first['message'].strip(), BARRIER_MESSAGE_KEPT)) + '.'
-        seen += f' It names {BARRIER_NAME.format(*place.groups())}.' if place else ''
-    if not place or not initialized_at(place[1]):
-        seen += f' Where: {where}.'
-    return ERROR_STOP.format(tool=tool, seen=seen)
-
-
-def no_verdict_stop(result, source=''):
-    """stop_text with the statements that initialize the mbarriers it names."""
-    text = stop_text(result, source)
-    return text and with_mbarriers(text)
-
-
-def stop_text(result, source=''):
-    """What the checker saw, for a check without a verdict (checker_execution), or a probe whose last step that did not
-    pass (the one its reason is about) is such a check, whose first unfinished finding is a barrier finding (BARRIER_STOP) or an access past the end of the CTA's shared
-    memory (ACCESS_STOP); None otherwise."""
-    report = result.get('report')
-    if result.get('failure_kind') != 'checker_execution' or not isinstance(report, dict):
-        return None
-    if isinstance(report.get('steps'), dict):
-        return stop_text(last_not_passed(report) or {}, source)
-    findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
-    first = next((f for f in findings if finding_class(f) in ('unfinished', 'unclassified')), None)
-    unproven = first is None and stopped_unproven(result)
-    if unproven:
-        first = next((f for f in findings if f.get('status', 'error') == 'error'), None)
-    if first is None or not isinstance(first.get('message'), str):
-        return None
-    lines, operations = source.splitlines(), operation_lines(findings)
-
-    def site(kernel, op):
-        chain = operations.get((kernel, op))
-        return _statement(lines, chain[-1], chain[:-1]) if chain else None
-    tool, where = result.get('tool') or 'check', finding_where(first, lines, operations)
-    if unproven:
-        return error_stop(first, tool, where)
-    access = access_seen(first, site, where)
-    if access:
-        return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
-    if first.get('kind') not in ENGINE_INTERNAL_KINDS or not BARRIER_KIND.fullmatch(first['kind']):
-        return None
-    shape = DEADLOCK_STOP if first['kind'] == 'deadlock' else BARRIER_STOP
-    return shape.format(tool=tool, seen=barrier_seen(first, site, where), undecided=UNDECIDED)
-
-
-# ---- A race says which order is missing ------------------------------------------------------------
-# A data_race finding names one missing order (ordering_failure). The text states what the checker found and orders of
-# steps that it accepts, never what the hardware needs; where the finding leaves open which access should come first or
-# which step is missing, it says so, and a finding without the field gets no text here. This block is the same in
-# setup/tirx-b200/harness_check.py (the model's own check) and examples/tirx_agent/finding_feedback.py (evaluate);
-# test_finding_feedback compares them.
-#
-# What the checker's fields mean: missing_proxy_bridge is reported whenever the two accesses use different proxies
-# and no complete chain (completion, proxy fence, synchronization) orders them, whatever part of it exists; the other
-# failures are for one proxy. `prior` is only the access the checker recorded first (for global memory not even that):
-# an asynchronous access is recorded when it completes but carries the identity of its issue, so a copy that is
-# `current` may have been issued long before `prior`. Which was issued first is known in one warp, from
-# per_warp_sequence, and nowhere else (race_first). async_lifetime_not_drained adds that the thread of `current` had
-# seen the issue of `prior`. loop_frames are the loops around the operation in the checked program, outermost first,
-# each with how often its body had run before (engine-rs operation.rs LoopFrame; exact per access:
-# test_native_race_loop_instances).
-RACE_PAGE = ' See /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/docs/{}.md.'
-RACE_CAUSE = (('missing_proxy_bridge', re.compile(r'no (\w+)->(\w+) proxy bridge from (\S+) to (\S+) orders')),
-              ('async_lifetime_not_drained', re.compile('an asynchronous access is not completed before')),
-              ('missing_same_warp_lane_order', re.compile('different lanes in the same warp have no')),
-              ('missing_inter_actor_sync', re.compile('no synchronization edge orders the actors')),
-              ('missing_release_acquire', re.compile('no release/acquire edge orders')))
-RACE_KINDS = re.compile(r'unordered (read|write)/(read|write) on ')
-RACE_SPACES = re.compile(r'/lane:\d+ \w+ (\w+) allocation#')
-RACE_PLACES = re.compile(r'/warp:(\d+)/seq:(\d+)/')
-# A PTX operation's name in the report (without tirx.ptx.) -> the instruction the text names, by prefix, in order.
-RACE_OPS = (('cp_async_bulk', 'cp.async.bulk'), ('cp_reduce_async_bulk', 'cp.reduce.async.bulk'),
-            ('cp_async', 'cp.async'), ('tcgen05_mma', 'tcgen05.mma'), ('tcgen05_cp', 'tcgen05.cp'),
-            ('tcgen05_ld', 'tcgen05.ld'), ('tcgen05_st', 'tcgen05.st'),
-            ('wgmma', 'wgmma.mma_async'), ('ldmatrix', 'ldmatrix'), ('stmatrix', 'stmatrix'), ('st', 'st'), ('ld', 'ld'))
-RACE_BULK = ('cp.async.bulk', 'cp.reduce.async.bulk')
-# How a thread waits until its own asynchronous operation has completed.
-RACE_DONE = {'cp.async': ' (cp.async.wait_group or cp.async.wait_all)',
-             'tcgen05.mma': ' (its tcgen05.commit signals an mbarrier)',
-             'tcgen05.cp': ' (its tcgen05.commit signals an mbarrier)',
-             'tcgen05.ld': ' (tcgen05.wait::ld)', 'tcgen05.st': ' (tcgen05.wait::st)',
-             **dict.fromkeys(RACE_BULK, ' (the mbarrier it signals)')}
-# A bulk copy from shared to global memory (s2g in its name) signals no mbarrier: it completes through a bulk group of the
-# thread that issued it. PTX puts the implicit proxy fence after the completion, which wait_group.read does not wait for.
-RACE_GROUP_DONE = ' (in the thread that issued it: cp.async.bulk.commit_group, then cp.async.bulk.wait_group)'
-RACE_FENCE = '`fence.proxy.async.shared::cta`'
-# Accesses of different proxies to shared memory: one order when one warp issued both, else both possible orders. The
-# model's command keeps a next step of up to 1,024 characters whole, so every text with its additions stays below that.
-RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} ({pb} proxy), which the same warp issued '
-               'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. '
-               'The finding does not say which step is missing.')
-RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy) and {r} ({pr} proxy); a barrier or wait '
-                      'alone does not count. {open} Orders it accepts{thread}: if the read needs this write, '
-                      '{order}; if the write replaces data already read, {back}.')
-RACE_OPEN = 'The finding does not say which of them should come first.'
-RACE_OPEN_ASYNC = ('{X} may have been issued before or after the other access. Its completion, not '
-                   'its issue, has to be ordered.')
-RACE_COPY_FENCE = ' A fence executed before the copies have finished does not cover them.'
-RACE_STORE_SIGNAL = " cp.async.mbarrier.arrive signals that a thread's cp.async copies have finished; it does not cover this store."
-RACE_PROXIES = ('The checker found no order between the two accesses, which use different memory proxies (generic and async). An '
-                'order it accepts has a proxy fence (`fence.proxy.async`) as well as a synchronization of the threads; the '
-                'completion of an earlier bulk copy includes that fence.')
-RACE_UNFINISHED = ('{A} was issued before {b}, but nothing shows that it had completed by then; a barrier between threads '
-                   'does not wait for that. The missing order is from its completion{done} to {b}.{signal}')
-RACE_COPY_SIGNAL = " cp.async.mbarrier.arrive signals to an mbarrier that a thread's cp.async copies have finished."
-RACE_UNORDERED = 'The checker found no order between {a} and {b}. '
-RACE_UNSYNCED = ('No synchronization between threads, such as a barrier or an mbarrier signal and wait, orders {a} and '
-                 '{b}.')
-RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the missing order is from its completion{done}, not only from '
-                   'its issue.')
-RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier of one CTA orders only accesses of that CTA\'s threads; no '
-               'barrier or mbarrier orders accesses of CTAs in different clusters.')
-RACE_SAME = 'Two threads write overlapping bytes with the same statement, and nothing orders the writes.'
-RACE_LANES = 'Different threads of one warp execute {a} and {b}, and nothing orders them.'
-RACE_ACQUIRE = ('No synchronization orders the two accesses, at least one of which is atomic. A signal through memory orders '
-                'them only with release semantics or a fence on the writing side and acquire semantics or a fence on the '
-                'reading side; within one CTA, a barrier between them also does.')
-RACE_FIRST = 'About the first finding: '
-# What is missing in a few words, to stand before the two accesses in a line that may be cut.
-RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
-                'async_lifetime_not_drained': 'the completion of an asynchronous access is not ordered with the other access',
-                'missing_same_warp_lane_order': 'nothing orders two threads of one warp',
-                'missing_inter_actor_sync': 'no synchronization orders the two accesses',
-                'missing_release_acquire': 'no release/acquire pair orders the two accesses'}
-RACE_LOOPS = (' First finding: {} (from 0, outermost first; Python loops are not counted; an asynchronous access: '
-              'when issued).')
-
-
-def race_failure(finding):
-    """The ordering_failure of a data_race finding, from its details, else its message; None when it has none."""
-    details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
-    message = str(finding.get('message') or '')
-    return details.get('ordering_failure') or next((name for name, cause in RACE_CAUSE if cause.search(message)), None)
-
-
-def race_missing(finding):
-    """RACE_MISSING of a data_race finding; None when it does not say what is missing."""
-    return RACE_MISSING.get(race_failure(finding)) if isinstance(finding, dict) and finding.get('kind') == 'data_race' else None
-
-
-def race_loops(finding, report):
-    """RACE_LOOPS with the txl loop iterations of a race's two accesses (the checked program holds no Python loop: tracing
-    ran it); '' when neither is in a txl loop, or when the checker
-    changed the loops of the program it ran (analysis_normalization), whose iterations are then not the kernel's."""
-    changed = (report or {}).get('analysis_normalization')
-    if not isinstance(changed, dict) or changed.get('verified_refolded_loops') != 0 or changed.get(
-            'vectorized_loops_scalarized') != 0 or not isinstance(finding.get('details'), dict):
-        return ''
-    texts, looped = [], False
-    for side in (finding['details'].get(key) for key in ('prior', 'current')):
-        frames = ((side or {}).get('operation') or {}).get('loop_frames')
-        if not isinstance(frames, list) or side.get('access_kind') not in ('read', 'write'):
-            return ''
-        passes = '/'.join(str(frame.get('iteration_ordinal')) for frame in frames)
-        looped = looped or bool(frames)
-        other = 'other ' if texts and texts[0].startswith(side["access_kind"]) else ''
-        texts.append(f'{other}{side["access_kind"]} ' + (f'in txl loop iteration {passes}' if frames else 'in no txl loop'))
-    return RACE_LOOPS.format(', '.join(texts)) if looped else ''
-
-
-def race_sides(finding):
-    """The two accesses of a data_race finding, prior first, from its details, else its message: each its kind, op, proxy,
-    space, warp and sequence (one operation of the warp), loop iterations and source, None for what is not said."""
-    details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
-    message = str(finding.get('message') or '')
-    bridge = details.get('proxy_bridge') if isinstance(details.get('proxy_bridge'), dict) else {}
-    kinds, cause = RACE_KINDS.search(message), RACE_CAUSE[0][1].search(message)
-    spaces, places, sides = RACE_SPACES.findall(message), RACE_PLACES.findall(message), []
-    for i, key in enumerate(('prior', 'current')):
-        side = details.get(key) if isinstance(details.get(key), dict) else {}
-        operation = side.get('operation') if isinstance(side.get('operation'), dict) else {}
-        source = operation.get('source') if isinstance(operation.get('source'), dict) else {}
-        name = str(source.get('op_name') or '').removeprefix('tirx.ptx.')
-        place = [int(number) for number in places[i]] if len(places) == 2 else [None, None]
-        frames = operation.get('loop_frames')
-        kind = side.get('access_kind') or (kinds[i + 1] if kinds else None)
-        op = next((op for prefix, op in RACE_OPS if name == prefix or name.startswith(prefix + '_')), None)
-        grouped = op in RACE_BULK and 's2g' in name.split('_')
-        sides.append({
-            'op': op, 'grouped': grouped, 'done': RACE_GROUP_DONE if grouped else RACE_DONE.get(op, ''),
-            'kind': kind if kind in ('read', 'write') else 'access',
-            'proxy': bridge.get(f'{key}_proxy') or (cause[i + 1] if cause else None),
-            'space': side.get('space') or (spaces[i] if len(spaces) == 2 else None),
-            'warp': operation.get('global_warp_id', place[0]), 'seq': operation.get('per_warp_sequence', place[1]),
-            'loops': [frame.get('iteration_ordinal') for frame in frames] if isinstance(frames, list) else None,
-            'source': source.get('source_span')})
-    return sides
-
-
-def race_first(prior, current):
-    """The two accesses in the order in which their warp issued them; None when two warps, or one operation, did."""
-    if None in (prior['warp'], prior['seq'], current['seq']) or prior['warp'] != current['warp'] or prior['seq'] == current['seq']:
-        return None
-    return (prior, current) if prior['seq'] < current['seq'] else (current, prior)
-
-
-def race_bridge(first, second, name='name'):
-    """The steps from `first` to `second`, of different proxies, that the checker accepts as an order in shared memory;
-    name: 'short' when their kinds tell them apart."""
-    if first['proxy'] == 'generic':
-        done = (f'wait until its copies have finished{first["done"]}, then ' if first['op'] == 'cp.async' else
-                '' if first['op'] else f'wait until {first[name]} has completed, if it is asynchronous, then ')
-        return f'{done}{RACE_FENCE}, then synchronize with the thread that issues {second["op"] or second[name]}'
-    done = f'wait until {first[name]} has completed{first["done"]}, '
-    if first['grouped']:
-        return (f'{done}which includes the proxy fence, then synchronize with the thread of {second[name]} if it is another '
-                f'one, then {second[name]}')
-    if first['op'] in RACE_BULK:
-        return f'{done}which includes the proxy fence, then {second[name]}'
-    return f'{done}then {RACE_FENCE}, then {second[name]}'
-
-
-def race_order(finding):
-    """Which order a data_race finding shows missing and an order that works; None when it does not say."""
-    if not isinstance(finding, dict) or finding.get('kind') != 'data_race':
-        return None
-    failure, (prior, current) = race_failure(finding), race_sides(finding)
-    sides, page = (prior, current), None
-    for side in sides:
-        side['short'] = f'the {side["kind"]}'
-        side['name'] = side['short'] + (f' by {side["op"]}' if side['op'] else '')
-    if prior['name'] == current['name']:
-        prior['name'], current['name'] = f'one {prior["name"][4:]}', f'the other {current["name"][4:]}'
-    capital = lambda side: side['name'][0].upper() + side['name'][1:]
-    first = race_first(prior, current)
-    shared = prior['space'] == current['space'] == 'shared'
-    pending = [side for side in sides if side['op'] in RACE_DONE]
-    one = prior['seq'] is not None and prior['seq'] == current['seq'] and (
-        prior['warp'] == current['warp'] or prior['source'] and prior['source'] == current['source']
-        and prior['op'] == current['op'] and prior['loops'] is not None and prior['loops'] == current['loops'])
-    if failure in RACE_MISSING and one and prior['kind'] == current['kind'] == 'write':
-        return RACE_SAME
-    if failure == 'missing_proxy_bridge':
-        text, page = RACE_PROXIES, 'memory_proxies'
-        if shared and {prior['proxy'], current['proxy']} == {'generic', 'async'}:
-            generic = prior if prior['proxy'] == 'generic' else current
-            notes = generic['op'] == 'cp.async' and RACE_COPY_FENCE or generic['op'] == 'st' and RACE_STORE_SIGNAL or ''
-            # The thread of the generic access runs every step, except the wait for a bulk group.
-            grouped, thread = prior['grouped'] or current['grouped'], f', in the thread of {generic["short"]}'
-            if first:
-                a, b = first
-                text = RACE_BRIDGE.format(a=a['name'], b=b['name'], pa=a['proxy'], pb=b['proxy'],
-                                          thread='' if a['grouped'] else thread,
-                                          order=race_bridge(a, b)) + (notes if a is generic else '')
-            elif {prior['kind'], current['kind']} == {'read', 'write'}:
-                write, read = (prior, current) if prior['kind'] == 'write' else (current, prior)
-                copy = next((side for side in sides if side['op'] == 'cp.async'), None)
-                text = RACE_BRIDGE_EITHER.format(
-                    w=write['name'], r=read['name'], pw=write['proxy'], pr=read['proxy'], thread='' if grouped else thread,
-                    open=RACE_OPEN_ASYNC.format(X=capital(copy)) if copy else RACE_OPEN,
-                    order=(thread[2:] + ', ' if grouped else '') + race_bridge(write, read, 'short'),
-                    back=race_bridge(read, write, 'short')) + (notes if write is generic and not copy else '')
-    elif failure == 'async_lifetime_not_drained':
-        page = 'mbarrier'
-        a, b = first or (prior, current)
-        if a in pending and (first or b not in pending):
-            text = RACE_UNFINISHED.format(A=capital(a), b=b['name'], done=a['done'],
-                                          signal=RACE_COPY_SIGNAL if a['op'] == 'cp.async' else '')
-        else:
-            text = RACE_UNORDERED.format(a=prior['name'], b=current['name']) + RACE_OPEN_ASYNC.format(
-                X=capital(pending[0]) if len(pending) == 1 else 'An asynchronous access')
-    elif failure in ('missing_inter_actor_sync', 'missing_same_warp_lane_order'):
-        lanes = failure == 'missing_same_warp_lane_order'
-        text = RACE_LANES if lanes else RACE_GLOBAL if prior['space'] == 'global' else RACE_UNSYNCED
-        text = text.format(a=prior['name'], b=current['name'])
-        page = None if lanes or prior['space'] == 'global' else 'mbarrier'
-        ways = dict.fromkeys((side['op'], side['done']) for side in pending)
-        for op, done in ways:  # two bulk copies that complete in different ways: each is named with its access
-            side = next(side for side in pending if (side['op'], side['done']) == (op, done))
-            text += RACE_COMPLETION.format(X=op if len(ways) == len({op for op, _ in ways}) else capital(side), done=done)
-    elif failure == 'missing_release_acquire':
-        text = RACE_ACQUIRE
-    else:
-        return None
-    return text + (RACE_PAGE.format(page) if page else '')
-
-
-def race_step(findings, report=None):
-    """race_order of the first of the shown findings, marked as such when another of them needs another text, with
-    its race_loops; report: the check's report."""
-    text = race_order(findings[0]) if findings else None
-    if text and any(race_order(finding) != text for finding in findings[1:]):
-        text = RACE_FIRST + text[0].lower() + text[1:]
-    return text and text + race_loops(findings[0], report)
-
-
-def race_next_step(result):
-    """race_step's text of a failed check whose first proven finding is a race (of a probe's first failed step); None for
-    any other result."""
+def race_next_step(result, source=''):
+    """The order that the first proven finding of a failed check misses, when it is a race (of a probe's first failed step);
+    None for any other result."""
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     if result.get('failure_kind') != 'checker_findings':
         return None
     if isinstance(report.get('steps'), dict):
         steps = (step for step in report['steps'].values() if isinstance(step, dict)
                  and step.get('failure_kind') == 'checker_findings')
-        return race_next_step(next(steps, {}))
+        return race_next_step(next(steps, {}), source)
     findings = report.get('findings') if isinstance(report.get('findings'), list) else []
-    return race_step([f for f in findings if isinstance(f, dict) and proven_defect(f)], report)
-
-
-def stop_note(stop):
-    """The summary's sentence for a no_verdict_stop text; None for any other text."""
-    if ERROR_START in str(stop):
-        return ERROR_NOTE
-    if str(stop).startswith(DEADLOCK_SEEN.split('{')[0]):
-        return DEADLOCK_NOTE
-    return (BARRIER_NOTE if str(stop).endswith(UNDECIDED) else ACCESS_NOTE if str(stop).endswith(ACCESS_UNDECIDED)
-            else None)
+    kernel, known = checked_kernel(source), check_record.loops_kept(report)
+    return check_record.order_step([check_record.finding_record(f, kernel, loops_known=known) for f in findings
+                                    if isinstance(f, dict) and proven_defect(f)])
 
 
 def stop_text_growth(result):
-    """How many bytes longer a result is by no_verdict_stop's or race_next_step's text than by the generic texts it
+    """How many bytes longer a result is by the text of what stopped it (with_next_steps) than by the generic texts it
     replaces: added to the printed budget, so that the text displaces no finding."""
     steps = (result.get('report') or {}).get('steps') if isinstance(result.get('report'), dict) else None
     grown = sum(stop_text_growth(step) for step in steps.values()) if isinstance(steps, dict) else 0
-    note = stop_note(result.get('next_step'))
-    if note:
-        grown += _size(result['next_step']) - _size(NEXT_STEPS['checker_execution'])
-        grown += len(note) - len(INCOMPLETE) if result.get('tool') != 'probe' else 0
+    if result.get('failure_kind') == 'checker_execution' and isinstance(result.get('next_step'), str):
+        grown += max(0, _size(result['next_step']) - _size(NEXT_STEPS['checker_execution']))
+        said = str((result.get('report') or {}).get('summary') if isinstance(result.get('report'), dict) else '')
+        grown += next((len(note) - len(INCOMPLETE) for note in check_record.NOTES.values() if note in said), 0)
+        grown += _size({'reason': result['reason']}) if 'reason' in result else 0
     if result.get('failure_kind') == 'checker_findings' and isinstance(result.get('next_step'), str):
         grown += max(0, _size(result['next_step']) - _size(NEXT_STEPS['checker_findings']))
     return grown
@@ -3359,13 +2653,6 @@ MISMATCH_INITIAL = ('the NumSim outputs differ from the expected ones: {count} o
                     'value as before the launch; see report.')
 
 
-# The status of a check that ended without a verdict, as the model's command prints and saves it (one_shape). check() itself,
-# whose result the CPU gate and the grade read, says failed or unsupported. A SwiGLU probe read "status": "failed" and
-# "no verdict" in one result.
-NO_VERDICT = 'no verdict'
-NO_VERDICT_KINDS = ('checker_unsupported', 'checker_execution')
-
-
 def last_not_passed(report):
     """The last step of a probe's report that did not pass, which reason and the closing line name; None without one."""
     return next((step for step in reversed(list(report['steps'].values())) if isinstance(step, dict) and reason_of(step)),
@@ -3385,7 +2672,7 @@ def reason_of(result):
     for name, step in reversed((report.get('steps') or {}).items()):  # the last that did not pass (check)
         reason = reason_of(step) if isinstance(step, dict) else None
         if reason:
-            return _line(f'{name}: {reason}', REASON_CHARS if len(reason) <= REASON_CHARS else len(name) + 2 + len(reason))
+            return clip(f'{name}: {reason}', REASON_CHARS if len(reason) <= REASON_CHARS else len(name) + 2 + len(reason))
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         reason = result['error'].strip()
@@ -3395,28 +2682,25 @@ def reason_of(result):
             if len(said) > EXPLAINED_CHARS and '\nRule: ' not in reason:
                 said = ' '.join(reason.split('\n', 1)[0].split())
             if len(said) > REASON_CHARS:
-                return _line(said, EXPLAINED_CHARS)
-    elif ERROR_START in str(result.get('next_step')):
-        reason = 'no verdict: ' + result['next_step'].split(ERROR_START, 1)[1].split(ERROR_REST)[0]
-    elif stop_note(result.get('next_step')):
-        reason = stop_note(result['next_step'])
+                return clip(said, EXPLAINED_CHARS)
     elif findings:
         first = findings[0]
-        if limit_reached(first):
-            return 'no verdict: ' + limit_reached(first)
-        count = max(len(findings), _int(report.get('findings_total')) or 0)
+        record = check_record.finding_record(first, Kernel())
+        if 'limit' in record['evidence']:
+            return 'no verdict: ' + say(record, 'cause')
+        count = max(len(findings), report.get('findings_total') or 0)
         # The place last and whole, so a long message is cut, not the place.
-        place = _line(str(first.get('where', NO_LINE)), 120)
+        place = clip(str(first.get('where', NO_LINE)), 120)
         shape = FINDINGS_REASON if result.get('failure_kind') == 'checker_findings' else NO_VERDICT_REASON
         # A race: what is missing, whole, and then as much of the two places as fits.
-        missing = race_missing(first)
+        missing = say(record, 'missing')
         if missing:
-            place = _line(str(first.get('where', NO_LINE)), REASON_CHARS - len(missing) - 60)
+            place = clip(str(first.get('where', NO_LINE)), REASON_CHARS - len(missing) - 60)
         fields = dict(count=count, s='' if count == 1 else 's', kind=first.get('kind'), where=place)
-        if first.get('kind') in INITIALIZED_AGAIN and first.get('cause'):
-            return _line(f'{fields["count"]} finding{fields["s"]}; the first: {fields["kind"]}: {first["cause"]}', REASON_CHARS)
+        if first.get('kind') in check_record.INITIALIZED_AGAIN and first.get('cause'):
+            return clip(f'{fields["count"]} finding{fields["s"]}; the first: {fields["kind"]}: {first["cause"]}', REASON_CHARS)
         room = REASON_CHARS - len(shape.format(message='', **fields))
-        reason = shape.format(message=missing or _line(str(first.get('message')), max(room, 40)), **fields)
+        reason = shape.format(message=missing or clip(str(first.get('message')), max(room, 40)), **fields)
     elif result.get('failure_kind') == 'numerical_mismatch':
         parts = [part for part in report.get('mismatches') or [] if isinstance(part, dict)]
         count = sum(part['still_initial']['elements'] for part in parts if 'still_initial' in part)
@@ -3425,7 +2709,7 @@ def reason_of(result):
         reason = report['summary']
     else:
         reason = NOT_PASSED.format(tool=tool)
-    return _line(' '.join(reason.split()), REASON_CHARS)
+    return clip(' '.join(reason.split()), REASON_CHARS)
 
 
 def one_shape(result, whole=None):
@@ -3444,8 +2728,10 @@ def one_shape(result, whole=None):
         report = {**report, 'steps': {name: one_shape(step, steps.get(name)) if isinstance(step, dict) else step
                                       for name, step in report['steps'].items()}}
     first = {k: result[k] for k in ('not_the_submission', 'status') if k in result}
-    if first.get('status') in ('failed', 'unsupported') and result.get('failure_kind') in NO_VERDICT_KINDS:
-        first['status'] = NO_VERDICT
+    if 'status' in first:
+        # check() itself, whose result the CPU gate and the grade read, says failed or unsupported for a check without a
+        # verdict. A SwiGLU probe read "status": "failed" and "no verdict" in one result.
+        first['status'] = outcome(result)
     return {**first, 'reason': reason_of(whole), **{k: v for k, v in result.items() if k not in first and k != 'reason'},
             'report': report}
 
@@ -3574,7 +2860,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     result = saved(result)  # the printed result is bounded further, to fit the tool output
     emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
     if progress is not None:
-        progress.line(CLOSING_FINISHED.format(tool=options.mode, outcome=outcome(result), file=artifact))
+        progress.line(CLOSING_FINISHED.format(tool=options.mode, outcome=closing_outcome(result), file=artifact))
     return 1 if failed else 0
 
 

@@ -132,18 +132,17 @@ class LateAllocationTests(HarnessTool):
                                  (LATE.replace('    smem.commit()\n', '') + '    smem.commit()\n', None),
                                  (LATE.replace('commit()', 'commit(4096)'), None),
                                  (LATE.replace('    smem.commit()\n', ''), None), ('def (', None)):
-                text = tool.after_commit(source)
-                self.assertEqual(text, ff.after_commit(source))
-                self.assertEqual(text and text.split(' ')[0], line and f'kernel.py:{line}', source)
+                late = ff.check_record.late_allocation(ff.Kernel(source))
+                self.assertEqual(late and late['allocation']['line'], line, source)
             shown = tool.with_where({'report': {'findings': [dict(OVERRUN)]}}, LATE)['report']['findings'][0]
             self.assertIn('after `smem.commit()` (line 5)', shown['cause'])
-            self.assertIn('after `smem.commit()` (line 5)', ff.finding_next_step('racecheck', OVERRUN, LATE))
+            self.assertIn('after `smem.commit()` (line 5)', ff.finding_next_step('racecheck', ff.records({'report': {'findings': [OVERRUN]}}, [OVERRUN], LATE)))
             outside = {'message': OVERRUN['message'].replace('[16, 24)', '[8, 24)')}
             large = {'message': OVERRUN['message'].replace('16', '4194304')}
             for change in (outside, large, {'details': {}}, {'kind': 'race'}):
                 finding = {**OVERRUN, **change}
                 self.assertNotIn('cause', tool.with_where({'report': {'findings': [finding]}}, LATE)['report']['findings'][0])
-                self.assertNotIn('commit', ff.finding_next_step('racecheck', finding, LATE))
+                self.assertNotIn('commit', ff.finding_next_step('racecheck', ff.records({}, [finding], LATE)))
 
 
 DRIVER = '''
@@ -220,11 +219,11 @@ class ProgressStreamTests(HarnessTool):
     def test_the_closing_line_says_how_the_check_ended(self):
         with self.tool() as h:
             for tool, status, kind, steps, text in (
-                    ('probe', 'failed', 'data_race', {'dump': {}, 'synccheck': {}, 'racecheck': {}}, 'failed at racecheck'),
-                    ('probe', 'unsupported', 'checker_unsupported', {'dump': {}, 'synccheck': {}}, 'no verdict from synccheck'),
+                    ('probe', 'failed', 'data_race', {'dump': {}, 'synccheck': {}, 'racecheck': {'failure_kind': 'data_race', 'status': 'failed'}}, 'failed at racecheck'),
+                    ('probe', 'unsupported', 'checker_unsupported', {'dump': {}, 'synccheck': {'failure_kind': 'checker_unsupported', 'status': 'unsupported'}}, 'no verdict from synccheck'),
                     ('probe', 'failed', 'checker_execution', {}, 'no verdict'), ('dump', 'failed', 'compile_error', None, 'failed'),
                     ('racecheck', 'passed', None, None, 'passed')):
-                self.assertEqual(h.outcome({'tool': tool, 'status': status, 'failure_kind': kind, 'report': {'steps': steps}}),
+                self.assertEqual(h.closing_outcome({'tool': tool, 'status': status, 'failure_kind': kind, 'report': {'steps': steps}}),
                                  text)
 
     def test_the_shell_may_be_process_1(self):

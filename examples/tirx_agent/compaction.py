@@ -8,7 +8,7 @@ import posixpath
 import re
 import shlex
 
-from .finding_feedback import unscored_passes
+from .finding_feedback import standing
 
 PROMPTS = Path(__file__).resolve().parents[2]/'setup/tirx-b200/prompts'
 PROMPT = PROMPTS/'compaction-v2.txt'
@@ -1155,7 +1155,7 @@ def verified_record(metadata, kernel, *, tools, turns_used, turns_total, generat
             lines.append(f"- Best passing candidate so far: candidate {best['candidate']}"
                          + (f' ({timing}).' if timing else '.'))
         elif evaluation is not None:
-            unscored = unscored_passes(candidates)
+            unscored = standing(candidates)['unscored']
             lines.append('- Best passing candidate so far: ' + (f'none is scored as correct yet; {unscored}.' if unscored
                                                                 else 'none has passed yet.'))
         lines.append(f'- Candidates evaluated: {len(candidates)}.')

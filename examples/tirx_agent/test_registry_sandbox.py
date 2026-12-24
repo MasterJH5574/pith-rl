@@ -477,7 +477,7 @@ class TaskMountTests(unittest.TestCase):
         worker = self.worker()
         self.assertEqual(worker.GATE_FILES, task_registry.GATE_FILES)
         pins = task_registry.gate_file_pins()
-        self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py',
+        self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py', '/opt/check_record.py',
                                      '/opt/factory_contract.py', '/opt/exploration_contract.py',
                                      '/opt/public_case.py'})
         self.assertEqual(worker.gate_files(pins, root=BASE),

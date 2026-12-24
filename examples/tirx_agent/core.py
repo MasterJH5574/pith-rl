@@ -100,7 +100,7 @@ FORECAST_STUB = '/workspace/kernel.py holds only the starter interface; write th
 # copy is. It states the fact only: whether to go back to the start is the model's decision.
 FORECAST_NONE_EVALUATED = 'No candidate has been evaluated yet:'
 FORECAST_NONE_CORRECT = 'No evaluated candidate is correct yet:'
-# In its place when a candidate passed the GPU tests but is not scored (finding_feedback.unscored_passes): a SwiGLU
+# In its place when a candidate passed the GPU tests but is not scored (finding_feedback.standing): a SwiGLU
 # episode read that none was correct after evaluate had shown its candidate's GPU pass.
 FORECAST_NONE_SCORED = 'No evaluated candidate is scored as correct yet; {unscored}:'
 FORECAST_START_COPY = ' The starting kernel is saved in /workspace/start_kernel.py.'
@@ -438,23 +438,6 @@ def _timing(report, start_ms=None):
     return timing
 
 
-def _blocking_check(report, severity=False):
-    """(tool, item) of the CPU check that ended this evaluation, else (None, {}); with severity, the
-    one with the most severe verdict (finding_feedback.blocking_check)."""
-    return feedback.blocking_check(report, severity)
-
-
-def _finding(finding, source=None, operations=None):
-    # where: the finding's kernel.py lines (finding_feedback.location), which its clipped details may
-    # have cut.
-    shown = {'kind': finding.get('kind'), 'where': feedback.location(finding, source, operations),
-             'message': _clip(feedback.message_of(finding), FINDING_CHARS)}
-    if finding.get('details'):
-        details = json.dumps(finding['details'], default=str)
-        shown['details'] = json.loads(details) if len(details) <= FINDING_CHARS else _clip(details, FINDING_CHARS)
-    return shown
-
-
 def _cuda_error(text):
     """The line of an error text that names the CUDA error, else its last lines."""
     lines = [line.strip() for line in str(text).splitlines() if line.strip()]
@@ -519,36 +502,17 @@ def evaluate_messages(config):
 
 
 def unsupported_operation(check):
-    """{operation, line, reason, finding} of the first finding a CPU check could not analyze, from its
-    report: the operation's TIRx op name and its kernel.py line where the finding records them."""
+    """{operation, line, reason, limit, finding} of the first finding a CPU check could not analyze, from its
+    report: the operation's TIRx op name and its kernel.py line where the finding records them, or the checker's own limit."""
     findings = [f for f in ((check.get('report') or {}).get('findings') or [])
                 if isinstance(f, dict) and (f.get('status') == 'incomplete' or f.get('kind') == 'analysis_incomplete')]
     if not findings:
         return None
-    finding = findings[0]
-    details = finding.get('details') or {}
-    message = str(finding.get('message') or details.get('message') or '')
-    source = (details.get('operation') or {}).get('source') or {}
-    span = source.get('source_span') or (details.get('source_anchor') or {}).get('source_span') or {}
-    operation = source.get('op_name')
-    reason = details.get('reason')
-    called = re.search(r'Call\(([A-Za-z_][\w.]*)\(', message)
-    if not operation and called:
-        operation = called[1]
-    tail = re.search(r'\)->[^)]*\):\s*(.+)$', message)
-    if reason == 'native_frontend_unsupported' and tail:
-        reason = tail[1]
-    line = None
-    if str(span.get('source_name', '')).endswith('kernel.py') and span.get('line'):
-        line = f"kernel.py:{span['line']}"
-    limit = details.get('limit') if isinstance(details.get('limit'), dict) else {}
-    if reason == 'resource_limit' and isinstance(details.get('resource'), str):  # a limit of the checker, no operation
-        limit = details['resource'] + ('' if limit.get('value') is None else f": {limit['value']}" + (
-            ' ms' if limit.get('kind') == 'milliseconds' else ''))
-    else:
-        limit = None
-    shown = {'operation': operation, 'line': line, 'reason': reason, 'limit': limit, 'finding': _clip(message, FINDING_CHARS)}
-    return {k: v for k, v in shown.items() if v}
+    [record] = feedback.records(check, findings[:1])
+    line = f"kernel.py:{record['places'][0]['line']}" if record['places'] else None
+    shown = {**record['evidence']['unsupported'], 'line': line, 'limit': record['evidence'].get('limit'),
+             'finding': _clip(record['raw'] or (findings[0].get('details') or {}).get('message') or '', FINDING_CHARS)}
+    return {k: shown[k] for k in ('operation', 'line', 'reason', 'limit', 'finding') if shown[k]}
 
 
 # "evaluate_next_step" (generate.py; off by default): each evaluate result also says what its status and
@@ -569,6 +533,8 @@ DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceede
                           'checker_unsupported', 'checker_execution', 'cpu_check_crashed')
 NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
                              'same kernel.py again gives the same result.')
+# In both, where a CPU check names what it stopped at, a deadlock for example (details.cpu_check): that may be the kernel.
+NOTHING_WRONG = ' and nothing was found wrong with the kernel'
 NEXT_STEPS = {
     'source_rules': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
     'trace': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
@@ -595,9 +561,9 @@ def next_step_setting(config):
 MEMORY_FAULT = re.compile(r'illegal ?(memory access|address)|misaligned ?address', re.IGNORECASE)
 
 
-def next_step(shown, kind=None, version=True, evaluated_by=None):
+def next_step(shown, kind=None, version=True, evaluated_by=None, stopped=False):
     """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
-    kind and evaluated_by are the report's."""
+    kind and evaluated_by are the report's; stopped: a CPU check names what kept it from a verdict."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if kind == 'gpu_evaluator_error':
@@ -605,9 +571,8 @@ def next_step(shown, kind=None, version=True, evaluated_by=None):
     if shown.get('status') == 'not_graded':
         if kind == 'gpu_timeout':
             return NEXT_STEP_TIMEOUT
-        if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
-            return NEXT_STEP_NOT_GRADED_SAME
-        return NEXT_STEP_NOT_GRADED
+        step = NEXT_STEP_NOT_GRADED_SAME if version == 'v2' and kind in DETERMINISTIC_UNGRADED else NEXT_STEP_NOT_GRADED
+        return step.replace(NOTHING_WRONG, '') if stopped else step
     stage = shown.get('stage')
     if stage == 'gpu_run' and not MEMORY_FAULT.search(str(shown.get('message'))):
         return None
@@ -635,14 +600,12 @@ SAME_FAILED_CHARS = 300
 def same_source(candidates, digest):
     """The candidate record a new evaluation of these bytes names (SAME_FAILED or SAME_SOURCE): the last one with
     them that failed, else the last one with them; None without one."""
-    from .performance_reward import failure_credit
     same = [c for c in candidates if c['sha256'] == digest]
-    return next((c for c in reversed(same) if failure_credit(c['report']) == -1), same[-1] if same else None)
+    return next((c for c in reversed(same) if feedback.candidate(c['report'])['outcome'] == 'failed'), same[-1] if same else None)
 
 
 def _same_source(record, messages, findings):
-    from .performance_reward import failure_credit
-    if failure_credit(record['report']) != -1:
+    if feedback.candidate(record['report'])['outcome'] != 'failed':
         return SAME_SOURCE.format(candidate=record['id'])
     shown = tool_result(record['report'], record['id'], None, messages=messages, findings=findings,
                         source=record.get('source'))
@@ -652,8 +615,7 @@ def _same_source(record, messages, findings):
 
 def reusable_evaluation(report):
     """Whether an evaluate report is a verdict a repeat of the same bytes would reach again."""
-    from .performance_reward import failure_credit
-    return bool(report.get('correct') and report.get('eligible', True)) or failure_credit(report) == -1
+    return feedback.candidate(report)['scored']
 
 
 # "evaluate_cpu_time" (generate.py; off by default): every evaluate result whose CPU gate ran also says
@@ -677,7 +639,6 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     finding names) and report_files {tool: sandbox path} of the full reports written for it. start_ms is
     the start kernel's latency in an episode that starts from one (START_SPEEDUP). same_as is the record of an
     earlier candidate with the same bytes (same_source), or None, for a report that was not reused."""
-    from .performance_reward import failure_credit
     from .start_grade import MARKER
 
     kind = report.get('failure_kind')
@@ -685,12 +646,17 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # A candidate the CPU checks could not finish on that passed the GPU tests (checked_evaluator
     # gpu_unchecked_pass) is ungraded and never the best candidate: it is shown not_graded, with its GPU
     # timing and why the CPU checks reached no verdict (UNCHECKED_PASS), without a next step or CPU check time.
-    unchecked = feedback.unscored_pass(report)
-    if report.get('correct') and report.get('eligible', True):
+    record = feedback.candidate(report)
+    unchecked = record['unscored_pass']
+    # What kept the CPU checks from a verdict, in the words of the model's own check: those of a GPU outcome are
+    # beside it (checked_evaluator._evaluate_unfinished).
+    unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
+    stop = None
+    if record['outcome'] == 'passed':
         shown.update(status='passed', **_timing(report, start_ms))
     else:
-        tool, check = _blocking_check(report, 'severity' in findings)
-        shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
+        tool, check = feedback.blocking_check(report, 'severity' in findings)
+        shown['status'] = 'failed' if record['outcome'] == 'failed' else 'not_graded'
         if unchecked:
             shown.update(_timing(unchecked, start_ms))
         elif kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
@@ -743,15 +709,17 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
+            # On a result without a GPU verdict an engine error's message is for the logs only.
+            stop = feedback.no_verdict_stop(unfinished or report.get('cpu_checks'), source, engine=bool(unchecked))
             if unchecked:
-                checks = report.get('cpu_checks')
-                stop = feedback.engine_stop(checks, source) or feedback.no_verdict_stop(checks, source)
                 reason = shown['message']
                 for ending in (NOT_GRADED, CPU_NO_VERDICT, COMPILE_FAILED):
                     reason = reason.removesuffix(ending)
                 shown['message'] = UNCHECKED_PASS.format(reason=stop or reason)
                 if stop:
                     details.pop('error', None)
+            elif stop:
+                details['cpu_check'] = stop
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:
@@ -769,8 +737,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 # counts those.
                 shown['message'] = (feedback.BLOCKS.format(tool=tool, total=counted) if marked
                                     else _clip(checked.get('summary') or f'{tool} reported findings'))
-                operations = feedback.operation_lines(checked.get('findings'))
-                details['findings'] = [_finding(f, source, operations) for f in listed[:FINDINGS_SHOWN]]
+                shown_findings = listed[:FINDINGS_SHOWN]
+                details['findings'] = [
+                    {'kind': f.get('kind'), **feedback.shown_finding(f, found, FINDING_CHARS, details=True)}
+                    for f, found in zip(shown_findings, feedback.records(check, shown_findings, source))]
                 details['findings_total'] = (check.get('proven_findings_total', len(listed)) if marked
                                              else checked.get('findings_total', len(listed)))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
@@ -794,11 +764,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             frames = _kernel_frames(check.get('traceback') or report.get('traceback'))
             if frames:
                 details['where'] = frames
-            # A GPU failure of a candidate the CPU checks did not finish on (checked_evaluator
-            # _evaluate_unfinished): where the engine stopped them, and what the checker reported or, at a
-            # barrier or an access past the shared memory's end, saw.
-            unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
-            stop = feedback.engine_stop(unfinished, source) or feedback.no_verdict_stop(unfinished, source)
+            stop = feedback.no_verdict_stop(unfinished, source)
             if stop:
                 details['cpu_check'] = stop
         if details:
@@ -819,9 +785,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
     # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
-    failed_before = shown['status'] == 'not_graded' and same_as is not None and failure_credit(same_as['report']) == -1
+    failed_before = shown['status'] == 'not_graded' and same_as is not None and feedback.candidate(same_as['report'])['outcome'] == 'failed'
     if next_steps and not unchecked and not failed_before:
-        step = next_step(shown, kind, next_steps, report.get('evaluated_by'))
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), bool(stop))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,
                                               (shown.get('details') or {}).get('full_report'))
@@ -1999,8 +1965,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         def forecast_warning(context_left, generated_left):
             """The warning_forecast text for these counts, or None."""
             candidates = sample.metadata['tirx_candidates']
-            if low_context_tokens is None or (candidates if start_digest is None else
-                                              any(c['report'].get('correct') for c in candidates)):
+            standing = feedback.standing(candidates)
+            if low_context_tokens is None or (candidates if start_digest is None else standing['passed']):
                 return None
             refilled = compaction is not None and compaction.guaranteed and compaction.available
             ending = [(generated_left, FORECAST_GENERATED)] if generated_left is not None else []
@@ -2018,8 +1984,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             text = text.format(left=left, action=action)
             if not candidates:
                 return text
-            unscored = feedback.unscored_passes(candidates)
-            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_SCORED.format(unscored=unscored) if unscored
+            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_SCORED.format(**standing) if standing['unscored']
                                 else FORECAST_NONE_CORRECT)
 
         settled = None

@@ -14,7 +14,9 @@ from unittest import mock
 from . import finding_feedback as ff
 from .core import tool_result
 from .performance_reward import failure_credit
-from .test_harness_messages import BASE, HarnessTool
+from .test_harness_messages import HarnessTool
+
+cr = ff.check_record
 
 REPORTS = json.loads((Path(__file__).parent / 'testdata/barrier_reports.json').read_text())
 SOURCE = '\n'.join(f'line_{n} = {n}' for n in range(1, 700)) + '\n'
@@ -57,6 +59,15 @@ def differing(old, new, path=''):
 
 
 class BarrierMessageTests(HarnessTool):
+    def own(self, tool, result):
+        """Why this check has no verdict, as the model's own check says it."""
+        return tool.say(tool.stop_record(result, SOURCE), 'stop')
+
+    def generic(self, tool):
+        """The model's own check without the text of what stopped it."""
+        nothing = cr.check_record({}, cr.Kernel())
+        return mock.patch.object(tool, 'stop_record', lambda *args: nothing)
+
     def result(self, tool, case, probe=False):
         """The gate's result of a stored report; probe: as the failed step of a probe."""
         report = copy.deepcopy(REPORTS[case]['report'])
@@ -86,9 +97,9 @@ class BarrierMessageTests(HarnessTool):
                 with self.subTest(case=case):
                     result = self.result(tool, case)
                     self.assertEqual(result['failure_kind'], 'checker_execution')
-                    self.assertEqual(tool.no_verdict_stop(result, SOURCE), seen + tool.UNDECIDED)
+                    self.assertEqual(self.own(tool, result), seen + cr.UNDECIDED)
                     # evaluate's text of the same report.
-                    self.assertEqual(ff.no_verdict_stop({REPORTS[case]['tool']: result}, SOURCE), seen + ff.UNDECIDED)
+                    self.assertEqual(ff.no_verdict_stop({REPORTS[case]['tool']: result}, SOURCE), seen + cr.UNDECIDED)
 
     def test_only_the_text_of_the_models_own_check_differs(self):
         with self.tool() as tool:
@@ -98,14 +109,14 @@ class BarrierMessageTests(HarnessTool):
                         name = 'probe' if probe else REPORTS[case]['tool']
                         result = self.result(tool, case, probe)
                         new = self.printed(tool, name, result)
-                        with mock.patch.object(tool, 'no_verdict_stop', lambda *args: None):
+                        with self.generic(tool):
                             old = self.printed(tool, name, result)
                         self.assertEqual((old[0], new[0]), (1, 1))
                         for before, after in zip(old[1:], new[1:]):
                             changed = differing(before, after)
                             self.assertTrue(changed)
                             self.assertLessEqual({p.rsplit('/', 1)[1] for p in changed}, {'next_step', 'reason', 'summary'})
-                            self.assertIn(tool.UNDECIDED, after['next_step'])
+                            self.assertIn(cr.UNDECIDED, after['next_step'])
                             self.assertNotIn(tool.INCOMPLETE, json.dumps(after))
 
     def test_the_text_displaces_no_finding_of_a_full_result(self):
@@ -115,7 +126,7 @@ class BarrierMessageTests(HarnessTool):
                 result['report']['findings'].append({'status': 'review', 'kind': 'uninitialized_read', 'message': 'm',
                                                      'details': {str(n): 'x' * 90 for n in range((size - 4_500) // 100)}})
                 new = self.printed(tool, 'synccheck', result)[1]
-                with mock.patch.object(tool, 'no_verdict_stop', lambda *args: None):
+                with self.generic(tool):
                     old = self.printed(tool, 'synccheck', result)[1]
                 self.assertLessEqual({p.rsplit('/', 1)[1] for p in differing(old, new)}, {'next_step', 'reason', 'summary'}, size)
 
@@ -130,7 +141,7 @@ class BarrierMessageTests(HarnessTool):
                     new = tool_result(report, 1, None, messages='v11', next_steps='v2', source=SOURCE)
                     with mock.patch.object(ff, 'no_verdict_stop', lambda *args: None):
                         old = tool_result(report, 1, None, messages='v11', next_steps='v2', source=SOURCE)
-                    self.assertEqual(new['details'].pop('cpu_check'), SEEN[case] + ff.UNDECIDED)
+                    self.assertEqual(new['details'].pop('cpu_check'), SEEN[case] + cr.UNDECIDED)
                     self.assertEqual({'details': {}, **old}, new)
                     self.assertEqual((report, failure_credit(report)), (before, -1))
 
@@ -141,24 +152,28 @@ class BarrierMessageTests(HarnessTool):
             for kind in ('engine_error', 'data_race', 'uninitialized_read', 'register_oversubscription',
                          'mbarrier_unknown_completion_token', 'completion_source_operation_failed', 'invented_kind'):
                 finding['kind'] = kind
-                own = tool.no_verdict_stop(result, SOURCE)
+                own = self.own(tool, result)
+                shown = ff.no_verdict_stop({'racecheck': result}, SOURCE)
                 if kind in ('uninitialized_read', 'completion_source_operation_failed'):  # test_stop_messages
-                    self.assertIn(tool.ERROR_START, own, kind)
+                    self.assertIn('stopped on an error that does not prove a defect', own, kind)
                 else:
                     self.assertIsNone(own, kind)
-                self.assertIsNone(ff.no_verdict_stop({'racecheck': result}, SOURCE), kind)
+                if kind == 'engine_error':
+                    self.assertTrue(shown.startswith('racecheck stopped at an operation of the kernel ('), shown)
+                elif kind != 'uninitialized_read':  # a proven kind for the gate, which the grade never sees with this failure_kind
+                    self.assertEqual(shown, own, kind)
             finding['kind'] = 'deadlock'
             for failure_kind in ('checker_findings', 'checker_unsupported', None):
                 result['failure_kind'] = failure_kind
-                self.assertIsNone(tool.no_verdict_stop(result, SOURCE))
+                self.assertIsNone(self.own(tool, result))
                 self.assertIsNone(ff.no_verdict_stop({'racecheck': result}, SOURCE))
 
     def test_a_message_in_no_known_form_is_quoted(self):
         with self.tool() as tool:
-            for kind in sorted(k for k in tool.ENGINE_INTERNAL_KINDS if tool.BARRIER_KIND.fullmatch(k) and k != 'deadlock'):
+            for kind in sorted(k for k in tool.ENGINE_INTERNAL_KINDS if cr.BARRIER_KIND.fullmatch(k) and k != 'deadlock'):
                 result = self.result(tool, 'late completion')
                 result['report']['findings'] = [{'status': 'error', 'kind': kind, 'message': 'some new text'}]
-                stop = tool.no_verdict_stop(result, SOURCE)
+                stop = self.own(tool, result)
                 self.assertIn('The checker reported: some new text. Where: no kernel.py line recorded', stop, kind)
                 self.assertEqual(stop, ff.no_verdict_stop({'racecheck': result}, SOURCE), kind)
 
@@ -187,26 +202,21 @@ class BarrierMessageTests(HarnessTool):
             with self.tool() as tool:
                 result.update(tool.diagnostic(result))
                 self.assertEqual(result['failure_kind'], 'checker_execution')
-                self.assertEqual(tool.no_verdict_stop(result, SOURCE), seen + tool.ACCESS_UNDECIDED)
-                self.assertEqual(ff.no_verdict_stop({'synccheck': result}, SOURCE), seen + ff.ACCESS_UNDECIDED)
+                self.assertEqual(self.own(tool, result), seen + cr.ACCESS_UNDECIDED)
+                self.assertEqual(ff.no_verdict_stop({'synccheck': result}, SOURCE), seen + cr.ACCESS_UNDECIDED)
                 code, printed, saved = self.printed(tool, 'synccheck', result)
                 self.assertEqual((code, printed['next_step'], printed['reason']),
-                                 (1, seen + tool.ACCESS_UNDECIDED, tool.ACCESS_NOTE))
-                self.assertEqual(printed['report']['summary'], 'error: 1 finding(s). ' + tool.ACCESS_NOTE)
+                                 (1, seen + cr.ACCESS_UNDECIDED, cr.NOTES['access']))
+                self.assertEqual(printed['report']['summary'], 'error: 1 finding(s). ' + cr.NOTES['access'])
                 # Another form of the message, or an access with a proven bound, keeps its text.
                 finding['message'] = message.split(':')[0] + ': out-of-bounds access: ' + (
                     'pointer byte range [4, 8) is outside tvm_access_ptr range [0, 4) on lane 1')
-                self.assertIsNone(tool.no_verdict_stop(result, SOURCE))
+                self.assertIsNone(self.own(tool, result))
                 self.assertIsNone(ff.no_verdict_stop({'synccheck': result}, SOURCE))
 
-    def test_the_two_copies_agree_and_give_no_advice(self):
-        def block(path):
-            text = path.read_text()
-            start = text.index('# ---- A check that ended at a barrier')
-            return text[start:text.index('\n\n\n', text.index('def access_seen(', start))]
-        self.assertEqual(block(BASE / 'harness_check.py'), block(Path(ff.__file__)))
-        text = ' '.join([ff.BARRIER_STOP, ff.UNDECIDED, *(t for _, t in ff.BARRIER_SEEN), ff.ACCESS_STOP,
-                         ff.ACCESS_UNDECIDED, ff.ACCESS_SEEN, ff.ACCESS_VIEW]).lower()
+    def test_the_texts_give_no_advice(self):
+        text = ' '.join([cr.BARRIER_STOP, cr.UNDECIDED, *(t for _, t in cr.BARRIER_SEEN.values()), cr.ACCESS_STOP,
+                         cr.ACCESS_UNDECIDED, cr.ACCESS_SEEN, cr.ACCESS_VIEW, cr.ERROR_STOP, cr.ENGINE_STOP]).lower()
         for word in ('reward', 'score', 'grade', 'expensive', 'slow', 'minutes', 'should', 'try', 'fix', 'instead'):
             self.assertIsNone(re.search(rf'\b{word}\b', text), word)
 

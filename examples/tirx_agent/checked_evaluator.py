@@ -445,7 +445,7 @@ class CheckedEvaluator:
                     # A check whose engine stopped reports why in its report; keep it for the logs
                     # (training.failure_cause). The ungraded evaluate message never shows it; a GPU failure
                     # of the candidate after it shows the stop in details.cpu_check
-                    # (finding_feedback.engine_stop).
+                    # (finding_feedback.no_verdict_stop).
                     message = checker_message(failed)
                     if message:
                         report['checker_error'] = message

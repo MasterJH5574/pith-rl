@@ -5,7 +5,7 @@ RUN pip uninstall -y apache-tvm tirx-harness tirx-kernels && pip install /opt/rc
 COPY registry /opt/cargo/registry
 RUN rm -rf /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels /opt/checker_compat.py && cp -a /opt/tirx-docs/tirx-wiki/references/manuals /tmp/manuals && cp -a /opt/tirx-docs/tirx-wiki/references/blogs /tmp/blogs && tirx-harness skills install --dest /opt/tirx-docs --no-fetch --force && cp -a /tmp/manuals /tmp/blogs /opt/tirx-docs/tirx-wiki/references/
 RUN mkdir -p /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels && cp -r /opt/venv/lib/python3.12/site-packages/tirx_kernels /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/
-COPY checker_compat.py factory_contract.py exploration_contract.py harness_check.py public_case.py cpu_gate.py zoo_reference.py /opt/
+COPY checker_compat.py factory_contract.py exploration_contract.py harness_check.py check_record.py public_case.py cpu_gate.py zoo_reference.py /opt/
 COPY EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
 RUN python -c 'import torch,tvm_tirx; assert torch.version.cuda is None; assert tvm_tirx.__version__ == "0.1.0rc0"' && pip freeze > /opt/rc0-freeze.txt && chmod -R a+rX /opt/tirx-docs /opt/cargo/registry
 ENV TIRX_TASK=gemm
