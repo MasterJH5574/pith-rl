@@ -40,10 +40,10 @@ case $role in
       --temp-dir="$RAY_TMPDIR" --include-dashboard=false --disable-usage-stats || exit 1
     ready=0
     for _ in $(seq 1 120); do
-      if python - <<'PY'
+      if python - "$ip:$port" <<'PY'  # not "auto", which may find another run's Ray on this host
 import sys
 import ray
-ray.init(address="auto", logging_level="ERROR")
+ray.init(address=sys.argv[1], logging_level="ERROR")
 sys.exit(0 if ray.cluster_resources().get("GPU", 0) >= 16 else 1)
 PY
       then ready=1; break; fi

@@ -158,7 +158,7 @@ class RayNode(unittest.TestCase):
         (root / 'bin/ray').write_text(
             '#!/bin/bash\necho "$CUDA_VISIBLE_DEVICES $*" >> "$RAY_CALLS"\n'
             '[[ $1 != start || $CUDA_VISIBLE_DEVICES == 0,1,2,3,4,5,6,7 ]]\n')
-        (root / 'bin/python').write_text('#!/bin/bash\nexit 0\n')
+        (root / 'bin/python').write_text('#!/bin/bash\n[[ "$*" == "- ip:1" ]]\n')
         for name in ('ray', 'python'):
             (root / 'bin' / name).chmod(0o755)
         (root / 'setup/tirx-b200/rl').mkdir(parents=True)
