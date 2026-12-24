@@ -75,9 +75,6 @@ class MessagesAreTrue(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((shown['status'], shown['stage'], shown['best'], performance_reward.failure_credit(report)),
                                      ('not_graded', 'sync_check' if report is cpu else 'gpu_run', None, None))
                     self.assertEqual(json.dumps(report), before)
-        # A check that says nothing about its stop keeps the old text.
-        report = {'correct': False, 'eligible': False, 'failure_kind': 'checker_execution', 'evaluated_by': 'cpu_gate'}
-        self.assertIn('nothing was found wrong', self.texts.evaluate(report, '')['text']['next_step'])
 
     async def test_all_places_tell_one_story(self):
         unscored = {'correct': False, 'eligible': False, 'failure_kind': 'checker_unsupported', 'evaluated_by': 'cpu_gate',

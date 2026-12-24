@@ -519,8 +519,12 @@ def unsupported_operation(check):
 # stage mean and which check covers the failure. Facts, not what to do next: a stage has several possible
 # causes and fixes. Nothing task-specific; the verdict is unchanged.
 NEXT_STEP_PASSED = 'The kernel passed every GPU test case.'
-NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
-                        'differ between evaluations of the same kernel.py.')
+NEXT_STEP_NOT_GRADED = 'No verdict was reached. This outcome can differ between evaluations of the same kernel.py.'
+# Only where that was looked for: both CPU checks ended clean, and then the GPU service itself failed (checks_clean,
+# SERVICE_FAILURES). A check that did not finish, or a GPU fault, leaves the kernel as a possible cause.
+NEXT_STEP_SERVICE_FAILED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
+                            'differ between evaluations of the same kernel.py.')
+SERVICE_FAILURES = ('gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout')
 # For gpu_timeout, whose message says that the kernel may be the cause.
 NEXT_STEP_TIMEOUT = 'This outcome can differ between evaluations of the same kernel.py.'
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
@@ -531,10 +535,7 @@ NEXT_STEP_TIMEOUT = 'This outcome can differ between evaluations of the same ker
 EVALUATE_NEXT_STEPS = (True, 'v2')
 DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceeded', 'cpu_check_output_exceeded',
                           'checker_unsupported', 'checker_execution', 'cpu_check_crashed')
-NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
-                             'same kernel.py again gives the same result.')
-# In both, where a CPU check names what it stopped at, a deadlock for example (details.cpu_check): that may be the kernel.
-NOTHING_WRONG = ' and nothing was found wrong with the kernel'
+NEXT_STEP_NOT_GRADED_SAME = 'No verdict was reached. Evaluating the same kernel.py again gives the same result.'
 NEXT_STEPS = {
     'source_rules': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
     'trace': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
@@ -561,9 +562,15 @@ def next_step_setting(config):
 MEMORY_FAULT = re.compile(r'illegal ?(memory access|address)|misaligned ?address', re.IGNORECASE)
 
 
-def next_step(shown, kind=None, version=True, evaluated_by=None, stopped=False):
+def checks_clean(report):
+    """Whether both CPU checks of a candidate ended with a clean verdict and no finding."""
+    reports = [((report.get('cpu_checks') or {}).get(name) or {}).get('report') or {} for name in ('synccheck', 'racecheck')]
+    return all(one.get('verdict') == 'clean' and not one.get('findings') for one in reports)
+
+
+def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False):
     """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
-    kind and evaluated_by are the report's; stopped: a CPU check names what kept it from a verdict."""
+    kind and evaluated_by are the report's; clean: its checks_clean."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if kind == 'gpu_evaluator_error':
@@ -571,8 +578,9 @@ def next_step(shown, kind=None, version=True, evaluated_by=None, stopped=False):
     if shown.get('status') == 'not_graded':
         if kind == 'gpu_timeout':
             return NEXT_STEP_TIMEOUT
-        step = NEXT_STEP_NOT_GRADED_SAME if version == 'v2' and kind in DETERMINISTIC_UNGRADED else NEXT_STEP_NOT_GRADED
-        return step.replace(NOTHING_WRONG, '') if stopped else step
+        if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
+            return NEXT_STEP_NOT_GRADED_SAME
+        return NEXT_STEP_SERVICE_FAILED if clean and kind in SERVICE_FAILURES else NEXT_STEP_NOT_GRADED
     stage = shown.get('stage')
     if stage == 'gpu_run' and not MEMORY_FAULT.search(str(shown.get('message'))):
         return None
@@ -651,7 +659,6 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # What kept the CPU checks from a verdict, in the words of the model's own check: those of a GPU outcome are
     # beside it (checked_evaluator._evaluate_unfinished).
     unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
-    stop = None
     if record['outcome'] == 'passed':
         shown.update(status='passed', **_timing(report, start_ms))
     else:
@@ -787,7 +794,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
     failed_before = shown['status'] == 'not_graded' and same_as is not None and feedback.candidate(same_as['report'])['outcome'] == 'failed'
     if next_steps and not unchecked and not failed_before:
-        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), bool(stop))
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), checks_clean(report))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,
                                               (shown.get('details') or {}).get('full_report'))

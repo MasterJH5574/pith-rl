@@ -374,7 +374,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                                              '(numerics: case random failed).')
         self.assertEqual(tool_result(passed, 9, None, same_as=same_source(records, 'b'))['unchanged'],
                          'kernel.py is byte-identical to candidate 8.')
-        # Its next step, that nothing was found wrong with the kernel, would contradict that.
+        # A next step about the missing verdict would hide that.
         timeout = {'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
         for first, step in ((records[1], False), (records[4], True), (None, True)):
             shown = tool_result(timeout, 9, None, messages='v11', next_steps='v2', same_as=first)
@@ -1079,6 +1079,26 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(step('source_contract', 'a rule', 'cpu_gate'), NEXT_STEPS['source_rules'])
         self.assertIsNone(step('source_contract', 'a rule of the module'))
 
+    def test_nothing_was_found_wrong_only_after_clean_checks_and_a_failure_of_the_service(self):
+        from .core import NEXT_STEP_NOT_GRADED, NEXT_STEP_SERVICE_FAILED, SERVICE_FAILURES, UNGRADED
+        def checks(verdict='clean', findings=()):
+            clean = {'report': {'verdict': 'clean', 'findings': []}}
+            return {'synccheck': clean, 'racecheck': {'report': {'verdict': verdict, 'findings': list(findings)}}}
+        finding = {'status': 'review', 'kind': 'uninitialized_read', 'message': 'm'}
+        incomplete = (None, {}, {'synccheck': checks()['synccheck']}, checks('review', [finding]), checks('incomplete'))
+        self.assertLess(set(SERVICE_FAILURES), set(UNGRADED))
+        for version in (True, 'v2'):
+            for kind in UNGRADED:
+                for found in (checks(), *incomplete):
+                    report = {'correct': False, 'eligible': False, 'failure_kind': kind, 'evaluated_by': 'gpu', 'cpu_checks': found}
+                    shown = tool_result(report, 1, None, messages='v10', next_steps=version)
+                    said = found == checks() and kind in SERVICE_FAILURES
+                    with self.subTest(kind=kind, version=version, found=found):
+                        self.assertEqual(shown['status'], 'not_graded')
+                        self.assertEqual('found wrong' in shown['next_step'], said)
+                        self.assertEqual(shown['next_step'] == NEXT_STEP_SERVICE_FAILED, said)
+        self.assertEqual(NEXT_STEP_SERVICE_FAILED.replace(' and nothing was found wrong with the kernel', ''), NEXT_STEP_NOT_GRADED)
+
     def test_evaluate_next_step_v2_splits_not_graded_by_retry(self):
         from .core import (DETERMINISTIC_UNGRADED, NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, NEXT_STEP_TIMEOUT,
                            NEXT_STEPS, next_step_setting)
@@ -1107,6 +1127,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                                  NEXT_STEP_NOT_GRADED)
         failed = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
                   'correctness_cases': [{'case': 'random', 'ok': False}]}
+        self.assertNotIn('found wrong', NEXT_STEP_NOT_GRADED + NEXT_STEP_NOT_GRADED_SAME)
         self.assertEqual(tool_result(failed, 1, None, messages='v10', next_steps='v2')['next_step'],
                          NEXT_STEPS['numerics'])
         self.assertNotRegex(NEXT_STEP_NOT_GRADED_SAME.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
