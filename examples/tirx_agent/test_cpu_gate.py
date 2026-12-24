@@ -220,6 +220,57 @@ class TraceLimitTests(unittest.TestCase):
                       str(exc))
         self.assertRegex(message, r'^line [3-7]: `')
 
+    def test_a_stop_that_a_native_call_turns_into_a_runtime_error_is_still_the_limit(self):
+        # tvm_ffi gives back an exception of its callback as a RuntimeError (measured in the image).
+        body = ('def gemm(A, B, C):\n    pass\ndef native():\n    try:\n        while True:\n            sum(range(1000))\n'
+                '    except BaseException as error:\n        text = str(error)\n    raise RuntimeError(text)\nnative()\n')
+        _, func, (exc, _) = self.load(body, seconds=1)
+        self.assertEqual(str(exc), 'Loading the kernel did not finish: running kernel.py and tracing `gemm` took more than 1 s.')
+
+    def test_the_limit_waits_for_the_check_of_the_finished_kernel(self):
+        # A stop inside it would take longer than the check (large_expressions_refused).
+        body = ('import time\ndef gemm(A, B, C):\n    pass\ndef check_low_level_ir(value):\n    end = time.monotonic() + 3\n'
+                '    while time.monotonic() < end:\n        pass\n    print("checked")\ncheck_low_level_ir(None)\n%s')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertIsNotNone(self.load(body % '', seconds=1)[1])
+            _, func, (exc, _) = self.load(body % 'while True:\n    pass\n', seconds=1)
+        self.assertIn('took more than 1 s', str(exc))
+        self.assertEqual(out.getvalue(), 'checked\nchecked\n')
+
+    def test_an_error_of_the_kernel_stays_as_it_is(self):
+        tool, _, _ = self.load('def gemm(A, B, C):\n    return 7\n')
+        with self.assertRaisesRegex(ZeroDivisionError, 'division by zero'):
+            self.load('def gemm(A, B, C):\n    pass\n1 / 0\n')
+
+    def test_a_kernel_with_too_large_an_expression_ends_before_the_check_that_would_not(self):
+        nodes = 'class Node:\n    loc = None\n    def __init__(self, **of): self.__dict__.update(of)\n' \
+                '    def __chandle__(self): return id(self)\n'
+        body = ('import low\ndef gemm(A, B, C):\n    pass\n' + nodes + 'nodes = [Node()]\nfor _ in range(%d):\n'
+                '    nodes.append(Node(a=nodes[-1], b=nodes[-1]))\nlow.check_low_level_ir(Node(body=nodes), allowed_func_calls=())\n')
+        seen, frontend = [], types.SimpleNamespace(post_order_nodes=lambda body: body)
+        low = types.ModuleType('low')
+        original = low.check_low_level_ir = lambda value, **options: seen.append(options)
+        package = types.ModuleType('tirx_kernels.tirx_lite')
+        package.low_level_ir = low
+        with patch.dict(sys.modules, {'tirx_harness.numsim.transpiler.native_frontend': frontend, 'low': low,
+                                      'tirx_kernels.tirx_lite': package}):
+            _, func, _ = self.load(body % 16)
+            self.assertIsNotNone(func)
+            self.assertEqual(seen, [{'allowed_func_calls': ()}])
+            with self.assertRaises(RuntimeError) as raised:
+                self.load(body % 40)
+            tool = load_tool(None)
+            with self.assertRaises(RuntimeError) as after:
+                node = types.SimpleNamespace
+                tail = [node(__chandle__=lambda: 0)]
+                for i in range(40):
+                    tail.append(node(a=tail[-1], b=tail[-1], __chandle__=lambda i=i: i + 1))
+                tool.check_expression_size(node(body=tail))
+        self.assertEqual((type(raised.exception).__name__, str(raised.exception)), ('ExpressionTooLarge', str(after.exception)))
+        self.assertEqual(len(seen), 1)
+        self.assertIs(low.check_low_level_ir, original)
+
     def test_the_models_command_says_which_line_a_slow_load_has_reached(self):
         lines = []
         progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None, expression=None)
@@ -242,12 +293,13 @@ class TraceLimitTests(unittest.TestCase):
             body = ('class Node:\n    loc = None\n    def __init__(self, **of):\n        self.__dict__.update(of)\n'
                     '    def __chandle__(self):\n        return id(self)\n'
                     f'nodes = [Node()]\nfor _ in range({uses}):\n    nodes.append(Node(a=nodes[-1], b=nodes[-1]))\n'
-                    'def gemm(A, B, C):\n    pass\ndef check_low_level_ir(value):\n    while True:\n        sum(range(1000))\n'
+                    'def gemm(A, B, C):\n    pass\ndef check_low_level_ir(value):\n    import time\n    end = time.monotonic() + 2.8\n'
+                    '    while time.monotonic() < end:\n        sum(range(1000))\n'
                     'check_low_level_ir(Node(body=nodes))\n')
             frontend = types.SimpleNamespace(post_order_nodes=lambda body: body)
             with patch.dict(sys.modules, {'tirx_harness.numsim.transpiler.native_frontend': frontend}):
                 tool = load_tool(None)
-                self.load(body, progress, seconds=2.8)
+                self.load(body, progress, seconds=20)
             self.assertEqual(len(lines), 2)  # each slow load is still reported, the expression once
             self.assertEqual([text.split('.')[0] for text in named],
                              [f'the largest expression of the kernel has {size} operations once written out'] if size else [])

@@ -69,6 +69,7 @@ if __name__ == '__main__':
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -506,18 +507,16 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     endless_iteration.install()
     if threading.current_thread() is not threading.main_thread():
         return load_kernel(path, entry=entry, parameters=parameters)
-    started, base, active, noted = time.monotonic(), resident_bytes(), [True], [0]
+    started, base, active, noted, stops = time.monotonic(), resident_bytes(), [True], [0], []
 
     def poll(signum, frame):
         if not active[0]:
             return
         elapsed, grown = time.monotonic() - started, resident_bytes() - base
-        if elapsed > seconds:
-            raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
-                             f'`{entry}` took more than {seconds} s.')
-        if grown > memory:
-            raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
-                             f'`{entry}` used more than {memory / 1024**3:g} GiB of memory.')
+        if (elapsed > seconds or grown > memory) and endless_iteration.checking_frame(frame) is None:
+            stops.append(_TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing `{entry}` ' + (
+                f'took more than {seconds} s.' if elapsed > seconds else f'used more than {memory / 1024**3:g} GiB of memory.')))
+            raise stops[-1]
         if PROGRESS and elapsed >= noted[0] + LOADING_SECONDS:
             noted[0] = elapsed
             large = endless_iteration.checked_expression(frame) if PROGRESS.expression is None else None
@@ -537,20 +536,50 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     signal.setitimer(signal.ITIMER_REAL, TRACE_POLL_SECONDS, TRACE_POLL_SECONDS)
     try:
         try:
-            func = load_kernel(path, entry=entry, parameters=parameters)
+            with large_expressions_refused():
+                func = load_kernel(path, entry=entry, parameters=parameters)
         finally:
             stop_polling()
         if PROGRESS:
             PROGRESS.loaded()
         return func
-    except _TraceStop as stop:
+    except (_TraceStop, Exception) as error:
         stop_polling()  # again, in case the poll fired before the first stop_polling took effect
-        # The kernel's frames stay on the traceback: explain_trace names the line that was running.
-        raise TraceLimitExceeded(str(stop)).with_traceback(stop.__traceback__) from None
+        # The kernel's frames stay on the traceback: explain_trace names the line that was running. A stop raised in a
+        # callback of a native call comes out of that call as a RuntimeError.
+        if stops:
+            raise TraceLimitExceeded(str(stops[0])).with_traceback(error.__traceback__) from None
+        if isinstance(error, ExpressionTooLarge):  # as check_expression_size raises it after the load: no line of the load
+            raise error.with_traceback(None) from None
+        raise
 
 
 class ExpressionTooLarge(RuntimeError):
     """An expression of the kernel, written out, has more than EXPRESSION_NODES operations."""
+
+
+@contextlib.contextmanager
+def large_expressions_refused():
+    """While a kernel loads, check_expression_size runs before tirx_lite's own check of the finished kernel
+    (@txl.kernel()'s last step), which visits a shared expression again at every use: a kernel that is refused after the
+    load may never get there (top_k_top_p 5486805.3178). bounded_load does not stop that step: an exception in one of its
+    callbacks makes tvm_ffi search every path from the root for the failing node, which takes 8 times as long for each
+    doubling of the expression (11 s for 1,023 operations). With this limit the step ends by itself."""
+    try:
+        from tirx_kernels.tirx_lite import low_level_ir
+        check = low_level_ir.check_low_level_ir
+    except (ImportError, AttributeError):
+        yield
+        return
+
+    def checked(value, **options):
+        check_expression_size(value)
+        return check(value, **options)
+    low_level_ir.check_low_level_ir = checked
+    try:
+        yield
+    finally:
+        low_level_ir.check_low_level_ir = check
 
 
 def check_expression_size(func):

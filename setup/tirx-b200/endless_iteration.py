@@ -257,14 +257,19 @@ def nodes_below(root, seconds=EXPRESSION_SECONDS):
         stack += [(child, False) for child in children if isinstance(child, Object)]
 
 
+def checking_frame(frame):
+    """The frame of tirx_lite's check of the finished kernel among frame and its callers, or None."""
+    while frame is not None and frame.f_code.co_name != 'check_low_level_ir':
+        frame = frame.f_back
+    return frame
+
+
 def checked_expression(frame):
     """(size, location) of the largest expression of the kernel whose load frame is in, when its body has run and the load is
     at tirx_lite's check of the finished kernel, which visits an expression again at every use; None below EXPRESSION_SHOWN,
     elsewhere in the load, and on any trouble. top_k_top_p 5486805.3178: four episodes waited up to 850 s for each such load."""
-    while frame is not None and frame.f_code.co_name != 'check_low_level_ir':
-        frame = frame.f_back
     try:
-        body, found = frame.f_locals['value'].body, []
+        body, found = checking_frame(frame).f_locals['value'].body, []
         try:
             from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes as nodes
         except ImportError:
