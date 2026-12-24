@@ -215,6 +215,18 @@ class Reuse(unittest.TestCase):
         v = say(); assert v['result'] == 'INCOMPLETE' and 'results of run r2--n1 on node n1 were not collected' in core.show(v) and '1 runs not collected' in core.show(v).splitlines()[0]
         write(runs / 'r2--n1.collected.json', ''); assert say()['result'] == 'INCOMPLETE'
         write(runs / 'r2--n1.collected.json', '{"collected": "r2--n1"}'); assert say()['result'] == 'PASS'
+        def waive(**w): write(tree / core.OWN / 'waivers.json', json.dumps({'version': 11, 'waivers': {'run:r4--n1': {'reason': 'the node was taken and its disk is gone', 'expires': 12, **w}}})); return self.place.version(tree)
+        start = time.time(); write(runs / 'r4--n1.started.json', json.dumps({'run': 'r4--n1', 'node': 'n1', 'at': start, 'checks': {'truth': version.key(truth)}}))
+        def ask(v):
+            for i in v.items():
+                if v.state(i)[0] == 'none': self.place.store(v, i)  # those that read waivers.json
+            return core.verdict(v)
+        v = ask(waive(node='n1')); assert v['result'] == 'INCOMPLETE' and 'not repeated in another run: truth' in core.show(v)  # its result is older than the run
+        self.place.store(version, truth, run='r4--n1', seconds=0); assert ask(waive(node='n1'))['result'] == 'INCOMPLETE'
+        self.place.store(version, truth, run='r5--n2', seconds=0); assert ask(waive(node='n9'))['result'] == 'INCOMPLETE'
+        v = ask(waive(node='n1')); assert v['result'] == 'PASS' and 'WAIVED until version 12: node n1: the node was taken' in core.show(v), core.show(v)
+        self.place.store(version, truth, ok=False, why='wrong', run='r5--n2', seconds=0); assert ask(waive(node='n1'))['result'] == 'FAILED'
+        self.place.store(version, truth, run='r5--n2', seconds=0)
         write(runs / 'r3--n1.started.json', ''); assert say()['result'] == 'INCOMPLETE'
 
     def test_a_waiver_covers_its_reason_only(self):

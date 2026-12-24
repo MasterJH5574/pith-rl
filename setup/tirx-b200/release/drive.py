@@ -104,7 +104,7 @@ def run(nodes, running):
     try: runs.mkdir(parents=True, exist_ok=True)
     except OSError: pass
     for n in nodes if todo else []:
-        if not put(runs / f'{n.run}.started.json', json.dumps({'run': n.run, 'node': n.name, 'job': n.job, 'commit': Path(SPOOL).name, 'checks': {r['name']: r['key'] for r in todo}}).encode()): say('NOT STARTED: the shared disk refuses the record of this run'); return ['the record of this run']
+        if not put(runs / f'{n.run}.started.json', json.dumps({'run': n.run, 'node': n.name, 'job': n.job, 'at': time.time(), 'commit': Path(SPOOL).name, 'checks': {r['name']: r['key'] for r in todo}}).encode()): say('NOT STARTED: the shared disk refuses the record of this run'); return ['the record of this run']
     while todo and not stop and not halt or running:
         if not stop and (logs / 'stop').exists(): stop = f'stopped by {logs}/stop'  # written by whoever stops the run, on any login node
         if not stop and until and time.time() > until - COPY - END: stop = f'the time given ends at {a.until}Z'

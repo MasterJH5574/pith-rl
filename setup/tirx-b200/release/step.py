@@ -39,7 +39,7 @@ if (L / 'key').read_text() != key:
     note('void'); print('FAILED: the tree or its settings changed while the check ran; no result kept'); sys.exit(1)
 tries = {p.name for d in (shared, folder) for p in d.glob('try-*.json')}; name = f"try-{len(tries) + 1:02d}-{os.environ.get('SLURM_JOB_ID')}-{os.environ.get('SLURM_STEP_ID')}"  # another node may have the same number
 shutil.copytree(L / 'out', folder / name, dirs_exist_ok=True); shutil.copy(L / 'log', folder / name / 'log')
-record = {'item': a.check, 'key': key, **{k: answer.get(k) for k in ('ok', 'why', 'warnings', 'data', 'broke')}, 'commit': version.commit, 'node': socket.gethostname(), 'step': f"{os.environ.get('SLURM_JOB_ID')}.{os.environ.get('SLURM_STEP_ID')}",
+record = {'item': a.check, 'key': key, **{k: answer.get(k) for k in ('ok', 'why', 'warnings', 'data', 'broke')}, 'commit': version.commit, 'run': os.environ['RELEASE_RUN'], 'node': socket.gethostname(), 'step': f"{os.environ.get('SLURM_JOB_ID')}.{os.environ.get('SLURM_STEP_ID')}",
           'seconds': a.seconds, 'ended': time.time(), 'at': time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime()), 'gate_gb': os.environ.get('RELEASE_GATE_GB'), 'cpu': next((m[1] for m in [re.search(r'model name\s*:\s*(.*)', Path('/proc/cpuinfo').read_text())] if m), ''), 'opened': sorted(seen)}
 tmp = folder / (name + '.new'); tmp.write_text(json.dumps(record, indent=1) + '\n'); os.link(tmp, folder / (name + '.json')); tmp.unlink()  # a second writer of the same number fails here
 note('stored', str((folder / (name + '.json')).relative_to(os.environ['RELEASE_SPOOL'])))

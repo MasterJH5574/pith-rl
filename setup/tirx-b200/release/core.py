@@ -233,14 +233,14 @@ def excused(allowed, name, why):
 def not_collected(version, items):
     """Runs that may have left a result of these very checks on their node: started (drive.py, before the first check) and never marked by collect.py. A result nobody
     has seen may be a failure."""
-    keys, out = {i['name']: {version.key(i), version.key(i, plain=True)} for i in items}, []
+    record, keys, out = None, {i['name']: {version.key(i), version.key(i, plain=True)} for i in items}, []
     for p in sorted((Path(version.site['results']) / '_runs').glob('*.started.json')):
         run = p.name[:-len('.started.json')]
         try: done = json.loads(p.with_name(f'{run}.collected.json').read_text())['collected'] == run
         except (OSError, ValueError, KeyError, TypeError): done = False
         try: record = json.loads(p.read_text()); node, mine = record['node'], sorted(n for n, k in record['checks'].items() if k in keys.get(n, ()))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError): node, mine = 'unknown', ['unreadable record']
-        if not done and mine: out.append((run, f"results of run {run} on node {node} were not collected ({len(mine)} checks of this version: {' '.join(mine[:4])})"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError): record, node, mine = None, 'unknown', ['unreadable record']
+        if not done and mine: out.append((run, node, mine, record.get('at') if isinstance(record, dict) else None, f"results of run {run} on node {node} were not collected ({len(mine)} checks of this version: {' '.join(mine[:4])})"))
     return out
 
 
@@ -286,9 +286,15 @@ def verdict(version, base=None):
         less = sorted(evidence(base) - evidence(version.tree))
         if less: dropped('evidence', f'{len(less)} wrong or recorded kernels of the version in use are gone: {less[:5]}')
     open_runs = []
-    for run, what in not_collected(version, items):
-        if excused(allowed, f'run:{run}', what): waived.append(f"run:{run}: {what} | WAIVED until version {allowed[f'run:{run}']['expires']}: {allowed[f'run:{run}']['reason']}")
-        else: open_runs.append(what)
+    for run, node, mine, at, what in not_collected(version, items):
+        w = allowed.get(f'run:{run}')
+        if not w: open_runs.append(what); continue
+        # A node that is gone: the waiver names it and says why its results are gone, and every check of that run has a later result of another run.
+        said = {i['name']: version.state(i)[1] for i in items if i['name'] in mine}
+        alone = [n for n in mine if not at or not said.get(n) or said[n].get('run') in (None, run) or said[n]['ended'] - (said[n].get('seconds') or 0) < at]
+        if w.get('node') != node: open_runs.append(f"{what}; its waiver names node {w.get('node')}")
+        elif alone: open_runs.append(f"{what}; no waiver covers what was not repeated in another run: {' '.join(alone[:8])}")
+        else: waived.append(f"run:{run}: {what}, all repeated since | WAIVED until version {w['expires']}: node {node}: {w['reason']}")
     for w in allowed:
         if not any(x.startswith(w + ': ') for x in waived): warn.append(f'waiver {w} is not needed: nothing fails for its reason')
     if len(waived) > 3: warn.append(f'{len(waived)} waivers in force: more than a few')
