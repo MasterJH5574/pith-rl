@@ -32,7 +32,7 @@ sys.path[:0] = [str(REPO), str(REPO / 'setup/tirx-b200'), str(HERE)]
 from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
 from examples.tirx_agent.enroot_environment import EnrootEnvironment  # noqa: E402
 from examples.tirx_agent.task_registry import controls as task_controls  # noqa: E402
-from validate_tirx_runtime import SOURCE  # noqa: E402
+from validate_tirx_runtime import EQUAL_WRITES, FAULTS, SOURCE, checked_on_data, said  # noqa: E402
 
 TIMING_KEY = re.compile(r'(^|_)(time|times|timing|seconds|elapsed|duration|durations|wall|ms)($|_)')
 
@@ -41,17 +41,10 @@ def kernels(extra):
     controls = {
         **{f'{task}-reference': (path.read_text(), task, 'clean') for task, path in task_controls().items()},
         'safe-shared': (SOURCE, 'gemm', 'clean'),
-        'race': (SOURCE.replace('    T.cuda.cta_sync()\n', ''), 'gemm', 'blocked'),
-        'barrier': (SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'), 'gemm', 'blocked'),
-        'bounds': (SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='), 'gemm', 'blocked'),
-        'bad-api': (SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'), 'gemm', 'blocked'),
-        'source-contract': ('import os\n' + SOURCE, 'gemm', 'blocked'),
-        # Every thread writes every output (the shape of the kernel that ran the gate out of memory
-        # with an unbounded racecheck findings list): blocked, with the findings capped by cpu_gate.py.
-        # The threads write different values: a write of equal ones passes once a run on random data proves them equal.
-        'write-all': (SOURCE.replace(
-            '    for j in T.serial(2):\n        C[(t*2+j)//8,(t*2+j)%8] = s[((t+16)%32)*2+j]\n',
-            '    for i in T.serial(64):\n        C[i//8,i%8] = s[(i+t)%64]\n'), 'gemm', 'blocked'),
+        'equal-writes': (EQUAL_WRITES, 'gemm', 'clean'),
+        # write-all among them has the shape of the kernel that ran the gate out of memory with an unbounded
+        # racecheck findings list: its findings are capped by cpu_gate.py.
+        **{name: (source, 'gemm', 'blocked') for name, (source, _) in FAULTS.items()},
     }
     for item in extra:
         name, _, spec = item.partition('=')
@@ -179,7 +172,12 @@ async def main():
                    'clean' if 'cpu_checks' in cold and cold.get('failure_kind') is None else 'blocked')
         row = {'kernel': name, 'cold_verdict': verdict, 'expected': expected,
                'expected_ok': expected is None or verdict == expected}
-        race = cold.get('cpu_checks', {}).get('racecheck', {}).get('report', {})
+        checks = cold.get('cpu_checks', {})
+        if name in FAULTS and not any(FAULTS[name][1] in said(check) for check in checks.values()):
+            row['expected_ok'] = False  # blocked, but not for the planted fault
+        if name == 'equal-writes' and not checked_on_data(checks.get('racecheck', {})):
+            row['expected_ok'] = False  # clean without the run that proves the writes equal
+        race = checks.get('racecheck', {}).get('report', {})
         row['racecheck_findings'] = {k: race.get(k) for k in ('findings_total', 'findings_truncated')}
         row['racecheck_findings']['kept'] = len(race.get('findings', []))
         if 'findings' in race and 'findings_total' not in race:

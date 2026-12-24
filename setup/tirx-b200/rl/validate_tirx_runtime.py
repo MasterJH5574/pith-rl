@@ -25,6 +25,33 @@ from test_rc0 import SOURCE as SMALL_SOURCE
 # With the gemm task's buffers: a check in a task's sandbox refuses a kernel that declares others (harness_check.check_declared).
 # The kernel uses the first 64 elements in blocks of 8, so each fault planted in it stays the same.
 SOURCE = SMALL_SOURCE.replace('(8,8)', '(128,128)')
+WRITE_BACK = '    for j in T.serial(2):\n        C[(t*2+j)//8,(t*2+j)%8] = s[((t+16)%32)*2+j]\n'
+# Each planted fault, and what a check that refuses the kernel for that fault says of it.
+FAULTS = {
+    'race': (SOURCE.replace('    T.cuda.cta_sync()\n', ''), 'unordered write/read on allocation'),
+    'barrier': (SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'), 'bar.sync requires all 32 lanes'),
+    'bounds': (SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='), 'out-of-bounds access: buffer element 64 '),
+    'bad-api': (SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'), "no attribute 'no_such_operation'"),
+    'source-contract': ('import os\n' + SOURCE, '`import os`: this import is not allowed'),
+    # Every thread writes every output, each a different value.
+    'write-all': (SOURCE.replace(WRITE_BACK, '    for i in T.serial(64):\n        C[i//8,i%8] = s[(i+t)%64]\n'),
+                  'unordered write/write on allocation'),
+}
+# Every thread writes the same value to every output: racecheck passes it once a run on random data proves them equal.
+EQUAL_WRITES = SOURCE.replace(WRITE_BACK, '    for i in T.serial(64):\n        C[i//8,i%8] = s[i]\n')
+assert len({SOURCE, EQUAL_WRITES, *(source for source, _ in FAULTS.values())}) == len(FAULTS) + 2
+
+
+def said(result):
+    """What one check's result says against the kernel: its error and its findings' messages."""
+    findings = (result.get('report') or {}).get('findings') or []
+    return '\n'.join([str(result.get('error') or ''), *(str(finding.get('message')) for finding in findings)])
+
+
+def checked_on_data(result):
+    """Whether a check says that it ran the kernel on data in every buffer too. No data value steers the kernels here, so
+    only unordered writes of equal values make it do that (harness_check.settle)."""
+    return "case's values in A, B, C" in str((result.get('report') or {}).get('inputs'))
 
 
 def introduction(guide):
@@ -115,6 +142,10 @@ async def main():
                 observed = report['status'] if expected[mode] == 'passed' else report['failure_kind']
                 if observed != expected[mode]:
                     raise RuntimeError(f'{name}/{mode}: expected {expected[mode]}, got {report}')
+                if name in FAULTS and FAULTS[name][1] not in said(report):
+                    raise RuntimeError(f'{name}/{mode}: refused, but not for the planted fault: {report}')
+                if name == 'equal-writes' and not checked_on_data(report):
+                    raise RuntimeError(f'{name}/{mode}: passed without the run that proves the writes equal: {report}')
             # Every sandbox runs this checkout's pinned gate files, not the image's copies.
             listed = ' '.join(shlex.quote(path) for path in sorted(gate_pins))
             seen = await env.run(f'sha256sum {listed}')
@@ -196,16 +227,11 @@ async def main():
     try:
         checks = []
         checks.append(check('safe-shared', SOURCE))
-        checks.append(check('race', SOURCE.replace('    T.cuda.cta_sync()\n', ''),
-                    modes=('racecheck',), expected={'racecheck': 'checker_findings'}))
-        checks.append(check('barrier', SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'),
-                    modes=('synccheck',), expected={'synccheck': 'checker_findings'}))
-        checks.append(check('bounds', SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='),
-                    modes=('racecheck',), expected={'racecheck': 'checker_findings'}))
-        checks.append(check('bad-api', SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),
-                    modes=('synccheck',), expected={'synccheck': 'trace_error'}))
-        checks.append(check('source-contract', 'import os\n' + SOURCE,
-                    modes=('synccheck',), expected={'synccheck': 'source_contract'}))
+        checks.append(check('equal-writes', EQUAL_WRITES, modes=('racecheck',)))
+        for name, mode, kind in (('race', 'racecheck', 'checker_findings'), ('barrier', 'synccheck', 'checker_findings'),
+                                 ('bounds', 'racecheck', 'checker_findings'), ('write-all', 'racecheck', 'checker_findings'),
+                                 ('bad-api', 'synccheck', 'trace_error'), ('source-contract', 'synccheck', 'source_contract')):
+            checks.append(check(name, FAULTS[name][0], modes=(mode,), expected={mode: kind}))
         reference, right = (BASE / 'rl/controls/gemm.py').read_text(), 'C[tid, n]'
         if reference.count(right) != 1:
             raise RuntimeError('The gemm control no longer stores C as this check expects')
