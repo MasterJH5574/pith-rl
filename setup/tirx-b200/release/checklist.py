@@ -25,7 +25,9 @@ def bound_ms(name, o):
     return seconds * 1e3
 
 
+assert (SETUP / 'gpu_timing.py').is_file() and 'gpu_timing.py' in calibration['timing_sha256']
 for file, digest in calibration['timing_sha256'].items():
+    if not (SETUP / file).is_file(): print(file, 'is on the judge only: judge.py control compares the times'); continue
     if sha(SETUP / file) != digest: bad.append(f'{file} is not the timer that the recorded times were made with')
 for module, name in visible.references().items():
     task, _, label = name.partition(':'); shape = r.get_task(task).shape(label or None)
