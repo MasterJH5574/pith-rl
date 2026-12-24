@@ -246,6 +246,12 @@
    "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
    "548f82ebe8a0b73b63be45f58ca8714d8eb67859da0b050259cee40c30f8ae5f"
   ],
+  "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": [
+   0.062945,
+   "gqa_varlen_prefill_worker.py",
+   "bdf3aa6ccd4c1702e414d97faf754d1209a4d95533eb3e1495b34c7ff7fbc694",
+   "1122d619a091773cc41586adc91af4c799c8f6de3b109e5c8c754f0a0be6e9fe"
+  ],
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": [
    0.055071,
    "gqa_window_attention_worker.py",
@@ -305,6 +311,12 @@
    "kda_prefill_worker.py",
    "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
    "6f5ddcb768bf1be3929386e1179955b195c1bf5a2002ce598b6b335128f514e3"
+  ],
+  "mla_decode_bf16_b200_16_128_512_64_p64_v1": [
+   0.256864,
+   "mla_decode_worker.py",
+   "dececbccff175c680b309553098168b5c402fb71b0556c3a7f95ee4dcef6fe84",
+   "714ca61e0f7750c40f108a76629e3eb95edf51a33e756c8d8c82e89e9bb4ca50"
   ],
   "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": [
    0.07832,
@@ -408,11 +420,13 @@
   "gemv_decode": "c7c7bc7348f51d9923f984661e8ddea619ceba5714411424d31508426f5f0a28",
   "gqa_causal_prefill": "359a48ce99514378bad23f4bb0aae234d806a2d219cab9f5ebb8bf4bb9e18f53",
   "gqa_prefill_d256": "8e20f41d689e7f02215c540ee51b5d4214a08fbafd3901cc4f58e7929aa91479",
+  "gqa_varlen_prefill": "4ae059342274651f7716b658b4a2e81449004c58181be80fea1a7a31cd752870",
   "gqa_window_attention": "66b4de1bcbeb2567c399dc6a105e1253f693aa159d42974af5e498e079f4f8ae",
   "grouped_fp8_gemm": "26e22427db9b5ab5975f1d6485271ebc173e34fde71d1ecf2db45b92d97af1bb",
   "grouped_gemm": "91564aceed94793d2cc2c68a96f142056787606944d4b830441a918da6f1804e",
   "kda_decode": "131b10d82e3e7389ea9e96ac2823fe7680aa8a6fb08de10d92598b42f7307d12",
   "kda_prefill": "0d9d1a5e845652c8aa9e8b431c6d4dbac2e97857a04c280dc3541843ffedaf08",
+  "mla_decode": "8479a60ca907a58285b6141b1cea910c3ef255f9ec996836bf6b7133ada3606d",
   "moe_routing": "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98",
   "mxfp8_gemm": "0fb8656056aa84d55948c7ed8ea1568a299944df4d69b324484f912e476344c0",
   "mxfp8_quantize": "5a2afaf134da44a2dc30869c7f733f7f1b3e7994f5f0394d5c488b2611c660d2",
@@ -420,7 +434,7 @@
   "nvfp4_quantize": "c55f9be3d42ba58bb068a4b4f467b2cd1c210caa461903cf8f2294c23da3dcbe",
   "paged_gqa_decode": "770b2acfb3fc5ea986cd1205ba926b6b5fdfe5af00acada20200c82ef91fc404",
   "silu_and_mul": "ee381ad02a5710eb8be04c3945553533c7541255b72345c74b2ddd60acaffa35",
-  "tasks": "caf8b0ea52fcb6818f9a640a459fe79ad6be905edc7439d067d76819bd8e8e19"
+  "tasks": "b5c0a0c703b13fa1bb409826579ddc74eccc7b5fac54e1d3b047b11aba443e44"
  },
  "default_image": {
   "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
@@ -439,11 +453,13 @@
   "gemv_decode": "gemv_decode_bf16_b200_16_16384_4096_v2",
   "gqa_causal_prefill": "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2",
   "gqa_prefill_d256": "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2",
+  "gqa_varlen_prefill": "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1",
   "gqa_window_attention": "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2",
   "grouped_fp8_gemm": "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2",
   "grouped_gemm": "grouped_gemm_bf16_b200_4_4096_2048_2048_v2",
   "kda_decode": "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill": "kda_prefill_fp32_b200_3_4096_16_128_v2",
+  "mla_decode": "mla_decode_bf16_b200_16_128_512_64_p64_v1",
   "moe_routing": "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
   "mxfp8_gemm": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
   "mxfp8_quantize": "mxfp8_quantize_bf16_b200_2048_4096_v3",
@@ -486,6 +502,7 @@
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2",
+  "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1",
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1",
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2",
   "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1",
@@ -496,6 +513,7 @@
   "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill_fp32_b200_3_4096_16_128_v1",
   "kda_prefill_fp32_b200_3_4096_16_128_v2",
+  "mla_decode_bf16_b200_16_128_512_64_p64_v1",
   "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
   "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
   "mxfp8_quantize_bf16_b200_2048_4096_v2",
@@ -655,6 +673,8 @@
   "0d9d1a5e845652c8aa9e8b431c6d4dbac2e97857a04c280dc3541843ffedaf08",
   "0fb8656056aa84d55948c7ed8ea1568a299944df4d69b324484f912e476344c0",
   "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b",
+  "4ae059342274651f7716b658b4a2e81449004c58181be80fea1a7a31cd752870",
+  "8479a60ca907a58285b6141b1cea910c3ef255f9ec996836bf6b7133ada3606d",
   "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98"
  ],
  "task_prompt_errors": {
