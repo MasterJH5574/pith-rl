@@ -266,6 +266,16 @@ class CtaClassTests(unittest.TestCase):
                 gate, full = self.gate(source), self.full(self.normalized(source))
                 self.assertEqual({mode: verdict for mode, (verdict, _) in gate.items()}, full)
 
+    def test_only_the_proxy_fence_of_the_cta_reduces(self):
+        for fence, checked in (('.shared::cta', 1), ('.shared::cluster', None), ('.global', None), ('', None)):
+            for barrier, verdict in (('txl.cuda.cta_sync()\n        ', 'clean'), ('', 'error')):
+                with self.subTest(fence=fence, barrier=barrier):
+                    # The fence orders no warp after another: without the barrier the race stays.
+                    source = kernel(BARRIER=f'{barrier}txl.ptx["fence.proxy.async{fence}"]()')
+                    gate = self.gate(source)
+                    self.assertEqual(gate['racecheck'], (verdict, checked))
+                    self.assertEqual({mode: v for mode, (v, _) in gate.items()}, self.full(self.normalized(source)))
+
     def test_what_the_analysis_cannot_see_is_refused(self):
         for name, (source, reason) in UNSEEN.items():
             with self.subTest(name):

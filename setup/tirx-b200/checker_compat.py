@@ -567,7 +567,8 @@ SEARCH_MARGIN = 4
 # Calls a kernel may make, by exact op name; anything else refuses the reduction. Each one acts only
 # on its own CTA (registers, shared memory, its own barriers) or is a plain global access the
 # analysis enumerates (ld, st, cp.async). Left out on purpose: special-register reads (mov_sreg;
-# a string operand naming a %register refuses too), mbarriers, fences, TMA and tensor maps,
+# a string operand naming a %register refuses too), mbarriers, fences (but the proxy fence of the CTA's
+# own shared memory, _cta_fence), TMA and tensor maps,
 # atomics and reductions, cluster launch control, thread_rank and anything else that reads the
 # launch or reaches another CTA.
 _PURE = {
@@ -588,7 +589,7 @@ _ALLOWED = _PURE | {
     'tirx.ptx.sub_int', 'tirx.ptx.mul_int', 'tirx.ptx.mad_int',
     # warp and CTA collectives, tensor-core math on registers and shared memory
     'tirx.ptx.bar_sync', 'tirx.ptx.bar_sync_count', 'tirx.ptx.shfl_sync', 'tirx.ptx.redux_sync_f32',
-    'tirx.ptx.ldmatrix', 'tirx.ptx.mma',
+    'tirx.ptx.ldmatrix', 'tirx.ptx.mma', 'tirx.ptx.fence_proxy',
     # memory: shared/local, or global through an enumerated address operand
     'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec',
     'tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_cg_src_size', 'tirx.ptx.cp_async_ca_src_size',
@@ -1278,6 +1279,8 @@ class _Analysis:
             raise CtaRefuse(f'operation {op}')
         if any(_cls(a) == 'StringImm' and '%' in str(a.value) for a in e.args):
             raise CtaRefuse(f'register name passed to {op}')
+        if op == 'tirx.ptx.fence_proxy' and not _cta_fence(e):
+            raise CtaRefuse('proxy fence beyond the shared memory of the CTA')
         if op == 'tirx.ptx.bar_sync_count':
             self.barrier_counts.append(e.args[1])  # settled by whole_cta_barriers, once every store is known
         if op in _LOADS_STORES and any(_cls(a) == 'StringImm' and str(a.value) in _ORDERED for a in e.args):
@@ -1467,6 +1470,15 @@ class _Analysis:
             self.read_local(e)
         for child in _children(e):
             self.expr_address(child)
+
+
+def _cta_fence(call):
+    """Whether a proxy fence is fence.proxy.async.shared::cta. It orders the accesses of the warp that
+    issues it to its own CTA's shared memory, which no other CTA reaches. The forms for global or
+    cluster memory order accesses that others may see."""
+    from tirx_harness.numsim.transpiler.ptx_dialect import decode_ptx_call
+    modifiers = decode_ptx_call(call).modifiers
+    return (modifiers.get('proxykind'), modifiers.get('space')) == ('async', 'shared::cta')
 
 
 def _vars(expr):
