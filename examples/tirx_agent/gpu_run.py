@@ -457,7 +457,7 @@ class GpuRunner:
     request channel (serve)."""
 
     def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True, precompile=False, task=None,
-                 size=None, quick_exit=False):
+                 size=None, quick_exit=False, helpers_later=False):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
@@ -465,6 +465,7 @@ class GpuRunner:
         # run is exactly as before it (the RL config's "launch_deadline").
         self.launch_deadline = launch_deadline
         self.quick_exit = quick_exit  # a finished run's process ends at once (the RL config's "quick_exit")
+        self.helpers_later = helpers_later  # shown_later also with the model's Python files ("helpers_later")
         self.precompile = ({'source': PRECOMPILE.read_text(), 'seconds': PRECOMPILE_SECONDS, 'mode': precompile}
                            if precompile else None)
         self.used = 0
@@ -881,6 +882,8 @@ class GpuRunner:
         later = not case and shown_later(args)
         if later:
             manifest['shown_later'] = True
+            if self.helpers_later:
+                manifest['helpers_later'] = True  # remote_runner.compile_user
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)

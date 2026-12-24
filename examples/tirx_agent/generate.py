@@ -487,6 +487,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     quick_exit = config.get('quick_exit', False)
     if not isinstance(quick_exit, bool):
         raise ValueError('quick_exit must be true or false')
+    # "helpers_later" (default false): a GPU run's --save-only, --expect and --show are evaluated after the lease also when
+    # they use a Python file beside the kernel (run_kernel.helper_definitions). Nothing the model sees changes.
+    helpers_later = config.get('helpers_later', False)
+    if not isinstance(helpers_later, bool):
+        raise ValueError('helpers_later must be true or false')
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)
@@ -869,6 +874,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                                                        limit=gpu_run_limit,
                                                                        launch_deadline=launch_deadline,
                                                                        precompile=precompile_python, quick_exit=quick_exit,
+                                                                       helpers_later=helpers_later,
                                                                        task=task, size=sandbox_shape(task, shape)))
             if stub is not None:
                 await kernel_stub.seed(env, stub)

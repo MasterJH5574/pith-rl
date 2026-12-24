@@ -1118,13 +1118,129 @@ SHOWN_LIMIT = 256 * 1024**2
 SHOWING = 'tirx-showing'               # the compare stage's first line, before any of the model's code
 # An expression with one of these may use the GPU's libraries, files, or this process beyond its values.
 NOT_LATER = re.compile(r'torch|cuda|tvm|tirx|import|exec|eval|compile|open|load|save|file|memmap|globals|locals|vars|__|'
-                       r'seterr|set_|setbuf|ctypes|testing|\blib\b')
+                       r'seterr|set_|setbuf|ctypes|testing|\blib\b|genfromtxt|fromregex|DataSource')
+HELPERS_LATER_ENV = 'TIRX_HELPERS_LATER'  # remote_runner sets it for a request that asks (manifest helpers_later)
+# A Python file beside FILE that such an expression uses comes along only then, and only when this process can give all of it to the next:
+# it imports nothing else, prints nothing, and keeps nothing between two calls outside its module's plain values.
+HELPER_IMPORTS = {'numpy', 'ml_dtypes', 'math', 'itertools', 'functools', 'struct', 'random'}
+NOT_IN_HELPER = re.compile(NOT_LATER.pattern + r'|print|input|attr|\b(hash|id|set|frozenset|dir)\b')
+# A parameter's default: a constant, or a name such as np.float32.
+HELPER_DEFAULT = re.compile(r"-?\d[\w.+-]*|True|False|None|'[^']*'|(np|numpy|ml_dtypes)(\.\w+)+")
+
+
+def helper_definitions(path):
+    """(the statements of the Python file path that only import and define functions, the names bound last by them), or
+    None when an expression that uses the file has to stay with the launch."""
+    import ast
+    try:
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef)) and ast.get_docstring(node, clean=False) is not None:
+                node.body[0] = ast.copy_location(ast.Pass(), node.body[0])
+        for node in ast.walk(tree):
+            names = ([one.name for one in node.names] if isinstance(node, ast.Import) else
+                     [node.module or ''] if isinstance(node, ast.ImportFrom) else [])
+            if any(name.partition('.')[0] not in HELPER_IMPORTS for name in names):
+                return None
+            if isinstance(node, ast.ImportFrom) and (node.level or node.names[0].name == '*'):
+                return None
+            if isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef, ast.Global, ast.Nonlocal, ast.Set, ast.SetComp)):
+                return None
+            if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+                return None
+            if isinstance(node, ast.FunctionDef) and node.decorator_list:
+                return None
+            if isinstance(node, (ast.FunctionDef, ast.Lambda)) and not all(
+                    HELPER_DEFAULT.fullmatch(ast.unparse(one))
+                    for one in (*node.args.defaults, *node.args.kw_defaults) if one is not None):
+                return None
+        if NOT_IN_HELPER.search(re.sub(r'(?m)^(\s*)(from \S+ )?import ', r'\1\2', ast.unparse(tree))):
+            return None
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+    kept, bound = [], set()
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = {one.asname or one.name.partition('.')[0] for one in node.names}
+        elif isinstance(node, ast.FunctionDef):
+            names = {node.name}
+        elif (isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda) and len(node.targets) == 1
+              and isinstance(node.targets[0], ast.Name)):
+            names = {node.targets[0].id}
+        else:
+            inner = list(ast.walk(node))
+            if any(isinstance(one, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.Delete)) for one in inner):
+                return None
+            bound -= {one.id for one in inner if isinstance(one, ast.Name) and not isinstance(one.ctx, ast.Load)}
+            continue
+        kept.append(node)
+        bound |= names
+    tree.body = kept
+    return tree, bound
+
+
+def plain_arrays(value):
+    """The arrays in a value made only of numbers, strings, types, random generators and arrays; None for another value."""
+    np = _numpy()
+    if type(value) is np.ndarray:
+        return [value]
+    if type(value) in (tuple, list, dict):
+        inner = [plain_arrays(one) for one in (value if type(value) is not dict else (*value, *value.values()))]
+        return None if None in inner else [array for one in inner for array in one]
+    plain = (value is None or type(value) in (bool, int, float, complex, str, bytes, np.random.Generator)
+             or isinstance(value, (np.generic, np.dtype))
+             or isinstance(value, type) and value.__module__ in ('builtins', 'numpy', 'ml_dtypes'))
+    return [] if plain else None
+
+
+def helper_state(names):
+    """({name: the module's values} of those helper files that this process has imported, the arrays in them), or None
+    when the expressions that use these files have to stay with the launch."""
+    ours = {path.stem for path in Path(__file__).resolve().parent.glob('*.py')}
+    taken = sys.stdlib_module_names | HELPER_IMPORTS
+    if names and any(path.stem in taken for path in BESIDE.glob('*.py')):
+        return None  # another import could find it
+    state, arrays = {}, []
+    for name in names:
+        path, module = BESIDE / f'{name}.py', sys.modules.get(name)
+        definitions = helper_definitions(path)
+        if definitions is None or name in ours:
+            return None
+        if module is None:
+            continue  # the compare stage imports it, as this process would now
+        if Path(getattr(module, '__file__', None) or '').resolve() != path.resolve():
+            return None
+        state[name] = {}
+        for key, value in vars(module).items():
+            if key.startswith('__'):
+                continue
+            found = plain_arrays(value)
+            if found is not None:
+                state[name][key] = value
+                arrays += found
+            elif key not in definitions[1]:
+                return None
+    return state, arrays
+
+
+def restore_helpers(state):
+    """The helper files' modules as the launch's process left them: their functions, and its values."""
+    import types
+    for name, values in state.items():
+        path = BESIDE / f'{name}.py'
+        module = types.ModuleType(name)
+        module.__file__ = str(path)
+        vars(module).update(values)
+        exec(compile(helper_definitions(path)[0], str(path), 'exec'), vars(module))
+        vars(module).update(values)
+        sys.modules[name] = module
 
 
 def show_later(options, given, before, outputs, changed, printer):
     """Whether the compare stage, which has no GPU, evaluates this run's --save-only, --expect and --show: what they can
     see is then in OUT. It is this process's own (values, outputs, printed lines, random state), so nothing is evaluated
-    twice and the text is the same. Not when that is uncertain: a Python file beside FILE, other libraries, unusual values."""
+    twice and the text is the same. Not when that is uncertain: other libraries, unusual values, a Python file beside FILE that
+    is more than functions of its arguments and plain values (helper_definitions)."""
     import pickle
     import random
     np = _numpy()
@@ -1132,10 +1248,16 @@ def show_later(options, given, before, outputs, changed, printer):
     expressions += options.show
     if options.bench or options.profile or not (options.save_only or options.expect or options.show):
         return False
-    if any(NOT_LATER.search(text) or helpers(text, {}) for text in expressions):
+    if any(NOT_LATER.search(text) for text in expressions):
+        return False
+    used = sorted({name for text in expressions for name in helpers(text, {})})
+    if used and (os.environ.get(HELPERS_LATER_ENV) != '1' or any('attr' in text for text in expressions)):
+        return False
+    kept = helper_state(used)
+    if kept is None:
         return False
     arrays = []
-    for value in (*given.values(), *before.values(), *outputs.values()):
+    for value in (*given.values(), *before.values(), *outputs.values(), *kept[1]):
         if type(value) is np.ndarray:
             if value.dtype.hasobject and value.ndim or not (value.flags.c_contiguous or value.flags.f_contiguous):
                 return False
@@ -1153,7 +1275,7 @@ def show_later(options, given, before, outputs, changed, printer):
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, 'wb') as handle:
             pickle.dump((given, before, outputs, arrays, [value.flags.writeable for value in arrays], changed, printer.lines,
-                         printer.dropped, np.random.get_state(), random.getstate()), handle, protocol=5)
+                         printer.dropped, kept[0], np.random.get_state(), random.getstate()), handle, protocol=5)
         return True
     except Exception:
         path.unlink(missing_ok=True)
@@ -1167,13 +1289,14 @@ def shown_later(directory, printer):
     np = _numpy()
     import ml_dtypes  # noqa: F401 (its dtypes)
     with open(Path(directory) / SHOWN_LATER, 'rb') as handle:
-        (given, before, outputs, arrays, writeable, changed, printer.lines, printer.dropped, state,
+        (given, before, outputs, arrays, writeable, changed, printer.lines, printer.dropped, modules, state,
          python_state) = pickle.load(handle)
     # Every array is loaded writable or already as it was. NumPy refuses to set the flag again on a large array of an
     # ml_dtypes type: its memory is the loaded bytes object, which nothing else holds.
     for array, flag in zip(arrays, writeable):
         if array.flags.writeable != flag:
             array.flags.writeable = flag
+    restore_helpers(modules)
     np.random.set_state(state)
     random.setstate(python_state)
     return given, before, outputs, changed

@@ -60,6 +60,9 @@ RUN_LAUNCH_DEADLINE_SECONDS = 10
 DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
 DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
 DEADLINE_LINE = 'tirx-run-launch-deadline'
+# Set for a shown_later run whose expressions may use the Python files beside FILE there (manifest helpers_later: the RL
+# config's "helpers_later"; run_kernel.show_later).
+HELPERS_LATER_ENV = 'TIRX_HELPERS_LATER'
 # Set for a run whose process ends at once after its last line (manifest quick_exit: the RL config's "quick_exit";
 # run_kernel.quick_exit).
 QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'
@@ -261,7 +264,7 @@ class _Prepared:
         self.ready = None
         self.deadline = None    # the checked launch's deadline (seconds) this run was started with
         self.case = None        # a --task-case run's files for compare_case, once it has launched
-        self.beside = {}        # a --task-case run's Python files, whose functions its expressions may call there
+        self.beside = {}        # the request's Python files, whose functions its expressions may call in compare_case
         self.later = None       # a shown_later run's (file, seconds left, stdout, stderr) for compare_case
 
     def close(self):
@@ -406,8 +409,9 @@ def compile_user(trusted, manifest, args):
     try:
         if manifest.get('launch_deadline', False) not in (True, False):
             raise ValueError('launch_deadline must be true or false')
-        if manifest.get('quick_exit', False) not in (True, False):
-            raise ValueError('quick_exit must be true or false')
+        for name in ('quick_exit', 'helpers_later'):
+            if manifest.get(name, False) not in (True, False):
+                raise ValueError(f'{name} must be true or false')
         files = _user_files(manifest)
         result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args],
                               gpu=False, timeout=COMPILE_SECONDS)
@@ -421,9 +425,10 @@ def compile_user(trusted, manifest, args):
         finally:
             box.close()
         case = []
+        if manifest.get('task_case') or manifest.get('helpers_later'):
+            prepared.beside = {name: data for name, data in files.items() if name.endswith('.py')}
         if manifest.get('task_case'):
             case = ['--out', '/work/' + CASE]
-            prepared.beside = {name: data for name, data in files.items() if name.endswith('.py')}
             failed = _make_case(trusted, prepared.artifacts)
             if failed is not None:
                 prepared.result = failed
@@ -436,7 +441,8 @@ def compile_user(trusted, manifest, args):
                                           env_extra={
                                               **({DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
                                                  if manifest.get('launch_deadline') else {}),
-                                              **({QUICK_EXIT_ENV: '1'} if manifest.get('quick_exit') else {})} or None)
+                                              **({QUICK_EXIT_ENV: '1'} if manifest.get('quick_exit') else {}),
+                                              **({HELPERS_LATER_ENV: '1'} if manifest.get('helpers_later') else {})} or None)
         if manifest.get('launch_deadline'):
             prepared.deadline = RUN_LAUNCH_DEADLINE_SECONDS
         prepared.tree = _Reaped().__enter__()
@@ -698,7 +704,7 @@ def _show_later(trusted, prepared, args):
     (state, left, stdout, stderr), prepared.later = prepared.later, None
     started = _time.monotonic()
     try:
-        result, box = _launch(trusted, {CASE + '/' + SHOWN_LATER: state}, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args],
+        result, box = _launch(trusted, {**prepared.beside, CASE + '/' + SHOWN_LATER: state}, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args],
                               gpu=False, timeout=max(0, left) + SHOW_START_SECONDS, text_limit=1 << 40)  # cut below
         try:
             first, _, printed = result['stdout'].partition('\n')

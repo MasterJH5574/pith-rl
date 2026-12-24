@@ -47,16 +47,57 @@ LATER = [  # evaluated after the lease
     ['--show', 'np.arange(4000).reshape(-1, 2)'] * 5, ['--show', '[str(i) for i in range(99)]'] * 30,
     ['--set', 'H=np.arange(16).reshape(4, 4).T', '--show', 'H.flags.f_contiguous', '--show', 'np.ravel(H, "K")'],
     ['--show', 'np.zeros((1 << 62,))'],
+    ['--expect', 'Y=ref.double(X)'], ['--set', 'H=ref.double(np.ones((4, 4)))', '--show', 'H'],
+]
+# (a Python file beside FILE, the arguments, whether the expressions that use it are evaluated after the lease)
+HELPERS = [
+    # What the file's module computed or changed before the launch is there after it, and is not computed again.
+    ('import numpy as np\nrng = np.random.default_rng(3)\ndef draw():\n    return rng.normal(size=(4, 4))\n',
+     ['--set', 'H=ref.draw()', '--show', 'H', '--show', 'ref.draw()'], True),
+    ('import numpy as np\nA = np.random.default_rng().normal(size=9)\nseen = []\ndef keep():\n    seen.append(A[0])\n    return 0\n',
+     ['--set', 'n=ref.keep()', '--show', 'ref.seen[0] == ref.A[0]'], True),
+    ('import numpy as np\nnp.random.seed(1)\nseen = []\ndef f(x):\n    seen.append(len(seen))\n    return x\n',
+     ['--set', 'H=ref.f(np.random.rand(4, 4))', '--show', 'ref.f(1)', '--show', 'ref.seen', '--show', 'np.random.rand(2)'], True),
+    ('import numpy as np\nnp.random.seed(1)\ndef f():\n    return np.random.rand(2)\n',
+     ['--show', 'np.random.rand(2)', '--show', 'ref.f()', '--show', 'ref.f()'], True),
+    ('"""Loads a file: open, torch."""\nimport ml_dtypes, math\nfrom math import sqrt as root\nT = {"a": [1, ml_dtypes.bfloat16]}\n'
+     'half = lambda x, by=2: x / by\ndef f(x, n=-1, *, kind=ml_dtypes.bfloat16):\n    """Opens."""\n    import numpy as np\n'
+     '    return np.asarray(half(x)).astype(T["a"][1]) * root(4)  # torch\n',
+     ['--set', 'H=ref.f(np.arange(16).reshape(4, 4))', '--expect', 'H=ref.f(np.arange(16).reshape(4, 4))', '--show', 'ref.T'], True),
+    ('def f(x):\n    return x[99]\n', ['--show', 'ref.f(Y)'], True),
+    ('def f(x):\n    return missing\n', ['--expect', 'Y=ref.f(X)'], True),
+    ('import numpy as np\nZ = np.zeros((2, 3))\nassert Z.size\nfor i in range(2):\n    Z[i] = i\nZ.sort()\n',
+     ['--set', 'H=ref.Z[1, 1]', '--show', 'ref.Z', '--save-only', 'z=ref.Z'], True),
+    ('f = 1\ndef f(x):\n    return x\nf(2)\n', ['--set', 'H=ref.f(1)', '--show', 'ref.f(Y)[0]'], True),
+    ('def f(x):\n    return x\nf = 3\n', ['--set', 'H=ref.f', '--show', 'ref.f'], True),
+    # Under the lease: it could do more than that, or its state cannot be kept.
+    ('import torch\ndef f(x):\n    return x\n', ['--show', '1 if Y.size else ref.f(Y)'], False),
+    ('def f(x):\n    import os\n    return x\n', ['--show', 'ref.f(Y)'], False),
+    ('def f(x):\n    print("said")\n    return x\n', ['--expect', 'Y=ref.f(X)'], False),
+    ('def f(x):\n    return hash(str(x)) * 0\n', ['--show', 'ref.f(1)'], False),
+    ('def f(x, seen=[]):\n    seen.append(x)\n    return len(seen)\n', ['--set', 'H=ref.f(1)', '--show', 'ref.f(1)'], False),
+    ('def f(x):\n    f.n = 1\n    return x\n', ['--set', 'H=ref.f(1)', '--show', 'ref.f(1)'], False),
+    ('n = 0\ndef f():\n    global n\n    n += 1\n    return n\n', ['--set', 'H=ref.f()', '--show', 'ref.f()'], False),
+    ('from functools import lru_cache\n@lru_cache\ndef f():\n    return [1]\n', ['--set', 'H=ref.f()[0]', '--show', 'ref.f()'], False),
+    ('def make():\n    n = [0]\n    def f():\n        n.append(1)\n        return len(n)\n    return f\nf = make()\n',
+     ['--set', 'H=ref.f()', '--show', 'ref.f()'], False),
+    ('import numpy as np\ndraw = np.random.default_rng(0).normal\n', ['--set', 'H=ref.draw()', '--show', 'ref.draw()'], False),
+    ('class C:\n    n = 1\n', ['--show', 'ref.C.n'], False),
+    ('import numpy as np\nif np.pi > 3:\n    def f():\n        return 1\n', ['--show', 'ref.f()'], False),
+    ('import numpy as np\nA = np.ones((4, 4))\nB = A[:2]\n', ['--set', 'H=ref.A', '--show', 'ref.B'], False),
+    ('from kernel import *\n', ['--show', '1 if Y.size else ref'], False),
+    ('def f(:\n', ['--show', '1 if Y.size else 2'], True),
 ]
 NOW = [  # under the lease, as before
-    [], ['--bench', '--expect', 'Y=X*2'], ['--profile', '--show', 'Y'], ['--expect', 'Y=ref.double(X)'],
-    ['--set', 'H=ref.double(np.ones((4, 4)))', '--show', 'H'], ['--show', '__import__("math").pi'],
+    [], ['--bench', '--expect', 'Y=X*2'], ['--profile', '--show', 'Y'], ['--show', '__import__("math").pi'],
     ['--set', 'H=np.broadcast_to(np.arange(4), (4, 4))', '--show', 'H'], ['--show', 'np.load("/nothing.npy")'],
 ]
 
 
 @unittest.skipIf(ml_dtypes is None, 'ml_dtypes is not installed')
 class SameTextTests(unittest.TestCase):
+    env = {'TIRX_HELPERS_LATER': '1'}
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -83,7 +124,7 @@ class SameTextTests(unittest.TestCase):
         printed, said = io.StringIO(), io.StringIO()
         sys.modules.pop('ref', None)
         np.random.seed(5)
-        with mock.patch.object(tool, 'gpu_stage', gpu_stage), contextlib.redirect_stdout(printed), \
+        with mock.patch.object(tool, 'gpu_stage', gpu_stage), mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(printed), \
                 contextlib.redirect_stderr(said), mock.patch.object(tool, 'bench', lambda printer, *_: printer.add('bench')), \
                 mock.patch.object(tool, 'profile', lambda printer, *_: printer.add('profile')):
             code = tool.main([str(self.root / 'kernel.py'), '--stage', 'run', '--compiled', str(self.root / 'compiled'),
@@ -107,9 +148,9 @@ class SameTextTests(unittest.TestCase):
         if not state.exists():
             return now, ((printed, said, code), self.arrays()), False
         self.assertEqual((printed, code, self.arrays()), ('', 0, None))
-        # A new process without FILE, as in the second sandbox.
+        # A new process with FILE's directory, as in the second sandbox.
         ended = subprocess.run([sys.executable, str(SETUP / 'run_kernel.py'), '--stage', 'compare', '--compiled', str(out),
-                                str(self.root / 'gone/kernel.py'), *args, '--save', str(self.root / 'out.npz')],
+                                str(self.root / 'kernel.py'), *args, '--save', str(self.root / 'out.npz')],
                                capture_output=True, text=True, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
         state.unlink()
         first, _, printed = ended.stdout.partition('\n')
@@ -124,6 +165,32 @@ class SameTextTests(unittest.TestCase):
                     self.assertEqual(was_later, later)
                     self.assertEqual((split[0], split[2], saved_later), (now[0], now[2], saved))
                     self.assertTrue(now[0])
+
+    def test_expressions_that_use_a_file_beside_the_kernel(self):
+        for text, args, later in HELPERS:
+            (self.root / 'ref.py').write_text(text)
+            with self.subTest(text=text, args=args):
+                (now, saved), (split, saved_later), was_later = self.both([*SETS, *args])
+                self.assertEqual(was_later, later)
+                self.assertEqual((split[0], split[2], saved_later), (now[0], now[2], saved))
+                self.assertIn('ran k once on a stub', now[0])
+
+    def test_without_the_switch_only_runs_without_such_a_file_are_shown_later(self):
+        self.env = {'TIRX_HELPERS_LATER': '0'}
+        for args, later in ((['--expect', 'Y=ref.double(X)'], False), (['--set', 'H=ref.double(np.ones((4, 4)))', '--show', 'H'], False),
+                            (['--expect', 'Y=X * 2'], True)):
+            with self.subTest(args=args):
+                now, split, was_later = self.both([*SETS, *args])
+                self.assertEqual((was_later, split[1]), (later, now[1]))
+
+    def test_a_file_that_another_import_could_find_stays(self):
+        for name in ('copy', 'gpu_check', 'run_kernel'):  # one of Python's, two of ours
+            (self.root / f'{name}.py').write_text('def f():\n    return 1\n')
+            args = ['--show', 'ref.double(1)' if name == 'copy' else f'{name}.f()']
+            with self.subTest(name=name), mock.patch.dict(sys.modules):
+                sys.modules.pop(name, None)
+                self.assertFalse(self.both([*SETS, *args])[2])
+            (self.root / f'{name}.py').unlink()
 
     def test_a_large_low_precision_tensor(self):
         # Over 1,000 bytes NumPy loads an ml_dtypes array around the pickle's own bytes (mla_decode, 5498018.522).
@@ -260,6 +327,7 @@ class SecondSandboxTests(unittest.TestCase):
     def compared(self, end, left=50.0, arrays=None):
         prepared = self.runner._Prepared()
         prepared.later = (b'state', left, 'printed before\n', 'warned\n')
+        prepared.beside = {'kernel.py': b'', 'ref.py': b'def'}
         with tempfile.TemporaryDirectory() as directory:
             box = mock.Mock(workspace=Path(directory))
             if arrays:
@@ -279,7 +347,8 @@ class SecondSandboxTests(unittest.TestCase):
         self.assertEqual(found, {'shown': True, 'exit_code': 2, 'timed_out': False, 'stdout': 'printed before\ntext\n',
                                  'stderr': 'warned\nmore\n', 'arrays': 'bnB6'})
         self.assertEqual(launch.call_args.kwargs['timeout'], 50 + self.runner.SHOW_START_SECONDS)
-        self.assertEqual(list(launch.call_args.args[1]), ['.case/' + module('run_kernel').SHOWN_LATER])
+        self.assertEqual(launch.call_args.args[1], {'kernel.py': b'', 'ref.py': b'def',
+                                                    '.case/' + module('run_kernel').SHOWN_LATER: b'state'})
         self.assertEqual(self.runner.SHOWING, module('run_kernel').SHOWING)
         long = {**end, 'stdout': 'tirx-showing\n' + 'x' * 30000}  # the first line is read before the text is cut
         self.assertEqual(self.compared(long)[0]['stdout'], 'x' * self.runner.TEXT_LIMIT)
@@ -305,6 +374,25 @@ class SecondSandboxTests(unittest.TestCase):
                     self.assertAlmostEqual(prepared.later[1], self.runner.RUN_SECONDS, delta=2)
                 else:
                     self.assertEqual(self.runner.compare_case({}, prepared, []), {})
+
+    def test_the_second_sandbox_gets_the_files_only_with_the_switch(self):
+        runner, seen = self.runner, []
+        self.assertEqual(runner.HELPERS_LATER_ENV, module('run_kernel').HELPERS_LATER_ENV)
+        for manifest in ({'shown_later': True}, {'shown_later': True, 'helpers_later': True}):
+            with tempfile.TemporaryDirectory() as directory:
+                Path(directory, 'kernel.so').write_bytes(b'x')
+
+                def command(*args, **kwargs):
+                    seen.append((kwargs['env_extra'], dict(prepared.beside)))
+                    raise InterruptedError
+                prepared = runner._Prepared()
+                with mock.patch.object(runner, '_user_files', return_value={'k.py': b'k', 'ref.py': b'r', 'in.npz': b'n'}), \
+                        mock.patch.object(runner, '_launch', return_value=({'exit_code': 0}, mock.Mock())), \
+                        mock.patch.object(runner, '_keep_compiled', return_value=Path(directory)), \
+                        mock.patch.object(runner, '_Prepared', return_value=prepared), \
+                        mock.patch.object(runner, '_command', command), self.assertRaises(InterruptedError):
+                    runner.compile_user({}, manifest, ['k.py', '--show', 'Y'])
+        self.assertEqual(seen, [(None, {}), ({runner.HELPERS_LATER_ENV: '1'}, {'k.py': b'k', 'ref.py': b'r'})])
 
     def test_a_failure_of_ours_is_not_shown(self):
         end = {'exit_code': 1, 'timed_out': False, 'stdout': '', 'stderr': 'bwrap: no space'}
