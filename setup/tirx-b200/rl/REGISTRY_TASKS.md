@@ -409,7 +409,7 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
   included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
 
 Causal convolution with a history state and SiLU (`causal_conv_silu`, `causal_conv_silu_bf16_b200_32_16384_4096_w4_v1`,
-cpu_only): a Mamba layer's per-channel convolution of width 4 over 16384 packed BF16 tokens of 4096 channels in 32
+active December 24): a Mamba layer's per-channel convolution of width 4 over 16384 packed BF16 tokens of 4096 channels in 32
 sequences, as FlashInfer's `causal_conv1d_fn`, fused with SiLU. Step 4 does not apply. FlashInfer 0.6.18 and
 tirx_kernels have no such kernel. flash-linear-attention 0.6.0 has one: its kernel alone, without the new states, took
 113 us (Gluon) and 149 us (Triton) on the judge on December 24, against 72 us of the control.
@@ -417,7 +417,9 @@ tirx_kernels have no such kernel. flash-linear-attention 0.6.0 has one: its kern
   Of a sequence with fewer than three tokens the state keeps old rows. State and padding are compared bit for bit.
 - Tolerance: one BF16 rounding plus 2^-18 of the summed magnitudes. 30 wrong kernels fail the visible case.
 - Shape `n2048_t4096_c5376_w4`, for evaluation: 2048 sequences of 0 to 4 tokens, 5376 channels. Its control is clean
-  (synccheck 32 s, racecheck 30 s).
+  (synccheck 32 s, racecheck 30 s). Not calibrated yet: the shared disk was full before the ninth of its requests ended.
+- Calibration (step 5501454.949): nine correct requests, median 72.1 us (72.0 to 72.2), PyTorch 414 us (414 to 419), and
+  the wrong kernel was rejected on the GPU.
 - 16384 tokens: X and OUT are 268 MB, 34 us at 8 TB/s, so a kernel at that bound stays above 20 us.
 - Only OFFSETS steers the control (16 rows per CTA, the next 4 loaded ahead). With the public ones, synccheck takes 22 s
   and racecheck 24 s with 8 CPUs of a GPU node. It passes NumSim on every case.

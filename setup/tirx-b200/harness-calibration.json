@@ -1276,6 +1276,28 @@
         "cupti",
         "cupti"
       ]
+    },
+    "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1": {
+      "reference_ms": 0.0720955,
+      "reference_from": "control",
+      "control_ms": 0.0720955,
+      "pytorch_ms": 0.4143835,
+      "pytorch_range_ms": [
+        0.414127,
+        0.4187035
+      ],
+      "requests": 9,
+      "worker": "causal_conv_silu_worker.py",
+      "worker_sha256": "67632ee4e774afb3d2d5407da6fe7bca78cc90bb17969c9ef94836a3b893f438",
+      "reference_sha256": "a0049e850204ab8822b64a87072448322082a302fc5e19c48870e2354f2522c6",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
@@ -1298,11 +1320,6 @@
       "worker": "attention_residual_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh attention_residual (control rl/controls/attention_residual.py), then record_calibration.py moves this entry into tasks"
-    },
-    "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1": {
-      "worker": "causal_conv_silu_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh causal_conv_silu (control rl/controls/causal_conv_silu.py), then record_calibration.py moves this entry into tasks"
     }
   }
 }

@@ -16,6 +16,17 @@
    "calibration_ms": 0.11003,
    "calibration_requests": 9
   },
+  "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1": {
+   "baseline_ms": 0.41438,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.41413,
+   "p90_ms": 0.4187,
+   "min_ms": 0.41413,
+   "max_ms": 0.4187,
+   "calibration_ms": 0.41438,
+   "calibration_requests": 9
+  },
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": {
    "baseline_ms": 0.8364,
    "baseline_from": "all requests",

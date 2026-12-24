@@ -30,6 +30,7 @@ class MixingContract(SelectionContract):
 
 class CausalConvSiluTests(MixingContract, unittest.TestCase):
     TASK = 'causal_conv_silu'
+    ACTIVE = True
     REJECTED = {
         # The history.
         'history_ignored': ({'history': 'zero'}, ['random', 'one_token_each', 'short_sequences']),

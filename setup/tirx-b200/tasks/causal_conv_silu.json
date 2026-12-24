@@ -1,6 +1,6 @@
 {
   "name": "causal_conv_silu",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Per-channel causal convolution of width 4 with SiLU (a Mamba layer's) over 16384 packed BF16 token rows of 4096 channels in 32 sequences of different lengths, each continuing from three history rows, and the new history of each sequence.",
   "entry": "causal_conv_silu",
   "parameters": ["X", "W", "BIAS", "OFFSETS", "STATE", "OUT"],
