@@ -12,7 +12,7 @@ sys.path[:0] = [str(REPO), str(SETUP), str(SETUP / 'rl')]
 def runtime(cpus=4, **more):
     """An executor for this tree as staging makes it, with this node's extraction and the prebuilt simulator of this CPU."""
     from examples.tirx_agent.task_registry import gate_file_pins, shape_file_pins, task_file_pins, task_masks, tasks
-    return {'runtime_id': 'release-check-only', 'validated': True, 'backend': 'enroot', 'sandbox_cpus': cpus, 'gate_cpus': cpus, 'python': sys.executable,
+    return {'runtime_id': 'release-check-only', 'image_path': os.environ.get('RELEASE_IMAGE_PATH'), 'validated': True, 'backend': 'enroot', 'sandbox_cpus': cpus, 'gate_cpus': cpus, 'python': sys.executable,
             'state_directory': str(STATE / 'workers'), 'task_files': task_file_pins(), 'shape_files': shape_file_pins(), 'gate_files': gate_file_pins(), 'task_masks': task_masks(),
             'tasks': {t: {'rootfs': ROOTFS, 'source_image': IMAGE, 'node': socket.gethostname()} for t in tasks()}, **({'numsim_layer': LAYER} if LAYER else {}), **more}
 

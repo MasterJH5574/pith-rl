@@ -1,6 +1,6 @@
 """The reuse of old results and the verdict, on a copy of this checkout with planted changes. No cluster, no image: results are written as passed.
 run: python setup/tirx-b200/release/test_core.py"""
-import json, os, shutil, subprocess, sys, tempfile, time, unittest
+import hashlib, json, os, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -51,6 +51,15 @@ def again(place, tree, base=None):
 
 
 def plain(names): return {n.split(':')[0] for n in names}
+
+
+class Cases(unittest.TestCase):
+    def test_every_case_can_be_judged(self):
+        """An expected answer that cases.py does not know would only show on a node."""
+        for p in sorted((Path(core.__file__).parent).glob('cases/*/expect.json')):
+            with self.subTest(p.parent.name):
+                e = json.loads(p.read_text()); assert e['right'] in ('passes', 'refused', 'not passed') and e['task'] and e['origin']
+                assert hashlib.sha256((p.parent / 'kernel.py').read_bytes()).hexdigest() == e['sha256']
 
 
 class Reuse(unittest.TestCase):

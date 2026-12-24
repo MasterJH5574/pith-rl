@@ -1,6 +1,6 @@
 {
  "task": "fp8_blockwise_gemm",
- "right": "no verdict",
+ "right": "not passed",
  "origin": "gate7/8 blockwise FP8: the checker stopped at completion_source_operation_failed without a verdict and the gate said passed (false clean)",
  "sha256": "2ead2b80b34af02abe6a497ad1957b5386e037c158ddde6d9bb0a3695b6f7d9b"
 }
