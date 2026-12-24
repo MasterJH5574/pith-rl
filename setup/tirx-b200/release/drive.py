@@ -1,17 +1,38 @@
-"""drive.py SITE.sh TREE --on JOB:NODE:CPUS:GB [--on ...] [--base TREE] [--phase cpu|judge] [--only REGEX] [--tier N] [--retry NAME] [--keep-going]
+"""drive.py SITE.sh TREE --on JOB:NODE:CPUS:GB [--on ...] --logs FOLDER [--base TREE] [--phase cpu|judge] [--only REGEX] [--tier N] [--first REGEX ...] [--until HH:MM] [--retry NAME] [--keep-going]
 Runs what core.py's plan says is missing, as Slurm steps (part.sh) of allocations that are given, on the login node: it only starts steps and waits.
 Independent checks run side by side as far as the CPUs and memory given for each node allow, the sandboxes a check starts included. The checks of a lower
-tier come first, and a failure there ends the run before the longer ones start, unless --keep-going. A stopped run is started again with the same command: what has
-passed stays. A check that failed is not repeated by itself: --retry NAME runs it once more, and the verdict says so. Judge checks run only with --phase judge."""
-import argparse, json, os, re, signal, shlex, subprocess, sys, time
+tier come first, and a failure there ends the run before the longer ones start, unless --keep-going. --first puts the checks that match before all others, in the order given.
+--until (UTC): no check starts that is not expected to end in time, but for those that go on where they stopped; what still runs then is ended, and the results are copied. FOLDER/stop does the same at once.
+A stopped run is started again with the same command: what has passed stays. A check that failed is not repeated by itself: --retry NAME runs it once more, and the verdict says so.
+Judge checks run only with --phase judge. The shared disk may refuse writes: the log is kept here too, and results stay on their node until collect.py has copied them."""
+import argparse, json, os, re, shlex, signal, subprocess, sys, tempfile, time, traceback
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 p = argparse.ArgumentParser(); p.add_argument('site_sh'); p.add_argument('tree'); p.add_argument('--on', action='append', required=True); p.add_argument('--base'); p.add_argument('--phase', default='cpu', choices=('cpu', 'judge'))
 p.add_argument('--only', default='.'); p.add_argument('--tier', type=int, default=9); p.add_argument('--retry', action='append', default=[]); p.add_argument('--keep-going', action='store_true')
+p.add_argument('--first', action='append', default=[]); p.add_argument('--until')
 p.add_argument('--gate-gb', type=int, help="memory of each CPU gate, below evaluate's 64 GB"); p.add_argument('--lanes', type=int); p.add_argument('--logs', required=True); a = p.parse_args()
-SITE = subprocess.run(['bash', '-c', 'source "$1"; echo "$SITE"', '-', a.site_sh], capture_output=True, text=True, check=True).stdout.strip()
-logs = Path(a.logs); logs.mkdir(parents=True, exist_ok=True); say = lambda *x: print(time.strftime('%H:%MZ', time.gmtime()), *x, flush=True)
+logs, here, lines = Path(a.logs), Path(tempfile.mkdtemp(prefix='pith-rl-relcheck-drive-')), []  # here: on this machine; kept, small
+COPY, END = 5 * 60, 3 * 60  # before --until: to copy the results, and to end what runs
+
+
+def put(path, data):
+    """A file in the shared folder, whole or not at all; False when the disk refuses it."""
+    tmp = path.with_name(f'.{path.name}.new')
+    try: tmp.write_bytes(data); same = tmp.read_bytes() == data; os.replace(tmp, path) if same else None; return same
+    except OSError: return False
+
+
+def say(*x):
+    lines.append(' '.join(map(str, [time.strftime('%H:%MZ', time.gmtime()), *x]))); text = '\n'.join(lines).encode() + b'\n'
+    (here / 'drive').write_bytes(text); put(logs / 'drive', text)
+
+
+def share():
+    """The steps' logs, copied as far as the disk takes them; [names that are not there]."""
+    return [f.name for f in here.glob('*.log') if not put(logs / f.name, f.read_bytes())]
 
 
 class Node:
@@ -20,12 +41,17 @@ class Node:
 
     def start(self, label, cpus, gb, command, log):
         return subprocess.Popen(['srun', f'--jobid={self.job}', '--exact', '--immediate=600', '-N1', '-n1', '-w', self.name, '-c', str(cpus), f'--mem={gb}G', '--gres=none', f'--job-name=pith-rl/relcheck-{label}'[:120], *command],
-                                stdin=subprocess.DEVNULL, stdout=open(log, 'a'), stderr=subprocess.STDOUT)
+                                stdin=subprocess.DEVNULL, stdout=open(here / log, 'a'), stderr=subprocess.STDOUT)
+
+    def layer(self, *what):
+        """layer.sh as a step: the image and its simulator, or with "collect" the results to the shared folder."""
+        label = what[0] if what else 'layer'; log = f'{label}-{self.name}.log'; cpus, gb = (1, 2) if what else (min(8, self.cpus), min(32, self.gb))
+        s = self.start(label, cpus, gb, ['bash', str(HERE / 'layer.sh'), a.site_sh, a.tree, *what], log).wait(); return s, (here / log).read_text(errors='replace')[-400:]
 
 
 def plan():
     run = subprocess.run([sys.executable, str(Path(a.tree) / 'setup/tirx-b200/release/core.py'), 'plan', a.tree, SITE, '--json', *(['--base', a.base] if a.base else [])], capture_output=True, text=True)
-    if run.returncode: sys.exit('no plan: ' + run.stderr[-1500:])
+    if run.returncode: raise RuntimeError('no plan: ' + run.stderr[-1500:])
     return json.loads(run.stdout.splitlines()[-1])
 
 
@@ -36,48 +62,84 @@ def need(r):
     return r['cpus'] + lanes * r['gate'][0], r['mem'] + lanes * gate, lanes
 
 
-def ended(number, _):
-    say('driver ended by signal', number, '- its steps may still run'); os._exit(1)
+def order(r):
+    return next((n for n, x in enumerate(a.first) if re.search(x, r['name'])), len(a.first)), r['tier'], -r['minutes'], r['name']
 
 
-signal.signal(signal.SIGTERM, ended)
-nodes, running, tried, failed = [Node(t) for t in a.on], [], set(), []
-rows = [r for r in plan() if r['phase'] == a.phase and re.search(a.only, r['name']) and r['tier'] <= a.tier]
-bad = [r['name'] for r in rows if r['state'] == 'failed' and r['name'] not in a.retry]
-todo = sorted((r for r in rows if r['state'] == 'none' or r['name'] in a.retry and r['state'] == 'failed'), key=lambda r: (r['tier'], -r['minutes']))
-say(len(rows), 'checks,', len(todo), 'to run,', len(bad), 'failed before:', *bad)
-if bad and not a.keep_going: sys.exit('a check has failed: --retry NAME, or --keep-going to run the others')
-for r in list(todo):
-    if not any(need(r)[0] <= n.cpus and need(r)[1] <= n.gb for n in nodes): todo.remove(r); failed.append(r['name']); say('NO ROOM', r['name'], need(r)[:2])
-if todo:
-    for n in nodes:  # the image and its simulator once per node
-        s = n.start('layer', min(8, n.cpus), min(32, n.gb), ['bash', str(HERE / 'layer.sh'), a.site_sh, a.tree], logs / f'layer-{n.name}.log').wait()
-        n.ready = s == 0; say('image on', n.name, 'ready' if n.ready else f'FAILED {s}: ' + (logs / f'layer-{n.name}.log').read_text()[-400:])
-    nodes = [n for n in nodes if n.ready] or sys.exit(1)
-stop = False
-while todo and not stop or running:
-    if not stop and (logs / 'stop').exists():  # written by whoever stops the run, on any login node
-        stop = True; say('stopped by', logs / 'stop')
-        for *_, step, _ in running:
-            for _ in range(2): step.send_signal(signal.SIGINT); time.sleep(1)
-    for item in list(running):
-        r, node, step, began = item
-        if step.poll() is None: continue
-        running.remove(item); node.cpus += need(r)[0]; node.gb += need(r)[1]; ok = step.returncode == 0
-        last = (logs / f"{re.sub('[^A-Za-z0-9_.-]', '_', r['name'])}.log").read_text(errors='replace').splitlines()[-3:]
-        say('ok    ' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else ' / '.join(last)[:700])
-        if not ok:
-            failed.append(r['name'])
-            if not a.keep_going: stop = True
+def finish_steps(steps):
+    """part.sh ends its sandboxes at SIGTERM, which srun passes on; a step that is still there after END seconds is ended by force."""
+    for s in steps: s.send_signal(signal.SIGTERM)
+    limit = time.time() + END
+    while any(s.poll() is None for s in steps) and time.time() < limit: time.sleep(2)
+    for s in [s for s in steps if s.poll() is None]:
+        say('ended by force:', ' '.join(x for x in s.args if x.startswith('--job-name')))
+        for _ in range(2): s.send_signal(signal.SIGINT); time.sleep(.5)
+
+
+def run(nodes, running):
+    until = None
+    if a.until:
+        now = datetime.now(timezone.utc); h, m = map(int, a.until.split(':')); until = now.replace(hour=h, minute=m, second=0); until += timedelta(days=until <= now); until = until.timestamp()
+    failed, late, stop = [], [], ''
+    for n in nodes:  # the image and its simulator once per node; also copies what an earlier run left there
+        s, text = n.layer(); n.ready = s == 0; say('image on', n.name, 'ready' if n.ready else f'FAILED {s}: ' + text)
+    nodes = [n for n in nodes if n.ready]
+    if not nodes: return ['image']
+    rows = [r for r in plan() if r['phase'] == a.phase and re.search(a.only, r['name']) and r['tier'] <= a.tier]
+    bad = [r['name'] for r in rows if r['state'] == 'failed' and r['name'] not in a.retry]
+    todo = sorted((r for r in rows if r['state'] == 'none' or r['name'] in a.retry and r['state'] == 'failed'), key=order)
+    say(len(rows), 'checks,', len(todo), 'to run,', len(bad), 'failed before:', *bad)
+    if bad and not a.keep_going: say('a check has failed: --retry NAME, or --keep-going to run the others'); return bad
     for r in list(todo):
-        if stop: break
-        if running and min(x[0]['tier'] for x in running) < r['tier'] and not a.keep_going: break  # the short, telling ones first
-        node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
-        if not node: continue
-        todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = re.sub('[^A-Za-z0-9_.-]', '_', r['name'])
-        env = ['env', f'RELEASE_LANES={need(r)[2]}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
-        running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], logs / f'{name}.log'), time.time()))
-        say('start ', r['name'], 'on', node.name)
-    time.sleep(5)
-if todo: say(len(todo), 'not started: the run was stopped or a check failed')
-say('end:', len(failed), 'failed', *failed); sys.exit(bool(failed or todo))
+        if not any(need(r)[0] <= n.cpus and need(r)[1] <= n.gb for n in nodes): todo.remove(r); failed.append(r['name']); say('NO ROOM', r['name'], need(r)[:2])
+    while todo and not stop or running:
+        if not stop and (logs / 'stop').exists(): stop = f'stopped by {logs}/stop'  # written by whoever stops the run, on any login node
+        if not stop and until and time.time() > until - COPY - END: stop = f'the time given ends at {a.until}Z'
+        if stop and running:
+            say(stop); finish_steps([x[2] for x in running])
+            for r, _, step, _ in running: say('cut    ', r['name'], step.returncode); late.append(r['name'])
+            running.clear(); break
+        for item in list(running):
+            r, node, step, began = item
+            if step.poll() is None: continue
+            running.remove(item); node.cpus += need(r)[0]; node.gb += need(r)[1]; ok = step.returncode == 0
+            last = (here / f"{re.sub('[^A-Za-z0-9_.-]', '_', r['name'])}.log").read_text(errors='replace').splitlines()[-3:]
+            say('ok    ' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else ' / '.join(last)[:700])
+            if not ok:
+                failed.append(r['name'])
+                if not a.keep_going: stop = 'a check failed'
+        for r in list(todo):
+            if stop: break
+            if until and time.time() + (10 if r.get('resumes') else r['minutes']) * 60 > until - COPY - END: todo.remove(r); late.append(r['name']); continue
+            if running and min(x[0]['tier'] for x in running) < r['tier'] and not a.keep_going: break  # the short, telling ones first
+            node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
+            if not node: continue
+            todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = re.sub('[^A-Za-z0-9_.-]', '_', r['name'])
+            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
+            running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], f'{name}.log'), time.time()))
+            say('start ', r['name'], 'on', node.name)
+        time.sleep(5)
+    if todo or late: say(len(todo) + len(late), 'not run to the end:', *[r['name'] for r in todo], *late)
+    return failed + [r['name'] for r in todo] + late
+
+
+def main():
+    nodes, running, open_ = [Node(t) for t in a.on], [], ['the driver']
+
+    def ended(number, _): raise SystemExit(f'the driver got signal {number}')
+    signal.signal(signal.SIGTERM, ended)
+    try: open_ = run(nodes, running)
+    except (Exception, SystemExit): say('DRIVER ERROR', traceback.format_exc()[-1200:])
+    if running: finish_steps([x[2] for x in running])
+    for n in nodes:
+        if n.ready: s, text = n.layer('collect'); say('results of', n.name, 'copied' if s == 0 else f'NOT COPIED, run again to go on: {text}'); open_ += [f'results on {n.name}'] * bool(s)
+    missing = share(); say('end:', len(open_), 'open or failed', *open_, *([f'| {len(missing)} logs only in {here}'] if missing else []))
+    for _ in range(20):  # the last lines reach the shared folder when the disk takes them again
+        if put(logs / 'drive', (here / 'drive').read_bytes()): break
+        time.sleep(30)
+    return bool(open_)
+
+
+SITE = subprocess.run(['bash', '-c', 'source "$1"; echo "$SITE"', '-', a.site_sh], capture_output=True, text=True, check=True).stdout.strip()
+SPOOL = '/tmp/pith-rl-relcheck-spool-' + (Path(a.tree) / '.source-commit').read_text().strip()[:12]
+sys.exit(main())

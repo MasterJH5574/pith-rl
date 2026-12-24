@@ -1,0 +1,95 @@
+"""The driver with stand-ins for srun, the checks and the image: unittest, no cluster. python test_drive.py"""
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import collect  # noqa: E402
+
+SRUN = '''#!/usr/bin/env python3
+import os, signal, subprocess, sys
+i = next(n for n, x in enumerate(sys.argv) if x.startswith('--job-name')) + 1
+p = subprocess.Popen(sys.argv[i:], start_new_session=True)
+signal.signal(signal.SIGTERM, lambda *_: os.killpg(p.pid, signal.SIGTERM))
+signal.signal(signal.SIGINT, lambda *_: os.killpg(p.pid, signal.SIGKILL))
+sys.exit(p.wait() % 256)
+'''
+CORE = '''import json, sys
+from pathlib import Path
+R = Path(json.load(open(sys.argv[3]))['results']); rows = json.load(open(R.parent / 'rows.json'))
+for r in rows: r['state'] = 'passed' if list((R / r['name'] / 'k').glob('try-*.json')) else 'none'
+print(json.dumps(rows))
+'''
+PART = '''n=$3; trap 'echo cleaned > "$RELEASE_SPOOL/../cleaned-$n"; exit 143' TERM
+d=$RELEASE_SPOOL/$3/k; mkdir -p $d/try-01; echo row > $d/kept; source $(dirname $1)/act $3; echo evidence > $d/try-01/log; echo '{"ok": true}' > $d/try-01.json
+'''
+
+
+class Drive(unittest.TestCase):
+    def setUp(self):
+        self.root = r = Path(tempfile.mkdtemp()); self.addCleanup(subprocess.run, ['chmod', '-R', 'u+rwX', str(r)]); self.tree = r / 'tree'; own = self.tree / 'setup/tirx-b200/release'; own.mkdir(parents=True)
+        for f in ('drive.py', 'collect.py', 'layer.sh'): shutil.copy(HERE / f, own / f)
+        for d in ('bin', 'results', 'logs', 'tmp'): (r / d).mkdir()
+        self.commit = os.urandom(6).hex(); (self.tree / '.source-commit').write_text(self.commit + '0' * 28 + '\n'); (own / 'core.py').write_text(CORE); (own / 'part.sh').write_text(PART)
+        (r / 'site.json').write_text(json.dumps({'results': str(r / 'results')})); (r / 'act').write_text('')
+        # layer.sh as it is, but for the image, which is there already
+        text = (own / 'layer.sh').read_text(); at = text.index('drop_own "$O"; make_own "$O"'); start = text.index('read -r image path'); end = text.index('if [[ ${3:-} == clean')
+        (own / 'layer.sh').write_text(text[:start] + f'O={r}/layer\n' + text[end:at].replace('/tmp/pith-rl', f'{r}/tmp/pith-rl') + 'echo made\n'); (own / 'drive.py').write_text((HERE / 'drive.py').read_text().replace("'/tmp/pith-rl-relcheck-spool-'", f"'{r}/tmp/pith-rl-relcheck-spool-'").replace('COPY, END = 5 * 60, 3 * 60', 'COPY, END = 5, 5').replace('time.sleep(5)', 'time.sleep(.2)').replace('time.sleep(30)', 'time.sleep(.1)'))
+        (own / 'collect.py').write_text((HERE / 'collect.py').read_text().replace('tries=8', 'tries=2, wait=.1'))
+        (r / 'site.sh').write_text(f'SITE={r}/site.json; PYTHON={sys.executable}\nmake_own() {{ mkdir "$1"; }}\ndrop_own() {{ [[ ! -d $1 ]] || rm -r "$1"; }}\n'); (r / 'bin/srun').write_text(SRUN); (r / 'bin/srun').chmod(0o755)
+        self.spool = r / f'tmp/pith-rl-relcheck-spool-{self.commit}'
+
+    def rows(self, *rows):
+        base = {'phase': 'cpu', 'tier': 1, 'cpus': 1, 'mem': 1, 'lanes': 1, 'gate': [0, 0], 'minutes': 0, 'resumes': None}
+        (self.root / 'rows.json').write_text(json.dumps([{**base, **r} for r in rows]))
+
+    def drive(self, *more, room='4:4', during=None):
+        env = {**os.environ, 'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'TMPDIR': str(self.root / 'tmp')}
+        p = subprocess.Popen([sys.executable, str(self.tree / 'setup/tirx-b200/release/drive.py'), str(self.root / 'site.sh'), str(self.tree), '--on', f'1:node:{room}', '--logs', str(self.root / 'logs'), '--keep-going', *more], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if during: during(p)
+        out = p.communicate(timeout=60)[0]; self.assertEqual(out, ''); return p.returncode, max((self.root / 'tmp').glob('pith-rl-relcheck-drive-*/drive'), key=os.path.getmtime).read_text()
+
+    def there(self): return sorted(p.parts[-3] for p in (self.root / 'results').glob('*/k/try-01.json'))
+
+    def test_all_pass_and_the_order(self):
+        self.rows({'name': 'a'}, {'name': 'b'}, {'name': 'c'}, {'name': 'big', 'cpus': 9})
+        code, log = self.drive('--first', '^c$', '--first', '^b$', room='1:4')
+        assert code == 1 and [log.index(f'start  {n} ') for n in 'cba'] == sorted(log.index(f'start  {n} ') for n in 'cba') and 'NO ROOM big' in log, log
+        assert self.there() == ['a', 'b', 'c'] and (self.root / 'results/a/k/try-01/log').read_text() == 'evidence\n' and not self.spool.exists(), log
+
+    def test_a_deadline_ends_what_runs_and_keeps_what_was_done(self):
+        self.rows({'name': 'quick'}, {'name': 'long', 'resumes': True, 'minutes': 60}, {'name': 'no-time', 'minutes': 90}); (self.root / 'act').write_text('[[ $1 == quick ]] || sleep 300\n')
+        until = datetime.now(timezone.utc) + timedelta(minutes=11); until += timedelta(minutes=until.second > 45)
+
+        def stop(p): time.sleep(6); (self.root / 'logs/stop').touch()
+        code, log = self.drive('--until', until.strftime('%H:%M'), during=stop)
+        assert code == 1 and self.there() == ['quick'] and 'cut     long' in log and '2 not run to the end: long no-time' in log.replace('no-time long', 'long no-time') and (self.root / 'results/long/k/kept').is_file() and (self.root / 'tmp/cleaned-long').is_file(), log
+        assert not self.spool.exists() and ' end: ' in log
+        (self.root / 'logs/stop').unlink(); (self.root / 'act').write_text(''); code, log = self.drive(); assert code == 0 and '2 to run' in log and self.there() == ['long', 'no-time', 'quick'], log
+
+    def test_the_time_given_ends(self):
+        self.rows({'name': 'long', 'resumes': True}); (self.root / 'act').write_text('sleep 300\n'); drive = self.tree / 'setup/tirx-b200/release/drive.py'
+        drive.write_text(drive.read_text().replace('until = until.timestamp()', 'until = time.time() + 15').replace("(10 if r.get('resumes')", "(0 if r.get('resumes')"))
+        code, log = self.drive('--until', '00:00'); assert code == 1 and 'the time given ends' in log and 'cut     long' in log and self.there() == [], log
+
+    def test_a_disk_that_refuses_writes(self):
+        self.rows({'name': 'a'}, {'name': 'b'})
+        for d in ('results', 'logs'): (self.root / d).chmod(0o555)
+        code, log = self.drive(); assert code == 1 and 'NOT COPIED' in log and 'ok     a' in log and self.there() == [] and self.spool.exists(), log
+        for d in ('results', 'logs'): (self.root / d).chmod(0o755)
+        code, log = self.drive(); assert code == 0 and '0 to run' in log and self.there() == ['a', 'b'] and not self.spool.exists(), log
+
+    def test_no_pass_without_its_evidence(self):
+        self.rows({'name': 'a'}); d = self.root / 'results/a/k/try-01'; d.mkdir(parents=True); d.chmod(0o555)
+        code, log = self.drive(); assert code == 1 and self.there() == [] and 'NOT COPIED' in log, log
+
+    def test_a_killed_driver_copies_and_says_so(self):
+        self.rows({'name': 'a'}, {'name': 'long'}); (self.root / 'act').write_text('[[ $1 == a ]] || sleep 300\n')
+
+        def kill(p): time.sleep(6); p.terminate()
+        code, log = self.drive(during=kill); assert code == 1 and 'signal 15' in log and self.there() == ['a'] and (self.root / 'tmp/cleaned-long').is_file(), log
+
+
+if __name__ == '__main__':
+    unittest.main()

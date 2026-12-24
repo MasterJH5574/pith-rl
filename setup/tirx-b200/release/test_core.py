@@ -141,7 +141,7 @@ class Reuse(unittest.TestCase):
         ran = next(i for i in version.items() if i['name'] == 'recorded-first'); plain = self.place.version(tree)
         self.place.store(plain, ran, ok=False, why='failed for this very tree'); assert version.state(ran)[0] == 'failed'; self.place.store(plain, ran)
         later = self.place.version(tree); assert all(later.state(i)[0] == 'passed' for i in later.items())
-        assert core.verdict(later)['reused'] and next(later.state(i)[1] for i in later.items() if i['name'] == 'recorded-rest')['commit'] == 'a' * 40
+        assert core.verdict(later)['reused'] and next(later.state(i)[1] for i in later.items() if i['name'].startswith('recorded-rest:'))['commit'] == 'a' * 40
 
     def test_evidence_that_shrinks_fails(self):
         tree = self.place.copy('less', '6'); (tree / core.OWN / 'wrong/gemm.py').unlink(); rows = tree / core.OWN / 'recorded.json'; data = json.loads(rows.read_text()); data['kernels'].pop(); write(rows, json.dumps(data))

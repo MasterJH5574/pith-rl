@@ -125,6 +125,7 @@ class Version:
             # "uses_if_there": the name's own file, where there is one; that of another name repeats nothing here
             own = lambda n: [w.format(n.replace(':', '_')) for w in item.get('uses_if_there', [])]
             return [(n, {'uses': [f for f in own(n) if f'{OWN}/{f}' in self.files]}) for n in self.registry['names']]
+        if per == 'parts': return [(f"{n + 1:02d}-of-{item['parts']}", {}) for n in range(item['parts'])]
         if per == 'start': return [(n, {'entry': s['entry'], 'reads': s['files']}) for n, s in self.registry['starts'].items()]
         raise ValueError(per)
 
@@ -154,7 +155,7 @@ class Version:
 
     def key(self, item, plain=False):
         """plain: without the proof of additive.py, as a later version that has this one as its base will ask."""
-        own = {k: v for k, v in item.items() if k not in ('ignores', 'more', 'tier', 'cpus', 'mem', 'lanes', 'gate', 'minutes', 'why')}
+        own = {k: v for k, v in item.items() if k not in ('ignores', 'more', 'tier', 'cpus', 'mem', 'lanes', 'gate', 'minutes', 'resumes', 'why')}
         return digest({'item': own, 'entry': (item.get('more') or {}).get('entry'), 'files': self.depends(item, plain), 'outside': {n: outside(self.site[n]) for n in item.get('site', [])}, **self.inputs})
 
     # ---- results ----
@@ -287,7 +288,7 @@ def main():
         for item in version.items():
             state, record = version.state(item)
             rows.append({'name': item['name'], 'state': state, 'from': record and record['commit'][:12], 'key': version.key(item), 'phase': item['phase'], 'tier': item.get('tier', 5), 'folder': str(version.folder(item)),
-                         **{k: item.get(k) for k in ('cpus', 'mem', 'lanes', 'gate', 'minutes', 'after')}})
+                         **{k: item.get(k) for k in ('cpus', 'mem', 'lanes', 'gate', 'minutes', 'resumes')}})
         if a.json: print(json.dumps(rows))
         else:
             for r in rows: print(f"{r['state']:7s} {r['name']}{'' if r['from'] in (None, version.commit[:12]) else ' (from ' + r['from'] + ')'}{' JUDGE' if r['phase'] == 'judge' else ''}")

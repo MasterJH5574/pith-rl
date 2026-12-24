@@ -18,7 +18,7 @@ ENV['PYTHONPATH'] = f"{REPO}:{ENV.get('PYTHONPATH', '')}"
 def work(part):
     """[(label, folder, unittest name)]"""
     # The second reads every Python file below setup/, so also what "rest" does not depend on: the release check's own.
-    if part == 'own': return [('release/test_core', SETUP / 'release', 'test_core'), ('judge requests', REPO, 'examples.tirx_agent.test_slot_holds.HolderTests.test_every_caller_names_its_kind')]
+    if part == 'own': return [('release/test_core', SETUP / 'release', 'test_core'), ('release/test_drive', SETUP / 'release', 'test_drive'), ('judge requests', REPO, 'examples.tirx_agent.test_slot_holds.HolderTests.test_every_caller_names_its_kind')]
     agent = [p.stem for p in sorted(AGENT.glob('test_*.py'))]
     if part == 'oracles':
         out = []

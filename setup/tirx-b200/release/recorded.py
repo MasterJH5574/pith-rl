@@ -13,7 +13,9 @@ async def main():
     first = {'first': True, 'rest': False}[sys.argv[1]]
     sources = Path(json.loads(Path(os.environ['RELEASE_SITE']).read_text())['recorded_kernels'])
     rows = [r for r in json.loads((HERE / 'recorded.json').read_text())['kernels'] if r['first'] == first]
-    if not first: rows.sort(key=lambda r: -r['wall'])  # the longest first, so that no lane waits for one at the end
+    if not first:  # one of the parts of items.json, each with its share of the long ones, the longest first, so that no lane waits for one at the end
+        part, parts = map(int, os.environ['RELEASE_ONLY'].split('-of-'))
+        rows = sorted(rows, key=lambda r: (-r['wall'], r['name']))[part - 1::parts]
     run, bad, varied, late, retried, broke = runtime(), [], [], [], [], []
 
     async def one(r):

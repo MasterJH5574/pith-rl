@@ -1,9 +1,11 @@
 #!/bin/bash
 # part.sh SITE.sh TREE CHECK [BASE]: one check of the release check, as a Slurm step (drive.py starts it). It gives the check the environment of env.json and
-# nothing else, writes down which files of the tree it opened, and keeps the answer in results/<check>/<key>/try-N.json. A try is kept whatever it says.
+# nothing else, writes down which files of the tree it opened, and keeps the answer as <check>/<key>/try-N.json in RELEASE_SPOOL, a folder on this node that
+# drive.py makes and copies to the results at the end (collect.py): the shared disk may refuse a write. A try is kept whatever it says.
 # SITE.sh sets SITE (core.py's JSON), PYTHON, own-folder helpers (make_own, drop_own) and, for the judge phase, JUDGE_* .
 set -uo pipefail
 tree=$(readlink -f "$2") check=$3 base=${4:-}; R=$tree/setup/tirx-b200/release; cd "$tree" || exit 1; source "$1"
+[[ -w ${RELEASE_SPOOL:-} ]] || { echo "no folder for the results: ${RELEASE_SPOOL:-}"; exit 3; }
 [[ ${SLURM_STEP_ID:-} =~ ^[0-9]+$ ]] || { echo "Run it with srun, as a numbered step"; exit 2; }
 L=/tmp/pith-rl-relcheck-$SLURM_JOB_ID-$SLURM_STEP_ID; make_own "$L" || exit 1; mkdir -p "$L"/{audit,out,state}
 unset SLURM_IMMEDIATE SLURM_OVERLAP

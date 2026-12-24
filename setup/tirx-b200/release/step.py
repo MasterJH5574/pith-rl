@@ -8,9 +8,12 @@ p.add_argument('--base'); p.add_argument('--exit', type=int); p.add_argument('--
 version = core.Version(a.tree, a.site, a.base)
 item = next((i for i in version.items() if i['name'] == a.check), None) or sys.exit(f'no check {a.check}')
 key, folder, L = version.key(item), version.folder(item), a.folder
+shared = folder; folder = Path(os.environ['RELEASE_SPOOL']) / shared.relative_to(version.site['results'])  # on this node; collect.py copies it when the run ends
 
 if a.when == 'before':
     image = version.inputs['image']; keep = folder / 'kept'; keep.mkdir(parents=True, exist_ok=True)
+    for p in (shared / 'kept').glob('*.json'):  # an earlier run's rows: a check that goes on where it was stopped
+        if not (keep / p.name).exists(): shutil.copy(p, keep / p.name)
     (L / 'key').write_text(key)
     (L / 'executor.json').write_text(json.dumps({'image_path': version.site['image_path'], 'tasks': {'gemm': {'source_image': 'sha256:' + image}}}))
     run = [version.site['controller'], str(version.release / item['run'][0]), *item['run'][1:]]
@@ -27,7 +30,7 @@ if not logs or f'{core.OWN}/{item["run"][0]}' not in seen: answer.update(ok=Fals
 elif wrong: answer.update(ok=False, why=f'opened {len(wrong)} file(s) that items.json says it does not depend on: ' + ' '.join(wrong[:6]))
 if (L / 'key').read_text() != key:
     print('FAILED: the tree or its settings changed while the check ran; no result kept'); sys.exit(1)
-tries = sorted(folder.glob('try-*.json')); name = f'try-{len(tries) + 1:02d}'
+tries = {p.name for d in (shared, folder) for p in d.glob('try-*.json')}; name = f'try-{len(tries) + 1:02d}'
 shutil.copytree(L / 'out', folder / name, dirs_exist_ok=True); shutil.copy(L / 'log', folder / name / 'log')
 record = {'item': a.check, 'key': key, **{k: answer.get(k) for k in ('ok', 'why', 'warnings', 'data', 'broke')}, 'commit': version.commit, 'node': socket.gethostname(), 'step': f"{os.environ.get('SLURM_JOB_ID')}.{os.environ.get('SLURM_STEP_ID')}",
           'seconds': a.seconds, 'ended': time.time(), 'at': time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime()), 'gate_gb': os.environ.get('RELEASE_GATE_GB'), 'cpu': next((m[1] for m in [re.search(r'model name\s*:\s*(.*)', Path('/proc/cpuinfo').read_text())] if m), ''), 'opened': sorted(seen)}
