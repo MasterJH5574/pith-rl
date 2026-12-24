@@ -218,7 +218,7 @@ def along_axes(mask, real, most=False):
 
 HELD = 'each was either not written or written with the value it already held'
 HELD_NAN = 'they were NaN before it, so each was either not written or written as NaN'
-HELD_FILL = 'not written, or computed from an output element that was not written'
+HELD_FILL = 'most likely not written, or computed from an output or padding element that was not written'
 
 
 def unwritten(values):
@@ -237,8 +237,8 @@ def unwritten(values):
 def held(values):
     """What it means that elements with these values hold the same bits as before the launch. In general the bits cannot
     tell a kernel that wrote nothing from one that wrote them again: outputs began with the NaN that kernels compute, and
-    an episode whose kernel computed NaN everywhere read that nothing was written. No kernel computes `unwritten`, but in
-    NumSim a sum keeps the payload of a NaN it reads."""
+    an episode whose kernel computed NaN everywhere read that nothing was written. A kernel computes `unwritten` only by
+    chance (random bits), but in NumSim a sum keeps the payload of a NaN it reads, also from the padding of a state buffer."""
     if unwritten(values).all():
         return HELD_FILL
     return HELD_NAN if values.dtype.kind not in 'iub' and np.isnan(values).all() else HELD

@@ -349,7 +349,7 @@ class NumsimPaddingTests(sandbox.HarnessCheckRegistryTests):
 class HeldTextTests(sandbox.HarnessCheckRegistryTests):
     """What numsim, run_kernel.py --task-case and evaluate say of wrong elements that hold their old bits, for kernels that
     wrote them or did not: gqa_varlen_prefill episode 17, whose kernel computed NaN, read that nothing was written."""
-    CLAIMS_NOT_WRITTEN = 'not written, or computed from an output element that was not written'
+    CLAIMS_NOT_WRITTEN = 'most likely not written, or computed from an output or padding element that was not written'
     CLAIMS_VALUE = 'each was either not written or written with the value it already held'
 
     def texts(self, task, write):
