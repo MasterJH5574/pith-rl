@@ -57,7 +57,8 @@ A timed or profiled run (`--bench`, `--profile`, or run_kernel.py as the applica
 (`--inputs`, `--set`, `--raw`, `--fill`) runs as with `--task-case`: the check in the sandbox decides it
 (`run_kernel.times_task_case`) and adds the option to the request. Zeros misled: two MXFP8 quantization
 kernels timed at 10.9 and 6.9 us took 25.4 and 9.4 us in `evaluate`. Making the inputs takes about 1 to 5 s
-before the lease and the comparison 2 to 7 s after it (medians of recorded runs per task, 2026-12).
+before the lease and the comparison 2 to 7 s after it (medians of recorded runs per task, 2026-12). When
+parameters were filled with a constant, the timing says so.
 
 ## Comparison with the harness tools
 

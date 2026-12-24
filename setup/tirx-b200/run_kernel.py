@@ -142,6 +142,18 @@ def times_task_case(options, signature):
         return False
 
 
+def filled(params, values, fill):
+    """' X and Y were filled with 0.' of the parameters without a value, or ''."""
+    np = _numpy()
+    groups = {}
+    for name, _, dtype in params:
+        if name not in values:
+            whole = logical_dtype(dtype) is None or logical_dtype(dtype).kind in 'iub'
+            groups.setdefault('0' if whole and not np.isfinite(fill) else f'{fill:g}', []).append(name)
+    return ''.join(f' {", ".join(names[:-1])}{" and " if names[1:] else ""}{names[-1]} '
+                   f'{"were" if names[1:] else "was"} filled with {value}.' for value, names in groups.items())
+
+
 def _numpy():
     import numpy as np
     return np
@@ -1021,12 +1033,14 @@ def kept_outputs(directory, params, values):
     return {name: kept.get(name, values[name]) for name in shapes}, list(kept)
 
 
-def bench(printer, executable, args, reps):
+def bench(printer, executable, args, reps, note=''):
+    """note: filled()'s sentences."""
     from gpu_timing import samples_ms, BACKENDS
     np = _numpy()
     samples = samples_ms(executable, args, number=reps)
     printer.add(f'bench: {np.median(samples) * 1000:.2f} us per launch (median of {len(samples)} samples, '
-                f'each the median of {reps} launches after 3 warm-up launches; timer: {", ".join(sorted(set(BACKENDS)))})')
+                f'each the median of {reps} launches after 3 warm-up launches; timer: {", ".join(sorted(set(BACKENDS)))})'
+                + (f'.{note}' if note else ''))
 
 
 # Nsight Compute replays a kernel launch without CUDA 13.2's shared-memory-mode launch attribute, which
@@ -1104,8 +1118,8 @@ def launch_shim(directory):
     return None
 
 
-def profile(printer, options):
-    """Profile one launch with Nsight Compute in a child process; print the main counters."""
+def profile(printer, options, note=''):
+    """Profile one launch with Nsight Compute in a child process; print the main counters. note: filled()'s sentences."""
     import csv
     import shutil
     import subprocess
@@ -1137,6 +1151,8 @@ def profile(printer, options):
         reason = [line for line in text if line.startswith('==ERROR==')] or text
         printer.add('profile: unavailable: ' + ' '.join((reason or ['no counters'])[-3:])[:400])
         return
+    if note:
+        printer.add(f'profile:{note}')
     header, units, values = table[0], table[1], table[2]
     for metric, label in PROFILE_METRICS.items():
         if metric in header:
@@ -1689,11 +1705,11 @@ def main(argv=None, stdout=None):
                 printer.add(f'  {str(finding.get("message") or finding)[:400]}')
         if options.stage == 'run' and options.bench:
             _mark('bench_start')
-            bench(printer, executable, args, options.reps)
+            bench(printer, executable, args, options.reps, filled(params, values, fill))
             _mark('bench_end')
         if options.stage == 'run' and options.profile:
             _mark('profile_start')
-            profile(printer, options)
+            profile(printer, options, filled(params, values, fill))
             _mark('profile_end')
         print(printer.text(), file=stdout)
         if options.stage == 'run':

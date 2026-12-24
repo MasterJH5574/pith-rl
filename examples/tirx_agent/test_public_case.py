@@ -481,6 +481,15 @@ class CompareStageTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), kernel.TAKES_TASK_CASE + '\n' if '--bench' in argv else '')
                 channel.assert_called_once()
 
+    def test_the_timing_line_names_the_filled_parameters(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        params = [('X', (4, 8), 'float32'), ('Y', (4,), 'bfloat16'), ('I', (4,), 'int32'), ('n', None, 'int32')]
+        for given, fill, text in (((), 0.0, ' X, Y, I and n were filled with 0.'),
+                                  (('X', 'I', 'n'), 0.5, ' Y was filled with 0.5.'),
+                                  (('n',), float('nan'), ' X and Y were filled with nan. I was filled with 0.'),
+                                  (('X', 'Y', 'I', 'n'), 0.0, '')):
+            self.assertEqual(kernel.filled(params, dict.fromkeys(given), fill), text)
+
     def test_the_case_is_made_with_the_compile_and_read_by_the_run(self):
         kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
         params = [['X', [2, 4], 'bfloat16'], ['Y', [3], 'float32'], ['n', None, 'int32']]
