@@ -140,6 +140,26 @@ class SameTextTests(unittest.TestCase):
                 self.assertEqual((split, saved_later), (now, saved))
                 self.assertIn('ran k once on a stub', now[0])
 
+    def test_an_output_of_exactly_the_limit_is_saved(self):
+        # mla_decode's O: 4 MiB as float32, and the file's own headers (5498018.522).
+        params = [('X', (64,), 'float32'), ('N', (8,), 'int32'), ('Y', (16, 128, 512), 'float32')]
+        (self.root / 'compiled/kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': params}))
+        tool, advice = self.tool, {}
+        self.assertEqual(module('remote_runner').ARRAY_LIMIT, tool.SAVE_LIMIT + tool.SAVE_HEADERS)
+
+        def gpu_stage(options, entry, params, host, values, printer):
+            return None, [], {'X': np.ones(64, 'f'), 'N': np.ones(8, 'i'), 'Y': np.ones((16, 128, 512), 'f')}, ['Y']
+        for args in ([], ['Y'], ['Y', 'X'], ['y=Y[:2]'], ['a=Y', 'b=Y'], ['Y', 'b=Y']):
+            printed = io.StringIO()
+            with mock.patch.object(tool, 'gpu_stage', gpu_stage), contextlib.redirect_stdout(printed):
+                tool.main([str(self.root / 'kernel.py'), '--stage', 'run', '--compiled', str(self.root / 'compiled'), '--save',
+                           str(self.root / 'out.npz'), *(part for only in args for part in ('--save-only', only))])
+            line = next(line for line in printed.getvalue().splitlines() if 'saved' in line)
+            self.assertEqual(line.startswith('not saved'), self.arrays() is None)
+            advice[' '.join(args)] = line.partition(' limit')[2] if line.startswith('not saved') else 'saved'
+        self.assertEqual(advice, {'': 'saved', 'Y': 'saved', 'Y X': 'saved', 'y=Y[:2]': 'saved', 'a=Y b=Y': '',
+                                  'Y b=Y': '; --save-only NAME=EXPR saves only what EXPR selects'})
+
     def test_the_arrays_come_back_as_they_were(self):
         small = [getattr(ml_dtypes, name) for name in ml_dtypes.__all__ if isinstance(getattr(ml_dtypes, name), type)
                  and issubclass(getattr(ml_dtypes, name), np.generic)]

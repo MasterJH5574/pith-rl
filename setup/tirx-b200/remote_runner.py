@@ -62,7 +62,7 @@ DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
 DEADLINE_LINE = 'tirx-run-launch-deadline'
 FILE_LIMIT = 32 * 1024**2
 ARRAYS = '.out/run-output.npz'
-ARRAY_LIMIT = 4 * 1024**2
+ARRAY_LIMIT = 4 * 1024**2 + 64 * 1024  # run_kernel.SAVE_LIMIT + SAVE_HEADERS
 TEXT_LIMIT = 24000
 
 

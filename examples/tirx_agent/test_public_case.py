@@ -409,12 +409,14 @@ class CompareStageTests(unittest.TestCase):
                 self.assertEqual(saved['head'].tolist(), changed[:2, :3].astype('float32').tolist())
             # The whole output is over the limit of a saved file; a wrong expression is the request's error.
             code, text, _ = self.run_stage(directory, '--save-only', output)
-            self.assertIn('not saved: the arrays take', text)
+            self.assertRegex(text, 'not saved: the arrays take .* limit; --save-only NAME=EXPR saves only what EXPR selects\n')
             # A Python file beside FILE, which compare_case brings, is called by its name (top_k_top_p, 5486805.3178).
             (directory / 'ref.py').write_text('def double(x):\n    return x * 2\n')
             code, text, _ = self.run_stage(directory, '--show', f'ref.double({name})[0, 0]', '--expect', f'{name}=ref.double({name}) / -2',
                                            '--save-only', f'a=ref.double({name})[:1]')
             self.assertEqual((code, 'NameError' in text), (0, False), text)
+            code, text, _ = self.run_stage(directory)
+            self.assertRegex(text, 'not saved: the parameters take .* limit; use --save-only, --show or --expect\n')
             self.assertFalse((directory / 'o.npz').exists())
             self.assertEqual(self.run_stage(directory, '--save-only', 'a=nope')[0], 2)
             meta['parameters'][0][1] = [4, 4]

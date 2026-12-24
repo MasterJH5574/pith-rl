@@ -632,7 +632,8 @@ def saved(outputs, path):
 # Exit codes of the stages, which the controller reads: 0 ran, 2 a problem with the request,
 # 3 the kernel did not compile, 1 anything else.
 COMPILE_FAILED = 3
-SAVE_LIMIT = 4 * 1024**2
+SAVE_LIMIT = 4 * 1024**2                # of values: a (16, 128, 512) output, float32 in the file, takes exactly this
+SAVE_HEADERS = 64 * 1024                # and what the .npz itself adds
 PROFILE_METRICS = {
     'gpu__time_duration.sum': 'duration',
     'sm__throughput.avg.pct_of_peak_sustained_elapsed': 'SM throughput %',
@@ -1794,10 +1795,15 @@ def main(argv=None, stdout=None):
             kept[name] = np.asarray(evaluate(expression, shown, '--save-only'))
         saved(kept or outputs, options.save)
         size = Path(options.save).stat().st_size
-        if options.stage is not None and size > SAVE_LIMIT:
+        if options.stage is not None and size > SAVE_LIMIT + SAVE_HEADERS:
             Path(options.save).unlink()
+            if not kept:  # never what this run already did, or cannot do
+                advice = '; use --save-only, --show or --expect' + ('' if options.task_case else ', or smaller shapes')
+            else:
+                advice = ('; --save-only NAME=EXPR saves only what EXPR selects' if any(map(str.isidentifier, options.save_only))
+                          else '')
             printer.add(f'not saved: the {"arrays" if kept else "parameters"} take {size / 1024**2:.1f} MiB, over the '
-                        f'{SAVE_LIMIT // 1024**2} MiB limit; use --save-only, --show or --expect, or smaller shapes')
+                        f'{SAVE_LIMIT // 1024**2} MiB limit{advice}')
         else:
             printer.add(f'saved to {options.save} ({", ".join(kept or outputs) or "none"}; narrow floats as float32)')
         if case is not None:
