@@ -139,7 +139,7 @@ NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outp
                 'says nothing about the kernel.')
 # The same for a run whose --save-only, --expect and --show are evaluated after it (remote_runner._show_later).
 NOT_SHOWN = ('run_kernel: the launch finished, but its results could not be shown because of a problem in the GPU service; '
-             'this says nothing about the kernel.')
+             'this says nothing about the kernel, and the run was not counted.')
 # A limit ended such an evaluation (its outcome has 'shown'): the launch had finished, so the kernel terminates.
 EXPRESSIONS_STOPPED = ('run_kernel: the GPU launch finished; evaluating the expressions of --save-only, --expect and --show was '
                        'stopped at the run\'s time limit.')
@@ -338,6 +338,12 @@ def judge_arguments(argv, save):
             continue
         out.append(arg.replace(WORKSPACE + '/', JUDGE_WORK + '/'))
     return out + ['--save', SAVED]
+
+
+def results_lost(envelope):
+    """Whether a finished launch's text was lost with the step that evaluates its expressions (NOT_SHOWN): the model gets
+    nothing of the run, through a failure of ours."""
+    return isinstance(envelope, dict) and bool(envelope.get('shown_later')) and not envelope.get('shown')
 
 
 def shown_later(args):
@@ -597,6 +603,12 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {envelope.get("stderr")}', flush=True)
             return self.refused(no_case('run_kernel', envelope), code=1), []
+        if results_lost(envelope) and service.get('status') == 'COMPLETED':
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: results of run {number} lost: {envelope.get("case_error")}', flush=True)
+            number = self.used
         text, code = self.describe(envelope, service, number, argv)
         # API feedback (api_hints): a trace or load that failed on a T/txl name that does not exist names the
         # closest existing ones, right after the header, so the output's cut keeps it.
@@ -847,7 +859,7 @@ class GpuRunner:
             lines.append(not_compared(argv))  # the exit code stays the launch's: ours failed, not the run
         if envelope.get('step') == 'compile':
             stderr = COMPILE_CUDA_WARNING.sub('', stderr)
-        if envelope.get('shown_later') and not envelope.get('shown'):
+        if results_lost(envelope):
             lines.append(NOT_SHOWN)  # the exit code stays the launch's
         if code not in (0, 2) and stderr.strip():
             lines.append('stderr (last lines):\n' + '\n'.join(stderr.strip().splitlines()[-15:]))
