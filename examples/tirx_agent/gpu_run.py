@@ -782,9 +782,8 @@ class GpuRunner:
                 name = 'NCU' if tool == 'kcoral_ncu' else 'nsys'
                 lines.append(f'{tool}: {name} produced no report' + (f' ({outcome["report_error"]})'
                                                                      if outcome.get('report_error') else ''))
-                why = nothing_profiled(tool, request, f'{stdout}\n{stderr}\n{outcome.get("log") or ""}')
-                if why:
-                    lines.append(why)
+                said = f'{stdout}\n{stderr}\n{outcome.get("log") or ""}'
+                lines.extend(filter(None, [nothing_profiled(tool, request, said), own_errors(tool, said)]))
                 code = code or 1
             if outcome.get('details'):
                 text = request['export'] + '.txt'
@@ -1140,6 +1139,18 @@ def missing_file(tool, outcome, report, files):
 LAUNCH_CHOICE = re.compile(r'(--launch-count|--launch-skip|--launch-skip-before-match|--kernel-name|--kernel-id|'
                            r'--range-filter|-c|-s|-k)(=.*)?|-[cs]\d+')
 NOTHING_PROFILED = '{tool}: ncu profiled no launch. The command chooses which launches it profiles: {options}'
+
+
+OWN_ERRORS = '{tool}: ncu\'s own error: {errors}'
+APPLICATION_ERROR = 'The application returned an error code'
+
+
+def own_errors(tool, text):
+    """OWN_ERRORS: the first ==ERROR== lines of an ncu without a report, else ''. Scripts keep the last lines of the output,
+    which named no cause (four commands of an MXFP8 run). That the application failed is not ncu's own error."""
+    found = re.findall(r'^==ERROR== +(\S.*?)\s*$', text, re.M) if tool == 'kcoral_ncu' else []
+    found = [line[:300] for line in dict.fromkeys(found) if not line.startswith(APPLICATION_ERROR)]
+    return OWN_ERRORS.format(tool=tool, errors=' / '.join(found[:3])) if found else ''
 
 
 def nothing_profiled(tool, request, text):

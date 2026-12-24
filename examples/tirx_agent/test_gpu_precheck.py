@@ -942,6 +942,13 @@ class GpuRunnerCheckTest(unittest.TestCase):
         none = '==WARNING== No kernels were profiled.\n'
         self.assertIn('kcoral_ncu: NCU produced no report\nkcoral_ncu: ncu profiled no launch. The command chooses which launches it '
                       'profiles: -s 40 --launch-count=2', run('kcoral_ncu', stderr=none, returncode=0)[1]['output'])
+        # The last line repeats ncu's own error; that the application failed is none.
+        errors = ('==ERROR== Failed to profile "k" in process 29\n==PROF== Trying to shutdown target application\n'
+                  '==ERROR== The application returned an error code (9).\n')
+        self.assertTrue(run('kcoral_ncu', stderr=errors)[1]['output'].endswith(
+            'NCU produced no report\nkcoral_ncu: ncu\'s own error: Failed to profile "k" in process 29'))
+        self.assertNotIn('own error', run('kcoral_ncu', stderr=errors.split('\n', 1)[1])[1]['output'])
+        self.assertNotIn('own error', run('kcoral_ncu', stderr=errors, report=b'x')[1]['output'])
         request['ncu_args'] = ['--set', 'full']
         self.assertNotIn('ncu profiled no launch', run('kcoral_ncu', stderr=none, returncode=0)[1]['output'])
 
