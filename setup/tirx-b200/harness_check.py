@@ -381,6 +381,12 @@ NEXT_STEPS = {
                           'many of them have the same value as before the launch. numsim is a test you can use, on one '
                           'case; evaluate runs other cases on the GPU.',
 }
+# A tensor at a byte offset that its element size does not divide is reported as unsupported, although an access to it
+# faults on the GPU, so the sentence for checker_unsupported does not fit. By the text, in both wordings: the exception
+# is gone by then, and an image without MisalignedViewError has only the second one.
+MISALIGNED_TENSOR = re.compile(r'\bmisaligned tensor: |\bbyte offset \d+ is not a multiple of the \d+-byte element\b')
+MISALIGNED_TENSOR_STEP = ('The check did not run the kernel: a tensor starts at a byte offset that is not a multiple of '
+                          'its element size. An access to such an element faults on the GPU.')
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.
@@ -415,6 +421,18 @@ def stop_record(result, source=''):
     return check_record.check_record(result, checked_kernel(source), finding_class)
 
 
+def misaligned_tensor(result):
+    """Whether a check stopped at a misaligned tensor: numsim says so in its error, the other checkers in a finding, and
+    a probe's reason is about its last step that did not pass."""
+    report = result.get('report') if isinstance(result.get('report'), dict) else {}
+    if isinstance(report.get('steps'), dict):
+        return misaligned_tensor(last_not_passed(report) or {})
+    findings = report.get('findings') or []
+    texts = [result.get('error'), *(f.get('message') for f in findings if isinstance(f, dict))]
+    return result.get('failure_kind') == 'checker_unsupported' and any(
+        isinstance(text, str) and MISALIGNED_TENSOR.search(text) for text in texts)
+
+
 def with_next_steps(result, entry=None, source=''):
     """The result with next_step on it and on each probe step (from its failure_kind, or what kept it from a
     verdict: stop_record), and reason on a step that the latter explains; entry: main's --entry."""
@@ -425,8 +443,9 @@ def with_next_steps(result, entry=None, source=''):
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
         stop = stop_record(result, source)
-        result['next_step'] = say(stop, 'stop') or race_next_step(result, source) or NEXT_STEPS.get(
-            result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
+        result['next_step'] = (
+            say(stop, 'stop') or race_next_step(result, source) or (MISALIGNED_TENSOR_STEP if misaligned_tensor(result) else None)
+            or NEXT_STEPS.get(result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP))
         if say(stop, 'stop_reason') and result.get('tool') != 'probe' and 'error' not in result:
             result['reason'] = check_record.clip_sentences(' '.join(say(stop, 'stop_reason').split()), EXPLAINED_CHARS)
         if not entry and result['failure_kind'] == 'source_contract' and any(
