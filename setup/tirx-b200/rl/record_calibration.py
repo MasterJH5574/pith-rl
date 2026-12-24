@@ -4,7 +4,7 @@ Each DIRECTORY is the evidence of one calibrate_registry_task.sh run (result.jso
 harness-calibration.json "tasks" (out of "pending"), the PyTorch time of its requests into baseline-times.json when
 the task has none yet (baseline_times.py derives it, here from those requests alone), and the golden record of the
 registry (examples/tirx_agent/testdata) follows both. A run that did not complete, or whose oracle or worker is not
-this checkout's, is refused before anything is written.
+this checkout's, or that another timer timed, is refused before anything is written.
 
 usage: record_calibration.py DIRECTORY...
 """
@@ -36,7 +36,17 @@ def checked(directory):
     changed = [name for name, value in pins.items() if entry[name] != value]
     if changed or {r['device_uuid'] for r in result['reports']} != {DEVICE}:
         raise SystemExit(f'{directory}: not measured with this checkout on the judge GPU ({changed or "device"})')
+    if not all(timed_with(report) for report in result['reports']):
+        raise SystemExit(f'{directory}: timed with another timer than this checkout\'s: time it again, into a new directory')
     return task_id, entry, result['reports']
+
+
+def timed_with(report):
+    """Whether a report's time comes from the timer that harness-calibration.json pins, by its ID and its files."""
+    pinned = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
+    hashes = report.get('trusted_source_hashes', {})
+    return report.get('timer_id') == pinned['timer_id'] and all(
+        hashes.get(name) == value for name, value in pinned['timing_sha256'].items())
 
 
 def digest(text):
