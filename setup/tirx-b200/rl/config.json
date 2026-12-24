@@ -60,5 +60,6 @@
   "compaction_current_progress": true,
   "summary_target_tokens": 2048,
   "episode_messages": "v12",
+  "evaluate_reuse": true,
   "precompile_python": "files"
 }
