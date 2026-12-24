@@ -123,5 +123,10 @@
     "sha256": "659671ff14f88a722726318058ee613ad8fc68f1afa06687984c396aeca91ebc",
     "source": "Written for the task in TIRx-lite (tirx_kernels 0.1.3 has no router kernel): DeepSeek-V3's MoE gate as in FlashInfer's fused_topk_deepseek, one warp per token with butterfly shuffles over (largest, second largest) per group and over (score, id) per chosen expert",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "top_k_top_p": {
+    "sha256": "24c10b0a7e4573b75f81fd75929e6d62be68596ae7cf0d7637ec604c84d2eb58",
+    "source": "Written for the task in TIRx-lite: three rounds of 1024-bin histograms with shared-memory reductions select the value at a count or at a mass (tirx_kernels 0.1.3 ported/flashinfer/topk/radix_topk_single_cta.py selects by count with 8-bit digits), then a two-level running sum draws the token; one CTA per row",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

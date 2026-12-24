@@ -1,0 +1,31 @@
+{
+  "name": "top_k_top_p",
+  "status": "cpu_only",
+  "summary": "Top-k, then top-p sampling with ties kept: FP32 PROBS [64, 32000] and per-row TOP_K, TOP_P and U; int32 OUT [64, 2] holds the drawn token and the number of kept tokens, both exact.",
+  "entry": "top_k_top_p",
+  "parameters": ["PROBS", "TOP_K", "TOP_P", "U", "OUT"],
+  "prompt": "top-k-top-p.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "top_k_top_p", "docs": "TOP_K_TOP_P.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "top_k_top_p_reference.numsim_case (random), assessed by top_k_top_p_reference.assess"
+  },
+  "oracle": {
+    "module": "top_k_top_p_reference.py",
+    "cases": ["random_filters", "ties", "last_bit_differences", "top_p_of_the_rest", "no_filter", "k_above_the_support", "one_token", "ends_of_the_vocabulary", "random"],
+    "tolerance": "token and kept count exact (every mass that decides one is at least 2^-12 of its total away from the bound); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "top_k_top_p_reference.py"],
+  "default_shape": "b64_v32000",
+  "shapes": {
+    "b64_v32000": {
+      "task_id": "top_k_top_p_fp32_b200_64_32000_v1",
+      "prompt_fields": {},
+      "worker": "top_k_top_p_worker.py",
+      "reference": "top_k_top_p_reference.py",
+      "generated_files": {"top_k_top_p_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('top_k_top_p_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

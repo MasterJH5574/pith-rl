@@ -299,6 +299,19 @@ above launch overhead. Ids and FP32 weight bits share one int32 output, since a 
   112 s in synccheck with 4 CPUs (job 5491484); its production gate, on zeros, takes 28 s (job 5493350).
 - Oracle CPU per judge request: about 10 s with Torch on the CPU.
 
+Top-k and top-p sampling (`top_k_top_p`, `top_k_top_p_fp32_b200_64_32000_v1`, December 23, `cpu_only`): 64 rows of
+Llama 2's vocabulary with their own top-k, top-p and random number; the drawn token and the number of kept tokens.
+Step 4 does not apply; step 5 remains.
+- The semantics are vLLM's (top-k, then top-p over the renormalized rest), except that ties are kept, so that no
+  order among equal tokens matters. Both integers are exact: the oracle refuses inputs in which a mass comes within
+  2^-12 of its total of the bound it is compared with, and the cases move top-p or draw again when that happens.
+- The control (one CTA per row, three rounds of 1024-bin histograms) passes NumSim on every case; five one-line
+  changes of it are rejected.
+- The probabilities steer the kernel: a planted race that depends on the drawn token is clean on a full launch of
+  zero probabilities, and found on the public case. A full launch of the control on the public case takes 165 s in
+  racecheck (93 s on zeros, peak 1.5 GiB) and 90 s in synccheck, with 4 CPUs of a GPU node.
+- 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

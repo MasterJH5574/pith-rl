@@ -201,5 +201,146 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
                 o.reference(inputs)
 
 
+class TopKTopPTests(SelectionContract, unittest.TestCase):
+    TASK = 'top_k_top_p'
+    REJECTED = {
+        'top_k_ignored': ({'top_k': False}, ['random', 'top_p_of_the_rest', 'last_bit_differences']),
+        'top_p_ignored': ({'top_p': False}, ['random', 'top_p_of_the_rest', 'one_token']),
+        # Top-p of the whole row's mass, not of the tokens that top-k left.
+        'top_p_of_the_row': ({'mass': 'row'}, ['top_p_of_the_rest']),
+        'top_p_below_the_bound': ({'reach': False}, ['random', 'top_p_of_the_rest']),
+        # Exactly k tokens, or no more tokens than the mass needs, whatever is tied.
+        'ties_cut': ({'ties': False}, ['ties']),
+        'zeros_dropped': ({'zeros': False}, ['no_filter', 'k_above_the_support']),
+        'zeros_kept_by_top_p': ({'zeros': True}, ['k_above_the_support']),
+        'bf16_ranking': ({'rounding': 'bfloat16'}, ['last_bit_differences']),
+        'fp16_ranking': ({'rounding': 'float16'}, ['last_bit_differences']),
+        'draw_not_renormalized': ({'draw': 'row'}, ['random', 'top_p_of_the_rest']),
+        'draw_in_ranked_order': ({'draw': 'ranked'}, ['random', 'ends_of_the_vocabulary']),
+        'draw_at_least_u': ({'draw': 'at_least'}, ['top_p_of_the_rest']),
+        'next_token_drawn': ({'offset': 1}, ['random', 'ends_of_the_vocabulary']),
+        'last_token_ignored': ({'tokens': -1}, ['ends_of_the_vocabulary']),
+        # Only 16384 candidates fit a kernel's buffer.
+        'candidates_cut': ({'most': 16384}, ['no_filter', 'k_above_the_support', 'random'])}
+
+    def kernel(self, *, top_k=True, top_p=True, mass='rest', reach=True, ties=True, zeros=None, rounding=None,
+               draw='kept', offset=0, tokens=None, most=None):
+        o = self.oracle
+
+        def sample(p, k, q, u):
+            if tokens is not None:
+                p = np.append(p[:tokens], F32(0))
+            rank = p if rounding is None else p.astype(BF16 if rounding == 'bfloat16' else rounding).astype(F32)
+            order = np.argsort(-rank, kind='stable')
+            ranked, size = rank[order], k if top_k else len(p)
+            if ties:
+                size = int((rank >= ranked[size - 1]).sum())
+            if q < 1 and top_p:
+                running = np.cumsum(p[order[:size]])
+                count = int(np.searchsorted(running, q * (running[-1] if mass == 'rest' else F32(1)))) + reach
+                count = min(max(count, 1), size)
+                size = count if not ties else size if zeros else int((rank >= ranked[count - 1]).sum())
+            if most is not None:
+                size = min(size, most)
+            kept = np.zeros(len(p), dtype=bool)
+            kept[order[:size]] = True
+            if zeros is False:
+                kept &= p > 0
+            path = order if draw == 'ranked' else np.arange(len(p))
+            running = np.cumsum(np.where(kept, p, F32(0))[path])
+            total = F32(1) if draw == 'row' else running[-1]
+            at = np.searchsorted(running, u * total, side='left' if draw == 'at_least' else 'right')
+            return path[min(at, len(p) - 1)] + offset, kept.sum()
+
+        def run(state):
+            rows = zip(state['PROBS'], state['TOP_K'], state['TOP_P'], state['U'])
+            return {**state, 'OUT': np.array([sample(*row) for row in rows], dtype='int32')}
+        return run
+
+    def test_reference_matches_a_plain_loop(self):
+        """The rule written out with exact fractions for a few rows of every case."""
+        from fractions import Fraction
+        o = self.oracle
+        for name, (inputs, expected) in self.prepared.items():
+            for b in (0, 1, 2, o.B - 1):
+                p = [Fraction(float(x)) for x in inputs['PROBS'][b]]
+                ranked = sorted(p, reverse=True)
+                bound = ranked[int(inputs['TOP_K'][b]) - 1]
+                q, u = (Fraction(float(inputs[n][b])) for n in ('TOP_P', 'U'))
+                if q < 1:
+                    top = sum(x for x in p if x >= bound)
+                    running = Fraction(0)
+                    for x in ranked:
+                        running += x
+                        if running >= q * top:
+                            bound = x
+                            break
+                kept = [x if x >= bound else Fraction(0) for x in p]
+                limit, running = u * sum(kept), Fraction(0)
+                for token, x in enumerate(kept):
+                    running += x
+                    if running > limit:
+                        break
+                with self.subTest(case=name, row=b):
+                    self.assertEqual(expected['OUT'][b].tolist(), [token, sum(x >= bound for x in p)])
+
+    def test_cases_hold_what_they_are_made_for(self):
+        o = self.oracle
+        out = {name: expected['OUT'] for name, (_, expected) in self.prepared.items()}
+        self.assertTrue((out['no_filter'][:, 1] == o.V).all())
+        self.assertTrue((out['one_token'][:, 1] == 1).all())
+        self.assertGreater((out['ties'][:, 1] > self.prepared['ties'][0]['TOP_K']).mean(), 0.2)
+        self.assertEqual(set(out['k_above_the_support'][1::2, 1]), {o.V})
+        self.assertLess(out['k_above_the_support'][::2, 1].max(), 100)
+        drawn = out['ends_of_the_vocabulary'][:, 0].tolist()
+        self.assertGreater(min(drawn.count(0), drawn.count(o.V - 1)), o.B // 6)
+        rows = self.prepared['top_p_of_the_rest'][0]
+        self.assertTrue(((rows['U'] == 0) & (out['top_p_of_the_rest'][:, 0] > 0)).any())
+
+    def test_timed_case_has_the_same_filters_for_every_seed(self):
+        """Up to the small moves of TOP_P away from a sum."""
+        timed = [list(self.oracle.cases(seed))[-1] for seed in (0, 1)]
+        self.assertEqual([name for name, _ in timed], ['random', 'random'])
+        (_, a), (_, b) = timed
+        np.testing.assert_array_equal(a['TOP_K'], b['TOP_K'])
+        self.assertLess(np.abs(a['TOP_P'] - b['TOP_P']).max(), 0.05)
+        self.assertFalse(np.array_equal(a['PROBS'], b['PROBS']))
+
+    def test_every_seed_makes_cases_the_reference_accepts(self):
+        for seed in range(3, 6):
+            for name, inputs in self.oracle.cases(seed):
+                with self.subTest(seed=seed, case=name):
+                    self.oracle.reference(inputs)
+
+    def test_inputs_that_rounding_could_decide_are_outside_the_contract(self):
+        o = self.oracle
+        _, good = o.numsim_case()
+        token = int(o.reference(good)['OUT'][2, 0])
+
+        def draw_at_a_sum(x):
+            kept = np.where(x['PROBS'][2] >= np.sort(x['PROBS'][2])[-20], x['PROBS'][2].astype('float64'), 0)
+            x['U'][2] = kept[:token + 1].sum() / kept.sum()
+
+        def k_of_zero(x):
+            x['TOP_K'][3] = 0
+
+        def draw_of_one(x):
+            x['U'][3] = 1
+
+        def negative(x):
+            x['PROBS'][3, 5] = -0.0
+
+        def subnormal(x):
+            x['PROBS'][3, 5] = 2.0**-130
+
+        def sum_of_two(x):
+            x['PROBS'][3] *= 2
+        for change in (draw_at_a_sum, k_of_zero, draw_of_one, negative, subnormal, sum_of_two):
+            inputs = {k: v.copy() for k, v in good.items()}
+            change(inputs)
+            with self.subTest(contract=change.__name__), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+
 if __name__ == '__main__':
     unittest.main()
