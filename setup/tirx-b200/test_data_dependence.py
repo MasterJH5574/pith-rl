@@ -128,6 +128,41 @@ DEPENDENT = {
         '            txl.assign(word, unset)\n        ' + UNDER.replace('\n', '\n    ') + 'txl.assign(unset, txl.uint16(1))',
     'an unset register read under a branch': UNDER + 'txl.assign(word, unset)',
 }
+# Three shared arrays, the second behind the data: the word it holds decides whether threads wait for each other before
+# they read what others wrote. STORE puts the data into the first; ARRAYS makes them.
+WAIT = ('ARRAYS\n    with txl.if_(tid == 0), txl.then_():\n        '
+        'txl.ptx.st.shared.u32(waits.ptr_to([0]), txl.uint32(0))\n    txl.cuda.cta_sync()\n    STORE\n    txl.cuda.cta_sync()\n    '
+        'txl.ptx.ld.shared.u32(held, waits.ptr_to([0]))\n    '
+        'txl.ptx.st.shared.u32(mark.ptr_to([tid]), txl.uint32(1))\n    '
+        'with txl.if_(held == txl.uint32(0)), txl.then_():\n        txl.cuda.cta_sync()\n    '
+        'txl.ptx.ld.shared.u32(held, mark.ptr_to([(tid + 1) % 64]))')
+FIRST = 'first = txl.alloc_tensor((64,), "uint16", scope="shared", align=16)'
+OWN = (FIRST + '\n    '
+       'waits = txl.alloc_tensor((1,), "uint32", scope="shared", align=16)\n    '
+       'mark = txl.alloc_tensor((64,), "uint32", scope="shared", align=16)')
+FIRST_IN_POOL = 'first = pool.alloc((64,), "uint16")'
+IN_POOL = (FIRST_IN_POOL + '\n    waits = pool.alloc((1,), "uint32")\n    '
+           'mark = pool.alloc((64,), "uint32")')
+LONGER = '\n    longer = txl.decl_tensor((128,), "uint16", data=first.data, scope="shared")'
+PUT = 'txl.ptx.st.shared.b16(first.ptr_to([tid]), word)'
+UNKNOWN = 'txl.ptx.mov.s32(row, 1)\n    ' + PUT.replace('tid', 'tid + row')
+BEYOND = {
+    'the next array': (OWN, PUT.replace('tid', 'tid + 1')),
+    'the next array, through a longer view': (OWN + LONGER, PUT.replace('first', 'longer').replace('tid', 'tid + 1')),
+    'the next array, at an index without a known range': (OWN, UNKNOWN),
+    # The simulator places arrays in the order they are made: FIRST is before the kernel's pool, `waits` 260 bytes in.
+    'a pool after the array': (IN_POOL.replace(FIRST_IN_POOL, 'pass'), PUT.replace('tid', 'tid + 67')),
+    'the next part of one pool': (IN_POOL, PUT.replace('tid', 'tid + 1')),
+}
+INSIDE = {'its own array': (OWN, PUT), 'its own part of a pool': (IN_POOL, PUT),
+          'its own array, through a longer view': (OWN + LONGER, PUT.replace('first', 'longer'))}
+
+
+def waits(arrays, store):
+    source = KERNEL.replace('STEP', WAIT.replace('ARRAYS', arrays).replace('STORE', store))
+    return source if 'first =' in source else source.replace('    pool =', f'    {FIRST}\n    pool =')
+
+
 EXCHANGE = ('txl.ptx.ld.shared.b16(unset, s.ptr_to([(tid + 1) % 64]))\n'
             'txl.ptx.st.shared.b16(s.ptr_to([tid]), unset)')
 # {defect: (step, the check that finds it, the kind of its finding)}: nothing wrong on zero inputs.
@@ -168,6 +203,23 @@ class DataDependenceTests(unittest.TestCase):
                 self.assertFalse(shown)
                 self.assertNotIn('Error', why)  # the analysis' own answer, not a fault
 
+    def test_a_store_past_its_shared_array_may_reach_every_other(self):
+        for cases, shown in ((BEYOND, False), (INSIDE, True)):
+            for name, step in cases.items():
+                with self.subTest(name):
+                    found = self.analyze(waits(*step))
+                    self.assertEqual(found[0], shown, found)
+
+    def test_a_load_past_its_shared_array_may_read_every_other(self):
+        # `mark`, right after `waits`, holds data.
+        step = (OWN + '\n    txl.ptx.st.shared.u32(mark.ptr_to([tid]), txl.cast(word, "uint32"))\n    txl.cuda.cta_sync()\n    '
+                'txl.ptx.ld.shared.u32(held, waits.ptr_to([INDEX]))\n    '
+                'txl.ptx.ld.global_.b16(word, B.ptr_to([txl.cast(held, "int32"), tid]))')
+        for index, shown in (('0', True), ('tid', False)):
+            with self.subTest(index):
+                found = self.analyze(KERNEL.replace('STEP', step.replace('INDEX', index)))
+                self.assertEqual(found[0], shown, found)
+
     def test_what_it_does_not_know_is_not_shown(self):
         import checker_compat
         with mock.patch.object(checker_compat, '_SYNC_CALLS', frozenset()):
@@ -201,6 +253,16 @@ class DataDependenceTests(unittest.TestCase):
                 self.assertIn(kind, {finding['kind'] for finding in after['report']['findings']})
                 self.assertEqual(after['report']['inputs'], "Checked with the public numsim case's values in A, B, C. "
                                  'With zeros in place of A, B, C the check found no defect.')
+
+    def test_a_race_behind_data_stored_past_its_shared_array_is_found(self):
+        self.path.write_text(waits(*BEYOND['the next array']))
+        with mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}):
+            with mock.patch.object(harness_check, 'data_independent', lambda func, given: (True, None)):
+                on_zeros = harness_check.check(self.path, 'racecheck')
+            self.assertEqual((on_zeros['status'], on_zeros['report']['verdict']), ('passed', 'review'))
+            result = harness_check.check(self.path, 'racecheck')
+        self.assertEqual(result['failure_kind'], 'checker_findings', result)
+        self.assertIn('data_race', {finding['kind'] for finding in result['report']['findings']})
 
     def test_the_second_run_has_the_lengths_the_first_passed_with(self):
         import tirx_harness

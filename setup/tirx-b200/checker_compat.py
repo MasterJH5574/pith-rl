@@ -7,6 +7,7 @@ original function. Unknown aliasing, effects and layouts remain unsupported.
 import hashlib
 import itertools
 import json
+import math
 import re
 import time
 
@@ -2264,7 +2265,8 @@ def reduced_function(func, grid, reps):
 # - Memory: one label set per object (a buffer, a shared allocation with all views of it, a register
 #   array). A store adds to the whole object. An address that derives from no known object may be in any.
 #   Kernels keep the address of their tensor memory in the same shared allocation as their data, so an
-#   access to shared memory whose byte range is known (place) counts for these bytes only.
+#   access to shared memory whose byte range is known (place) counts for these bytes only. All shared
+#   allocations lie next to each other: an access that may leave its own can touch any of them (reached).
 # - PTX calls: decoded with TVM's own instruction table, which says which operands an instruction
 #   writes. _DATA_OPERANDS names the only operands of a memory or collective operation that may be data.
 # - Implicit flow: a value written under a DATA condition is DATA. Such a branch may only touch registers
@@ -2380,6 +2382,7 @@ class _DataFlow:
         self.places = {}      # pointer Var -> place() of its value
         self.bounds = {}      # integer node or Var -> (lo, hi) over all threads and iterations, or None
         self.boxes = {}       # tensor map Var -> the bytes of its largest box, or None
+        self.shared = {}      # shared allocation Var -> its bytes, or None
         self.lets, self.loops, self.stored = {}, {}, {}  # Var -> its value; its loop; {store: value} (or bounds)
         self.calls = {}       # PTX call -> its decoded operands
         self.set = set()      # (register array, index) that certainly holds a value here
@@ -2403,7 +2406,7 @@ class _DataFlow:
         from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
         from tirx_harness.numsim.transpiler.ptx_dialect import PTX_SCHEMA_BY_OP_NAME
         written = set()  # register arrays an operation may write, or whose address is taken
-        self.threads, rings = None, []
+        self.threads, self.pool, rings = None, None, []
         for node in post_order_nodes(self.func.body):
             name = _cls(node)
             if name == 'Bind':
@@ -2414,8 +2417,10 @@ class _DataFlow:
                 self.stored.setdefault(_key(node.dest), {})[_key(node)] = node.value
             elif name == 'SeqStmt':
                 rings += [ring for pair in zip(node.seq, list(node.seq)[1:]) if (ring := self.ring(*pair))]
-            elif name == 'RegionStmt' and len(node.args) == 6 and all(_cls(a) == 'IntImm' for a in node.args):
-                self.threads = int(np.prod([int(a.value) for a in node.args[3:]]))
+            elif name == 'RegionStmt':
+                if len(node.args) == 6 and all(_cls(a) == 'IntImm' for a in node.args):
+                    self.threads = int(np.prod([int(a.value) for a in node.args[3:]]))
+                self.pool = dict(node.attrs or {}).get('cuda.smem_required')
             elif name == 'Call':
                 op = _op(node)
                 targets = [a for a in node.args if _cls(a) == 'Var' or op == 'tirx.address_of']
@@ -2613,6 +2618,8 @@ class _DataFlow:
             self.labels[k] = contents
             if not registers and k in self.lets:  # a shared allocation or a tensor map, no parameter
                 self.views[k] = k, 0, 0
+                if _op(self.lets[k]) == 'tirx.alloc_tensor':
+                    self.shared[k], self.changed = self.allocated(var), True  # accesses before it may reach it too
 
     def grow(self, k, labels, spread=None):
         table, at = (self.labels, k) if spread is None else (self.parts.setdefault(k, {}), spread)
@@ -2636,19 +2643,44 @@ class _DataFlow:
         found = [entry for label, entry in self.objects.items() if address & label]
         return found or list(self.objects.values())
 
-    def contents(self, address, spread=None):
+    def allocated(self, var):
+        """The bytes of a shared allocation, or None. The launch gives a pool's (txl.smem_pool), not its type."""
+        try:
+            shape, dtype, scope = _tensor_type(var)
+            if scope == 'shared.dyn':
+                return None if self.pool is None else int(self.pool)
+            layout = getattr(var.ty, 'layout', None)
+            count = math.prod(shape) if layout is None or layout.is_trivial() else _int(layout.span())
+            return count * _dtype_bytes(dtype)
+        except CtaRefuse:
+            return None
+
+    def reached(self, address, spread):
+        """[(object, its bytes (first, end) or None for all)] an access may touch.
+
+        The simulator keeps a CTA's shared allocations in one buffer and stops an access only when it touches none
+        of them. So one that is not shown to stay inside its own may touch every other."""
         if spread is not None:
-            return self.held(spread[0], spread[1:])
+            k, first, end = spread
+            size = self.shared.get(k)
+            if k not in self.shared or len(self.shared) == 1 or size is not None and 0 <= first and end <= size:
+                return [(k, (first, end))]
+            found = [k]
+        else:
+            found = [k for k, _ in self.of(address)]
+        if any(k in self.shared for k in found):
+            found += [k for k in self.shared if k not in found]
+        return [(k, None) for k in found]
+
+    def contents(self, address, spread=None):
         out = 0
-        for k, _ in self.of(address):
-            out |= self.held(k)
+        for k, part in self.reached(address, spread):
+            out |= self.held(k, part)
         return out
 
     def write(self, address, labels, spread=None):
-        if spread is not None:
-            return self.grow(spread[0], labels, spread[1:])
-        for k, _ in self.of(address):
-            self.grow(k, labels)
+        for k, part in self.reached(address, spread):
+            self.grow(k, labels, part)
 
     def mapped(self, tmap):
         """The address labels of the buffers behind a tensor map: what its descriptor was made from."""
