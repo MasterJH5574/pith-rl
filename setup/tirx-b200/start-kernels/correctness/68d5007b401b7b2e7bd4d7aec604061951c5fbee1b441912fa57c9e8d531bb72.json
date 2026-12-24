@@ -2,12 +2,12 @@
  "schema": 2,
  "sha256": "68d5007b401b7b2e7bd4d7aec604061951c5fbee1b441912fa57c9e8d531bb72",
  "task_id": "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2",
- "checked_at": "2026-12-23T08:49:32Z",
+ "checked_at": "2026-12-24T07:56:59Z",
  "evaluator": {
   "image": "b805579ab63d8196e19b68eee50ce51177e66b1e5349e91fad147e0c6d66331f",
-  "judge_files": "a4be40dd71095ee57b84b21a6de5eb42fec33b9e32123674e7ffc8f33b84b92b",
+  "judge_files": "90e2aae9022702cc48af8c487e5b6305871ea43573b814f857cd7fcb17d9ab1a",
   "judge": "d906edaba3791d39abc32d6ea074b623f93e6bce652eb103ba079847d7cf2068",
-  "gate_files": "b8c1b81151fa844bf8167cbbe88e4784b90b7a65ba95a7839a31cc8b18a6ae77"
+  "gate_files": "f67eb0ee59e92ecc7877b6f0939241024e8fe3b4901d950889a7b9a14821c816"
  },
  "large_compile": false,
  "report": {
@@ -18,7 +18,7 @@
   "failure_kind": null,
   "evaluated_by": "gpu",
   "cpu_gate_time": {
-   "seconds": 140.9,
+   "seconds": 249.5,
    "limit_seconds": 600
   },
   "cpu_checks": {

@@ -1,0 +1,43 @@
+{
+ "schema": 2,
+ "sha256": "03325cde209fb79aa78c273212dec4d20af4c6ac6d7a71691e88950ce875d5bb",
+ "task_id": "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1",
+ "checked_at": "2026-12-24T07:43:43Z",
+ "evaluator": {
+  "image": "b805579ab63d8196e19b68eee50ce51177e66b1e5349e91fad147e0c6d66331f",
+  "judge_files": "3d5171e17b29124febc63f455c14f56a05e8982a212255b5ba658e7e114f71a9",
+  "judge": "d906edaba3791d39abc32d6ea074b623f93e6bce652eb103ba079847d7cf2068",
+  "gate_files": "f67eb0ee59e92ecc7877b6f0939241024e8fe3b4901d950889a7b9a14821c816"
+ },
+ "large_compile": false,
+ "report": {
+  "compiled": true,
+  "correct": true,
+  "eligible": true,
+  "numerically_correct": true,
+  "failure_kind": null,
+  "evaluated_by": "gpu",
+  "cpu_gate_time": {
+   "seconds": 122.9,
+   "limit_seconds": 600
+  },
+  "cpu_checks": {
+   "synccheck": {
+    "status": "passed",
+    "failure_kind": null,
+    "report": {
+     "verdict": "clean",
+     "findings_total": 0
+    }
+   },
+   "racecheck": {
+    "status": "passed",
+    "failure_kind": null,
+    "report": {
+     "verdict": "clean",
+     "findings_total": 0
+    }
+   }
+  }
+ }
+}
