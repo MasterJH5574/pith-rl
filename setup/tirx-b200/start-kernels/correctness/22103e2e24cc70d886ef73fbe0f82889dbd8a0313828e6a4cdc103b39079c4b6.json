@@ -1,0 +1,43 @@
+{
+ "schema": 2,
+ "sha256": "22103e2e24cc70d886ef73fbe0f82889dbd8a0313828e6a4cdc103b39079c4b6",
+ "task_id": "top_k_top_p_fp32_b200_64_32000_v1",
+ "checked_at": "2026-12-24T18:40:40Z",
+ "evaluator": {
+  "image": "2128896a9d8d886909fb6cc29cb25d9db7c53ea72d7a5f6633752044cf1710b4",
+  "judge_files": "4caa33ddb9f03ef1ca4a7f93aed2801629d9830d165f46066892e2030ea8b4d3",
+  "judge": "d906edaba3791d39abc32d6ea074b623f93e6bce652eb103ba079847d7cf2068",
+  "gate_files": "ac67b85005ffdd0a438d536ee4f7cb79afc6878cb25faf2432a72fd1fb5f1ff3"
+ },
+ "large_compile": false,
+ "report": {
+  "compiled": true,
+  "correct": true,
+  "eligible": true,
+  "numerically_correct": true,
+  "failure_kind": null,
+  "evaluated_by": "gpu",
+  "cpu_gate_time": {
+   "seconds": 179.9,
+   "limit_seconds": 600
+  },
+  "cpu_checks": {
+   "synccheck": {
+    "status": "passed",
+    "failure_kind": null,
+    "report": {
+     "verdict": "clean",
+     "findings_total": 0
+    }
+   },
+   "racecheck": {
+    "status": "passed",
+    "failure_kind": null,
+    "report": {
+     "verdict": "clean",
+     "findings_total": 0
+    }
+   }
+  }
+ }
+}
