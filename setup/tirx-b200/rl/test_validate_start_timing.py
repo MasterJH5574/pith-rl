@@ -38,7 +38,7 @@ class ValidateStartTimingTests(unittest.TestCase):
                 mock.patch.object(validate, 'program', lambda variant, only: (variant.id, only)), \
                 mock.patch.object(validate, 'rollout_waiting', return_value=(0,)), \
                 mock.patch.object(validate.time, 'sleep'), mock.patch.dict('os.environ', TIRX_KCORAL_URL='url'), \
-                mock.patch('sys.argv', ['x', str(self.output), *arguments]), contextlib.redirect_stdout(printed):
+                mock.patch('sys.argv', ['x', str(self.output), '--rollout-runtime', 'unused', *arguments]), contextlib.redirect_stdout(printed):
             try:
                 message = validate.main()
             except SystemExit as error:

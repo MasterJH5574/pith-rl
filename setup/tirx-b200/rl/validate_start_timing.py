@@ -131,7 +131,8 @@ def main():
     parser.add_argument('--gap', type=float, default=30)
     parser.add_argument('--max-waiting', type=int, default=2)
     parser.add_argument('--tolerance', type=float, default=.02)
-    parser.add_argument('--rollout-runtime', default='/mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/runtime')
+    parser.add_argument('--rollout-runtime', default=os.environ.get('TIRX_ROLLOUT_RUNTIME'),
+                        help="the rollouts' workspace/runtime, whose waiting requests go first (TIRX_ROLLOUT_RUNTIME)")
     parser.add_argument('--plan', action='store_true', help='print what is left to send and stop')
     args = parser.parse_args()
     picked = chosen(args.names)  # refuse a wrong name before any request
@@ -145,6 +146,8 @@ def main():
           f'{max(0, len(left) - 1) * args.gap / 60:.0f} min: ' + ', '.join(v.id for v in picked), flush=True)
     if args.plan:
         return
+    if not args.rollout_runtime:
+        parser.error("name the rollouts' runtime directory: --rollout-runtime or TIRX_ROLLOUT_RUNTIME")
     args.output.mkdir(parents=True, exist_ok=True)
     for number, (variant, pair, timing_only) in enumerate(left):
         time.sleep(args.gap if number else 0)
