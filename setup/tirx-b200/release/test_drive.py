@@ -96,6 +96,12 @@ class Drive(unittest.TestCase):
         self.rows({'name': 'a'}); d = self.root / 'results/a/k/try-01'; d.mkdir(parents=True); d.chmod(0o555)
         code, log = self.drive(); assert code == 1 and self.there() == [] and 'NOT COPIED' in log, log
 
+    def test_rows_wait_for_the_result_that_has_them(self):
+        spool, shared = self.root / 's', self.root / 'results'; own = spool / 'a/k'; (own / 'kept').mkdir(parents=True); (own / 'try-02').mkdir(); (own / 'kept/x.json').write_text('[]'); (own / 'try-02/log').write_text('l'); (own / 'try-02.json').write_text('{}')
+        (shared / 'a/k/kept').mkdir(parents=True); (shared / 'a/k/kept/x.json').write_text('[1, 2]'); (shared / 'a/k/try-02').mkdir(); (shared / 'a/k/try-02').chmod(0o555)
+        assert len(collect.collect(spool, shared)) == 3 and (shared / 'a/k/kept/x.json').read_text() == '[1, 2]' and not (shared / 'a/k/try-02.json').exists()
+        (shared / 'a/k/try-02').chmod(0o755); assert collect.collect(spool, shared) == [] and (shared / 'a/k/kept/x.json').read_text() == '[]' and (shared / 'a/k/try-02.json').is_file()
+
     def test_a_killed_driver_copies_and_says_so(self):
         self.rows({'name': 'a'}, {'name': 'long'}); (self.root / 'act').write_text('[[ $1 == a ]] || sleep 300\n')
 

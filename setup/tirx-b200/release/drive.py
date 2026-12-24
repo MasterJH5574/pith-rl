@@ -116,7 +116,7 @@ def run(nodes, running):
                 failed.append(r['name'])
                 halt = halt or not a.keep_going  # what runs may end, nothing new starts
         for r in list(todo):
-            if halt: break
+            if halt or stop: break
             if until and time.time() + (10 if r.get('resumes') else r['minutes']) * 60 > until - COPY - END: todo.remove(r); late.append(r['name']); continue
             if running and min(x[0]['tier'] for x in running) < r['tier'] and not a.keep_going: break  # the short, telling ones first
             node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
