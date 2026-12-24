@@ -75,6 +75,7 @@ class SelectionContract(OracleContract):
 
 class MoeRoutingTests(SelectionContract, unittest.TestCase):
     TASK = 'moe_routing'
+    ACTIVE = True
     DROPPED = 'best_experts_in_dropped_groups'
     REJECTED = {
         'groups_ignored': ({'groups': 'ignored'}, [DROPPED, 'random']),

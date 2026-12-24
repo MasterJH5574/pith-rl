@@ -804,6 +804,20 @@
         "cupti",
         "cupti"
       ]
+    },
+    "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {
+      "reference_ms": 0.07832,
+      "worker": "moe_routing_worker.py",
+      "worker_sha256": "6af814b38c7de1931581e50be576331544c57d4eec42e783d7c75874c712d45c",
+      "reference_sha256": "646863568b99292b5eb7968f2f50ac1e22af4ac7bfdd53b4efcfb04a9abfdfa0",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
@@ -816,11 +830,6 @@
       "worker": "top_k_top_p_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh top_k_top_p (control rl/controls/top_k_top_p.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {
-      "worker": "moe_routing_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh moe_routing (control rl/controls/moe_routing.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
       "worker": "gemm_2048_worker.py",

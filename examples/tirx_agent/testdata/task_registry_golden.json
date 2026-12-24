@@ -306,6 +306,12 @@
    "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
    "d4c3196591b0d6912a6de297c956951afa3cc2b5d3adb3d15d0fef3fb492fdf6"
   ],
+  "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": [
+   0.07832,
+   "moe_routing_worker.py",
+   "6af814b38c7de1931581e50be576331544c57d4eec42e783d7c75874c712d45c",
+   "646863568b99292b5eb7968f2f50ac1e22af4ac7bfdd53b4efcfb04a9abfdfa0"
+  ],
   "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": [
    0.037328,
    "mxfp8_gemm_worker.py",
@@ -409,6 +415,7 @@
   "grouped_gemm": "91564aceed94793d2cc2c68a96f142056787606944d4b830441a918da6f1804e",
   "kda_decode": "131b10d82e3e7389ea9e96ac2823fe7680aa8a6fb08de10d92598b42f7307d12",
   "kda_prefill": "0d9d1a5e845652c8aa9e8b431c6d4dbac2e97857a04c280dc3541843ffedaf08",
+  "moe_routing": "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98",
   "mxfp8_gemm": "0fb8656056aa84d55948c7ed8ea1568a299944df4d69b324484f912e476344c0",
   "mxfp8_quantize": "d20d1aebd5790144654b1823302517252fd48f490d2378b22d99d167de4b098e",
   "nvfp4_gemm": "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b",
@@ -443,6 +450,7 @@
   "grouped_gemm": "grouped_gemm_bf16_b200_4_4096_2048_2048_v2",
   "kda_decode": "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill": "kda_prefill_fp32_b200_3_4096_16_128_v2",
+  "moe_routing": "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
   "mxfp8_gemm": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
   "mxfp8_quantize": "mxfp8_quantize_bf16_b200_2048_4096_v3",
   "nvfp4_gemm": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
@@ -494,6 +502,7 @@
   "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill_fp32_b200_3_4096_16_128_v1",
   "kda_prefill_fp32_b200_3_4096_16_128_v2",
+  "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
   "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
   "mxfp8_quantize_bf16_b200_2048_4096_v2",
   "mxfp8_quantize_bf16_b200_2048_4096_v3",
@@ -623,7 +632,8 @@
   "131b10d82e3e7389ea9e96ac2823fe7680aa8a6fb08de10d92598b42f7307d12",
   "0d9d1a5e845652c8aa9e8b431c6d4dbac2e97857a04c280dc3541843ffedaf08",
   "0fb8656056aa84d55948c7ed8ea1568a299944df4d69b324484f912e476344c0",
-  "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b"
+  "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b",
+  "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98"
  ],
  "task_prompt_errors": {
   "(1024, 48, 1, 'attention')": "ValueError",
