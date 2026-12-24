@@ -30,10 +30,26 @@ class ValidateTests(unittest.TestCase):
         good.update({name: end(False, False) for name in self.script.BOTH_FAIL})
         problem = self.script.fault_problem
         self.assertIsNone(problem(good))
-        self.assertIsNone(problem({**good, '700 MiB free': end(False, True), 'busy': end(False, True)}))
+        self.assertIsNone(problem({**good, '600 MiB free': end(False, False), '1000 MiB free': end(False, True), 'busy': end(False, True)}))
         for name, ends in (('no device', end(False, True)), ('4 MiB free', end(True, True)), ('busy', end(True, False)),
-                           ('healthy', end(False, True)), ('busy', {'not made': 'x'}), ('4 MiB free', None)):
+                           ('healthy', end(False, True)), ('busy', {'not made': 'x'}), ('4 MiB free', {'not made': {'free_mib': 9}}), ('4 MiB free', None)):
             self.assertIn(name, problem({**good, name: ends}) or '')
+
+    def test_a_fault_that_does_not_prove_itself_has_no_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory, 'stub.py')
+            for answers, second, made in (
+                    ([True, True], {'error': 'cuDevicePrimaryCtxRetain: CUDA_ERROR_OUT_OF_MEMORY (2)'}, True),
+                    ([True, True], {'free_mib': 5}, True), ([True, True], {'free_mib': 90000}, False),
+                    ([True, True], {'error': 'cuInit: CUDA_ERROR_NO_DEVICE (100)'}, False),
+                    ([False], {'free_mib': 5}, False), ([True, False], {'free_mib': 5}, False), ([], {'free_mib': 5}, False)):
+                stub.write_text(f'import json, sys\nfor ok in {answers}:\n    sys.stdin.readline()\n'
+                                '    print(json.dumps({"proved": ok}), flush=True)\n')
+                with self.subTest(answers=answers, second=second), mock.patch.object(self.script, '__file__', str(stub)), \
+                        mock.patch.object(self.script, 'second_process', lambda: dict(second)), \
+                        mock.patch.object(self.script, 'checks', lambda: {'quick': {}, 'full': {}}):
+                    ends = self.script.under('memory', 4)
+                    self.assertEqual(('quick' in ends, 'not made' in ends), (made, not made), ends)
 
     def test_the_requests_and_the_summary(self):
         try:

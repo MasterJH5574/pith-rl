@@ -4,8 +4,13 @@
   before, and after it (run_kernel.show_later). The text, exit code and arrays must be the same. In one pair the
   expression runs into the time limit, set to 20 s for that pair: there the old text blames the kernel and the new one does not;
 - faults, two requests: the quick GPU check (gpu_check.py) and the full one (run_kernel.py --stage canary), one after the
-  other, on a healthy GPU and under faults that end by themselves. The quick check must never pass where the full one
-  fails, and both must fail without a device and without free memory.
+  other, on a healthy GPU and under faults that end by themselves. The claim is that the quick check catches what the full
+  one catches: it must never pass where the full one fails, and both must fail without a device and without free memory.
+  Each fault proves itself before and after the checks, or its state has no result.
+  A check is a new process with a context of its own, so of the faults that can be made on a sound GPU it can see only a
+  missing device and too little free memory. The GPU shares its time between processes, and a crash ends only its own
+  context: 'busy' and 'crashed' are here to show that they stop neither check. A launch that hangs, fails or computes
+  wrongly in the check's own process cannot be made here; test_gpu_check.py covers those ends with a stub of the driver.
 
 usage: TIRX_KCORAL_URL=... TIRX_RL_RUNTIME=... validate_lease_trim.py [--dry] OUTPUT_DIR
 Each request leaves OUTPUT_DIR/done/NAME.json, and one that has it is not sent again: after an outage the same command goes
@@ -33,10 +38,12 @@ CASES = {
     'time-limit': [*SET, '--show', 'sum(i for i in range(10**11))'],
 }
 SHORT = 'RUN_SECONDS = 20 '
-# {request: [(state, fault, its amount)]}: each request stays far under a run's 90 seconds.
-FAULTS = {'faults-memory': [('healthy', None, 0), ('no device', None, 0), ('4 MiB free', 'memory', 4)],
-          'faults-launch': [('700 MiB free', 'memory', 700), ('busy', 'busy', 12), ('after a crash, process alive', 'crashed', 0),
-                            ('healthy again', None, 0)]}
+# {request: [(state, fault, its amount)]}: each request stays far under a run's 90 seconds. The amounts of memory go up
+# through the quick check's own need (1 GiB) and what a context takes.
+FAULTS = {'faults-memory': [('no device', None, 0), *((f'{mib} MiB free', 'memory', mib) for mib in (4, 600, 1000, 1500))],
+          'faults-launch': [('healthy', None, 0), ('2500 MiB free', 'memory', 2500), ('busy', 'busy', 14),
+                            ('after a crash, process alive', 'crashed', 0), ('healthy again', None, 0)]}
+MARGIN = 64  # MiB: how far the measured free memory may be over the amount asked for
 BOTH_FAIL, BOTH_PASS = ('no device', '4 MiB free'), ('healthy', 'healthy again')
 SPIN = b'''
 .version 7.0
@@ -64,19 +71,56 @@ again:
 \x00'''
 
 
-def fault(kind, amount):
-    """In a process of its own: bring the GPU into a state, say so, and end when the parent closes stdin."""
+class Allocation(ctypes.Structure):
+    """CUmemAllocationProp."""
+    _fields_ = [('type', ctypes.c_int), ('handles', ctypes.c_int), ('location', ctypes.c_int), ('device', ctypes.c_int),
+                ('win32', ctypes.c_void_p), ('compression', ctypes.c_ubyte), ('rdma', ctypes.c_ubyte), ('usage', ctypes.c_ushort),
+                ('reserved', ctypes.c_ubyte * 4)]
+
+
+def driver():
+    """(the CUDA driver, a call that ends this process with the error of one that fails, the error's name)."""
     cuda = ctypes.CDLL('libcuda.so.1')
+
+    def error(code):
+        text = ctypes.c_char_p()
+        cuda.cuGetErrorName(code, ctypes.byref(text))
+        return f'{(text.value or b"").decode()} ({code})'
 
     def call(name, *args):
         code = getattr(cuda, name)(*args)
         if code:
-            raise SystemExit(f'{name}: {code}')
-    device, context, module = ctypes.c_int(), ctypes.c_void_p(), ctypes.c_void_p()
+            print(json.dumps({'error': f'{name}: {error(code)}'}), flush=True)
+            os._exit(1)
+    return cuda, call, error
+
+
+def context(call):
+    device, made = ctypes.c_int(), ctypes.c_void_p()
     call('cuInit', 0)
     call('cuDeviceGet', ctypes.byref(device), 0)
-    call('cuDevicePrimaryCtxRetain', ctypes.byref(context), device)
-    call('cuCtxSetCurrent', context)
+    call('cuDevicePrimaryCtxRetain', ctypes.byref(made), device)
+    call('cuCtxSetCurrent', made)
+
+
+def free_mib(call):
+    free, total = ctypes.c_size_t(), ctypes.c_size_t()
+    call('cuMemGetInfo_v2', ctypes.byref(free), ctypes.byref(total))
+    return free.value >> 20
+
+
+def probe():
+    """The free memory that a process with a context of its own sees, or the call that failed."""
+    call = driver()[1]
+    context(call)
+    print(json.dumps({'free_mib': free_mib(call)}))
+
+
+def fault(kind, amount):
+    """In a process of its own: bring the GPU into a state, and for each line on stdin print what proves it now."""
+    cuda, call, error = driver()
+    context(call)
+    module = ctypes.c_void_p()
     call('cuModuleLoadData', ctypes.byref(module), SPIN)
 
     def launch(name, blocks, threads, *values):
@@ -85,23 +129,41 @@ def fault(kind, amount):
         params = (ctypes.c_void_p * max(1, len(values)))(*(ctypes.addressof(v) for v in values))
         call('cuLaunchKernel', function, blocks, 1, 1, threads, 1, 1, 0, None, params, None)
     if kind == 'memory':  # all but `amount` MiB
-        free, total, pointer, step = ctypes.c_size_t(), ctypes.c_size_t(), ctypes.c_uint64(), 1 << 30
-        while step >= 1 << 20:
-            call('cuMemGetInfo_v2', ctypes.byref(free), ctypes.byref(total))
-            if free.value - (amount << 20) < step or cuda.cuMemAlloc_v2(ctypes.byref(pointer), ctypes.c_size_t(step)):
+        # Not cuMemAlloc: it maps the memory, and a sandbox's process may map only 32 GiB (prlimit --as).
+        wanted, step, failed, held = Allocation(type=1, location=1), 1 << 30, None, 0
+        while step >= 2 << 20:
+            if (free_mib(call) - amount) << 20 < step:
                 step >>= 1
+                continue
+            code = cuda.cuMemCreate(ctypes.byref(ctypes.c_uint64()), ctypes.c_size_t(step), ctypes.byref(wanted),
+                                    ctypes.c_ulonglong(0))
+            if code:
+                failed = failed or f'{error(code)} for {step >> 20} MiB with {free_mib(call)} MiB free'
+                step >>= 1
+            else:
+                held += step >> 20
+
+        def proof():
+            free = free_mib(call)
+            return {'proved': free <= amount + MARGIN, 'free_mib': free, 'held_mib': held, 'first_failed_allocation': failed}
     elif kind == 'busy':  # every SM, for `amount` seconds
         pointer, at = ctypes.c_uint64(), ctypes.c_uint64()
         call('cuMemAlloc_v2', ctypes.byref(pointer), ctypes.c_size_t(8))
         launch(b'now', 1, 1, pointer)
         call('cuMemcpyDtoH_v2', ctypes.byref(at), pointer, ctypes.c_size_t(8))
         launch(b'spin', 8192, 256, ctypes.c_uint64(at.value + int(amount * 1e9)))
-    elif kind == 'crashed':
+
+        def proof():
+            code = cuda.cuStreamQuery(None)
+            return {'proved': code == 600, 'launch': error(code)}  # CUDA_ERROR_NOT_READY: still running
+    else:
         launch(b'bad', 1, 1)
-        if not cuda.cuCtxSynchronize():
-            raise SystemExit('the bad store did not fail')
-    print('there', flush=True)
-    sys.stdin.read()
+        code = cuda.cuCtxSynchronize()
+
+        def proof():
+            return {'proved': code != 0, 'launch': error(code)}
+    for _ in sys.stdin:
+        print(json.dumps(proof()), flush=True)
     os._exit(0)
 
 
@@ -122,17 +184,42 @@ def checks(env=None):
     return found
 
 
+def second_process():
+    done = subprocess.run([sys.executable, __file__, '--probe'], capture_output=True, text=True, timeout=10)
+    lines = done.stdout.splitlines()
+    return json.loads(lines[-1]) if lines else {'error': done.stderr[-300:]}
+
+
+def under(kind, amount):
+    """The checks' ends under a fault that is there before and after them, else only {'not made': why}."""
+    with subprocess.Popen([sys.executable, __file__, '--fault', kind, str(amount)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+        def proof():
+            try:
+                proc.stdin.write('?\n')
+                proc.stdin.flush()
+            except OSError:
+                pass  # it has ended: its last line says why
+            line = proc.stdout.readline()
+            found = json.loads(line) if line.startswith('{') else {'error': line.strip() or 'no answer'}
+            if kind == 'memory' and found.get('proved'):
+                found['second_process'] = other = second_process()
+                found['proved'] = 'OUT_OF_MEMORY' in other.get('error', '') or other.get('free_mib', 1 << 40) <= amount + MARGIN
+            return found
+        try:
+            before = proof()
+            if not before.get('proved'):
+                return {'not made': before}
+            ends, after = checks(), proof()
+            return {**ends, 'before': before, 'after': after} if after.get('proved') else {'not made': {'before': before, 'after': after}}
+        finally:
+            proc.kill()
+
+
 def faults(request):
     """One line per state as it is known, so that a limit loses only the rest."""
     for name, kind, amount in FAULTS[request]:
-        if kind is None:
-            ends = checks({'CUDA_VISIBLE_DEVICES': ''} if name == 'no device' else None)
-        else:
-            with subprocess.Popen([sys.executable, __file__, '--fault', kind, str(amount)], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
-                said = proc.stdout.readline().strip()
-                ends = checks() if said == 'there' else {'not made': said}
-                proc.kill()
+        ends = under(kind, amount) if kind else checks({'CUDA_VISIBLE_DEVICES': ''} if name == 'no device' else None)
         print(json.dumps({'state': name, **ends}), flush=True)
 
 
@@ -164,7 +251,7 @@ def fault_problem(states):
     for name, _, _ in (state for request in FAULTS.values() for state in request):
         ends = states.get(name) or {}
         if 'quick' not in ends:
-            return f'{name}: no result'
+            return f'{name}: ' + (f'not made: {json.dumps(ends["not made"])}' if 'not made' in ends else 'no result')
         ok = ends['quick']['ok'], ends['full']['ok']
         if ok == (True, False):
             return f'{name}: only the full check failed'
@@ -260,8 +347,12 @@ async def send(output, dry=False):
             summary['text'][name] = text_problem(name, *sides, gpu_run.EXPRESSIONS_STOPPED) or 'ok'
             summary['lease_ms'][name] = [side['lease_ms'] for side in sides]
     states = {name: ends for request in FAULTS for name, ends in found.get(request, {}).get('states', {}).items()}
-    summary['checks'] = {name: {check: [end['ok'], end['seconds']] for check, end in ends.items()} if 'quick' in ends else ends
-                         for name, ends in states.items()}
+    checked = {name: ends for name, ends in states.items() if 'quick' in ends}
+    summary['checks'] = {name: {check: [ends[check]['ok'], ends[check]['seconds']] for check in ('quick', 'full')}
+                         for name, ends in checked.items()}
+    summary['fault_proofs'] = {name: {key: ends[key] for key in ('before', 'after', 'not made') if key in ends}
+                               for name, ends in states.items() if set(ends) - {'quick', 'full'}}
+    summary['full_check_failed_in'] = [name for name, ends in checked.items() if not ends['full']['ok']]
     summary['same_text'] = len(summary['text']) == len(CASES) and set(summary['text'].values()) == {'ok'}
     problem = fault_problem(states)
     summary['faults_caught'] = problem is None
@@ -275,6 +366,8 @@ async def send(output, dry=False):
 def main(argv):
     if argv[:1] == ['--fault']:
         return fault(argv[1], int(argv[2]))
+    if argv == ['--probe']:
+        return probe()
     if argv[:1] == ['--inside']:
         return faults(argv[1])
     dry = argv[:1] == ['--dry']
