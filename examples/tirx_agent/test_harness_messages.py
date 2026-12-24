@@ -1850,5 +1850,49 @@ class ShuffleWarningTests(HarnessTool):
             self.assertNotIn('warnings', gate)
 
 
+class SameValueNoteTests(HarnessTool):
+    """racecheck's note that its verdict leaves its same-value writes open, once settle() has run the second check."""
+    NOTE = 'This verdict does not cover unordered writes to one address that stored equal values on these inputs.'
+
+    def settled(self, *reports, data=True):
+        """settle's report of a kernel whose racecheck runs report these, in order."""
+        side = {'operation': {'kernel_index': 0, 'source_op_id': 1, 'global_warp_id': 0}, 'space': 'global'}
+        write = {'message': 'the two writes store the same value', 'prior': side, 'current': side}
+        runs = iter([{'findings': [], 'note': self.NOTE, 'native': {'same_value_writes': [write]}, **r} for r in reports])
+        zeros = {'X': bytearray(4)}
+        values = ({'X': bytearray(b'data')}, 'random values') if data else ({}, None)
+        with self.tool() as harness, mock.patch.multiple(
+                harness, control_input_runs=lambda *_: [(zeros, None)], data_inputs=lambda *_: values,
+                data_independent=lambda *_: (False, None)), \
+                mock.patch.dict(sys.modules, tirx_harness=types.SimpleNamespace(
+                    racecheck=lambda *_: types.SimpleNamespace(to_dict=lambda: next(runs)))):
+            report = harness.settle('racecheck', None, None, None, zeros, None)
+        self.assertEqual(list(runs), [])
+        return report
+
+    def test_the_note_goes_once_the_writes_are_settled(self):
+        review = {'verdict': 'review', 'findings': [{'status': 'review', 'kind': 'uninitialized_read', 'message': 'm'}]}
+        for first in ({'verdict': 'clean'}, review):
+            report = self.settled(first, {'verdict': 'clean'})
+            self.assertEqual((report['verdict'], 'note' in report), (first['verdict'], False))
+            self.assertTrue(report['native']['same_value_writes'])  # still listed
+
+    def test_the_note_goes_when_they_are_races(self):
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'the two writes store different values'}
+        for name, reports, options in (
+                ('the second run finds them', [{'verdict': 'clean'}, {'verdict': 'error', 'findings': [race]}], {}),
+                ('the second run does not make them', [{'verdict': 'clean'}, {'verdict': 'clean', 'native': {}}], {}),
+                ('no data tells', [{'verdict': 'clean'}], {'data': False})):
+            with self.subTest(name):
+                report = self.settled(*reports, **options)
+                self.assertEqual((report['verdict'], report['findings'][0]['kind'], 'note' in report), ('error', 'data_race', False))
+
+    def test_the_note_stays_while_they_are_open(self):
+        stopped = {'verdict': 'incomplete', 'findings': []}
+        for name, reports in (('the first run stopped', [stopped]), ('the second run stopped', [{'verdict': 'clean'}, stopped])):
+            with self.subTest(name):
+                self.assertEqual(self.settled(*reports)['note'], self.NOTE)
+
+
 if __name__ == '__main__':
     unittest.main()

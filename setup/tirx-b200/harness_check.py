@@ -2112,6 +2112,12 @@ def write_site(write):
             operations[0]['global_warp_id'] == operations[1]['global_warp_id'])
 
 
+def without_note(report):
+    """The report without racecheck's `note`, which says that its verdict leaves its same-value writes open: for a verdict
+    that covers them (settle)."""
+    return {key: value for key, value in report.items() if key != 'note'}
+
+
 def with_races(report, writes, first, why):
     """The report with these same-value writes as the races they are unless their values are always equal."""
     races = [{'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': {
@@ -2121,7 +2127,7 @@ def with_races(report, writes, first, why):
     if isinstance(report.get('findings_total'), int):
         counts['findings_total'] = total = report['findings_total'] + len(races)
     # The summary in the checker's own words (checker_report.to_dict): the first run's said that it was clean.
-    return {**report, 'verdict': 'error', 'findings': findings, **counts,
+    return {**without_note(report), 'verdict': 'error', 'findings': findings, **counts,
             'summary': f"racecheck ERROR ({total} findings, native execution)",
             'inputs': SAME_VALUE_KEPT.format(first=first, why=why)}
 
@@ -2189,7 +2195,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     stopped = second.get('verdict') == 'error' and second.get('findings') and all(
         finding_class(finding) == 'unproven' for finding in second['findings'])
     if not passes(second) and not (writes and stopped):
-        return {**second, 'inputs': said}
+        found = any(proven_defect(finding) for finding in second.get('findings') or [])
+        return {**(without_note(second) if found else second), 'inputs': said}
     if second.get('verdict') not in ('clean', 'review'):
         left = writes
     elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
@@ -2204,8 +2211,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}
         if 'same_value_writes' in (second.get('native') or {}):
             native['same_value_writes'] = second['native']['same_value_writes']
-        return {**report, 'native': native, 'inputs': said}
-    return {**second, 'inputs': said}
+        return {**without_note(report), 'native': native, 'inputs': said}
+    return {**without_note(second), 'inputs': said}
 
 
 def with_checked_inputs(result, exc):
