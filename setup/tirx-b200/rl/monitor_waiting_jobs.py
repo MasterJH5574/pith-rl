@@ -17,11 +17,9 @@ TASKS = [
     ('PithTrain full 27B checkpoint diagnostic', 'pithtrain-checkpoint', 'pith-train/qwen38-checkpoint'),
     ('Upstream harness timing and scoring', 'harness-timing', 'pith-rl/harness-validation'),
     ('Graph timing diagnostic (not training)', 'graph-timing', 'pith-rl/graph-output-validation'),
-    ('CPU worker scheduling repair', 'worker-scheduling', 'pith-rl/worker-scheduling'),
     ('Complete BF16 conversation and replay', 'contexts', 'pith-rl/tirx-contexts-smoke'),
     ('Native-FLA numerical replay', 'contexts-replay', 'pith-rl/tirx-contexts-replay-smoke'),
     ('PithTrain GPU validation', 'pithtrain-validation', 'pith-train/qwen38-gpu-validation'),
-    ('Twenty-episode group and one update', 'one-step', 'pith-rl/tirx-one-step'),
 ]
 
 
@@ -35,9 +33,6 @@ def launcher_alive(mode):
             continue
         if mode == 'graph-timing':
             if any(a.endswith(b'/watch_graph_timing.py') for a in args):
-                return True
-        elif mode == 'worker-scheduling':
-            if any(a.endswith(b'/watch_worker_scheduling.py') for a in args):
                 return True
         elif mode in ('pithtrain-validation', 'pithtrain-checkpoint'):
             if any(a.endswith(b'/defer_pithtrain_validation.py') for a in args):

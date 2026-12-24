@@ -66,9 +66,6 @@ report_failure() {
   if [[ -f "$TIRX_MEGATRON_SMOKE_OUTPUT/trainer-console.log" ]]; then
     tail -n 35 "$TIRX_MEGATRON_SMOKE_OUTPUT/trainer-console.log" >&2
   fi
-  if [[ -f "$TIRX_MEGATRON_SMOKE_OUTPUT/one-step-cli.log" ]]; then
-    tail -n 35 "$TIRX_MEGATRON_SMOKE_OUTPUT/one-step-cli.log" >&2
-  fi
   exit "$code"
 }
 trap report_failure ERR
@@ -100,9 +97,6 @@ if processes:
 print('Checkpoint verified; allocated GPU has no compute processes:', devices[0], flush=True)
 PY
 if [[ $smoke == contexts ]]; then
-  TIRX_RL_OUTPUT="$TIRX_MEGATRON_SMOKE_OUTPUT/one-step-cli" \
-    bash setup/tirx-b200/rl/megatron_env.sh bash setup/tirx-b200/rl/run_one_step.sh --check-only \
-    > "$TIRX_MEGATRON_SMOKE_OUTPUT/one-step-cli.log" 2>&1
   export TIRX_TRAINING_SLURM=1
   export TIRX_KCORAL_KEY="$RL_REPO/workspace/ssh/kcoral"
   export TIRX_KCORAL_KNOWN_HOSTS="$RL_REPO/workspace/ssh/known_hosts"

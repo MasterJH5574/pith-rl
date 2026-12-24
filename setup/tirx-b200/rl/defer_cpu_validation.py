@@ -117,7 +117,7 @@ def main():
     parser.add_argument('--queue-name', choices=('contexts',),
                         help='Track replay of an existing capture in its original contexts queue')
     parser.add_argument('--expected-allocation', help='Stop if this inspected allocation is replaced')
-    parser.add_argument('--mode', choices=('cpu', 'megatron', 'sglang', 'replay', 'contexts', 'contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode', 'optimizer', 'startup', 'one-step', 'one-step-pithtrain', 'async-pithtrain'), default='cpu')
+    parser.add_argument('--mode', choices=('cpu', 'megatron', 'sglang', 'replay', 'contexts', 'contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode', 'one-step-pithtrain', 'async-pithtrain'), default='cpu')
     parser.add_argument('--generation', help='Cluster generation.json path for frozen replay')
     parser.add_argument('--judge-preflight-status', help='CPU-only judge preflight exit-status.txt required before GPU reservation')
     parser.add_argument('--context-result', help='Passed cluster broad-replay result.json for the one-step run')
@@ -125,7 +125,6 @@ def main():
     parser.add_argument('--diagnostic-compaction-trigger', type=float)
     parser.add_argument('--diagnostic-token-budget', type=int)
     parser.add_argument('--diagnostic-max-turns', type=int)
-    parser.add_argument('--initial-recovery', action='store_true', help='Optimizer-only initial checkpoint save and fresh-process restore, with zero updates')
     parser.add_argument('--allow-spare-gpus', action='store_true',
         help='Allow unused capacity on the selected eight-GPU H200 node; still require assigned-device idleness')
     parser.add_argument('--node', help='Restrict the request and reservation check to one allocated node')
@@ -162,8 +161,6 @@ def main():
     mode = args.mode
     if args.queue_name and mode != 'contexts-replay':
         parser.error('--queue-name requires contexts-replay')
-    if args.initial_recovery and mode != 'optimizer':
-        parser.error('--initial-recovery requires optimizer mode')
     if args.diagnostic_compaction_trigger is not None and (mode != 'contexts' or not 0 < args.diagnostic_compaction_trigger < 1):
         parser.error('Diagnostic compaction trigger requires contexts and a fraction between zero and one')
     if args.diagnostic_token_budget is not None and (mode != 'contexts' or args.diagnostic_token_budget <= 0):
@@ -173,9 +170,9 @@ def main():
     if mode == 'replay' and not args.generation:
         parser.error('--generation is required for replay')
     pithtrain = mode in ('one-step-pithtrain', 'async-pithtrain')
-    if args.judge_preflight_status and mode not in ('one-step', 'one-step-pithtrain', 'async-pithtrain'):
+    if args.judge_preflight_status and not pithtrain:
         parser.error('--judge-preflight-status requires one-step')
-    if mode in ('one-step', 'one-step-pithtrain', 'async-pithtrain') and not args.context_result:
+    if pithtrain and not args.context_result:
         parser.error('--context-result is required for one-step')
     if pithtrain and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
         parser.error(f'{mode} requires --pithtrain-load and --nodes trainer,engines')
@@ -301,7 +298,7 @@ def main():
                 else:
                     blockers = gpu_blocking_steps(steps.stdout, args.verified_holder_step, args.node,
                         capacity=8 if args.allow_spare_gpus else None,
-                        required=8 if mode in ('one-step', 'startup') else 4 if mode in ('optimizer', 'contexts') else 1,
+                        required=4 if mode == 'contexts' else 1,
                         node_lists=node_lists)
                 if blockers:
                     state('WAITING_FOR_GPU_STEPS', allocation=allocation, blocking_steps=blockers)
@@ -331,20 +328,6 @@ def main():
                        ' --contexts' if mode == 'contexts' else
                        ' --' + mode + ' ' + shlex.quote(args.context_input)
                        if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') else ''))
-            if mode in ('one-step', 'startup', 'optimizer'):
-                # Node budget (128 CPUs, 1,575 GB): this step 32 CPUs / 1,100 GB leaves 96 CPUs and
-                # 474 GB for the rollout's sandbox steps: 24 at once with the config's sandbox_memory at 16g,
-                # 14 at 32 GB.
-                memory_gib = 1000 if mode == 'startup' else 1100
-                if mode == 'optimizer' and not args.initial_recovery:
-                    memory_gib = 512
-                command = (
-                    f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
-                    '--nodes=1 --ntasks=1 --cpus-per-task=32 --cpu-bind=cores '
-                    f'--gres=gpu:{4 if mode == "optimizer" else 8} --mem={memory_gib}G --time={120 if mode in ("startup", "optimizer") else 360}:00 '
-                    f'--job-name=pith-rl/tirx-{mode} '
-                    'bash pith-rl/tirx-rl-integration/setup/tirx-b200/rl/cluster_one_step.sh '
-                    + ('--startup-only' if mode == 'startup' else '--optimizer-only' if mode == 'optimizer' else shlex.quote(args.context_result)))
             if pithtrain:
                 command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
                     args.pithtrain_load, args.steps, args.save_every, args.prompt_data,
@@ -352,8 +335,6 @@ def main():
                     args.rl_config, args.checkout, args.executor, args.wandb_name, args.pithtrain_src)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
-            if args.initial_recovery:
-                command = 'TIRX_INITIAL_RECOVERY=1 ' + command
             if args.diagnostic_compaction_trigger is not None:
                 command = f'TIRX_DIAGNOSTIC_COMPACTION_TRIGGER={args.diagnostic_compaction_trigger} ' + command
             if args.diagnostic_token_budget is not None:

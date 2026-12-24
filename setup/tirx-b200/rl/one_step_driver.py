@@ -1,4 +1,4 @@
-"""Own an isolated Ray session and run the existing train loop: one update (run_one_step*.sh), or
+"""Own an isolated Ray session and run the existing train loop: one update (run_one_step_pithtrain.sh), or
 TIRX_ASYNC_STEPS asynchronous updates (run_async_pithtrain.sh, examples/tirx_agent/async_steps.py)."""
 import json
 import os
@@ -10,9 +10,6 @@ from slime.utils.arguments import parse_args
 from slime.observability.logging_utils import configure_logger
 
 check_only = '--check-only' in sys.argv
-startup_only = '--startup-only' in sys.argv
-if startup_only:
-    sys.argv.remove('--startup-only')
 if check_only:
     sys.argv.remove('--check-only')
 args, restore = parse_args(return_restore_plan=True)
@@ -27,59 +24,39 @@ if check_only:
     sys.exit(0)
 
 # Mandatory gates belong to this launch, not to an operator's recollection.
-if startup_only:
-    if args.num_rollout != 0 or args.data_source_path != 'examples.tirx_agent.one_step.NoTrainingDataSource':
-        raise RuntimeError('Startup validation requires zero updates and no training admission')
-    if args.start_rollout_id != 0 or getattr(args, 'update_weight_start_version', None) not in (None, 0):
-        raise RuntimeError('Startup validation must use the initial frozen checkpoint')
+if args.train_backend != 'pithtrain':
+    raise RuntimeError('TIRx training runs on the PithTrain backend')
+report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
+# The engines run the inference recipe; the gate's capture must have run it at their TP size.
+from examples.tirx_agent.rollout_recipe import training_recipe
+from examples.tirx_agent.one_step import require_rollout_correction
+from examples.tirx_agent.probability_alignment import validate_group_report, validate_pithtrain_broad_report
+from examples.tirx_agent.async_steps import require_async_scope, require_training_context
+recipe = training_recipe(args)
+require_rollout_correction(args)
+print('Inference recipe:', recipe, flush=True)
+distributed = args.pithtrain.distributed
+layout = {'pp': distributed.pipeline_parallel_size, 'cp': distributed.context_parallel_size}
+if report.get('kind') == 'group_replay':
+    # Group evidence (episode_alignment.py summarize) in place of a single capture.
+    validate_group_report(report, args.hf_checkpoint, recipe, trainer='pithtrain', layout=layout)
 else:
-    report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
-    # The engines run the inference recipe; the gate's capture must have run it at their TP size.
-    from examples.tirx_agent.rollout_recipe import training_recipe
-    from examples.tirx_agent.one_step import require_rollout_correction
-    recipe = training_recipe(args)
-    require_rollout_correction(args)
-    print('Inference recipe:', recipe, flush=True)
-    if report.get('kind') == 'group_replay':
-        # Group evidence (episode_alignment.py summarize) in place of a single capture.
-        from examples.tirx_agent.probability_alignment import validate_group_report
-        layout = None
-        if args.train_backend == 'pithtrain':
-            from slime.utils.misc import load_function
-            dist_cfg = load_function(args.pithtrain_config).distributed
-            layout = {'pp': dist_cfg.pipeline_parallel_size, 'cp': dist_cfg.context_parallel_size}
-        validate_group_report(report, args.hf_checkpoint, recipe, trainer=args.train_backend, layout=layout)
-    elif args.train_backend == 'pithtrain':
-        from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
-        from slime.utils.misc import load_function
-        dist_cfg = load_function(args.pithtrain_config).distributed
-        validate_pithtrain_broad_report(report, args.hf_checkpoint,
-            {'pp': dist_cfg.pipeline_parallel_size, 'cp': dist_cfg.context_parallel_size},
-            recipe=recipe)
-    else:
-        from examples.tirx_agent.probability_alignment import validate_broad_report
-        validate_broad_report(report, args.hf_checkpoint, recipe=recipe)
-    if async_steps is not None:
-        if args.train_backend != 'pithtrain':
-            raise RuntimeError('The asynchronous run is the PithTrain arm')
-        from examples.tirx_agent.async_steps import require_async_scope
-        require_async_scope(args, async_steps, groups)
-    elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
-        raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
-pithtrain = args.train_backend == 'pithtrain'
-if pithtrain:
-    from examples.tirx_agent.async_steps import require_training_context
-    require_training_context(args.rollout_max_context_len, args.pithtrain.training.sequence_length)
-# Under slime's rollout correction (--use-tis) both arms take the frozen trainer's old log-probs and
-# correct the train/inference gap with the TIS weights; SGLang's would count that gap twice.
+    validate_pithtrain_broad_report(report, args.hf_checkpoint, layout, recipe=recipe)
+if async_steps is not None:
+    require_async_scope(args, async_steps, groups)
+elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
+    raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
+require_training_context(args.rollout_max_context_len, args.pithtrain.training.sequence_length)
+# Under slime's rollout correction (--use-tis) the run takes the frozen trainer's old log-probs and
+# corrects the train/inference gap with the TIS weights; SGLang's would count that gap twice.
 if args.normalize_advantages or args.use_rollout_logprobs or not args.use_tis:
     raise RuntimeError('Require episode normalization and the backend\'s validated old-log-prob source')
-if pithtrain and (args.rollout_data_postprocess_path != 'examples.tirx_agent.one_step.guard_frozen_batch_pithtrain'
+if (args.rollout_data_postprocess_path != 'examples.tirx_agent.one_step.guard_frozen_batch_pithtrain'
         or args.custom_pithtrain_before_optimizer_step_hook_path
         != 'examples.tirx_agent.one_step.guard_optimizer_step_pithtrain'):
-    raise RuntimeError('The PithTrain arm requires its replay and optimizer guards')
+    raise RuntimeError('The run requires its replay and optimizer guards')
 # Ray workers inherit explicit experiment environment, never another user's Ray
-# cluster. The enclosing Slurm step supplies the verified idle GPUs (eight for the Megatron arm).
+# cluster. The enclosing Slurm step supplies the verified idle GPUs.
 env = {name: value for name, value in os.environ.items()
        if name.startswith('TIRX_') or name in ('PYTHONPATH', 'SLURM_JOB_ID', 'SLURM_JOB_UID',
            'SLURM_JOB_USER', 'PITH_TIRX_JUDGE_WAIT_SECONDS', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE',
@@ -95,7 +72,7 @@ else:
     ray.init(address='local', num_gpus=int(os.environ.get('TIRX_RAY_NUM_GPUS', '6')), num_cpus=24,
         include_dashboard=False, _temp_dir=ray_dir, runtime_env={'env_vars': env})
 ranks = args.actor_num_nodes * args.actor_num_gpus_per_node
-updates = 0 if startup_only else async_steps or 1
+updates = async_steps or 1
 # A resumed asynchronous run (run_async_pithtrain.sh, TIRX_RESUME=1) continues from the committed
 # step of its checkpoint root: rollouts start .. N - 1 run here, the earlier ones were trained and
 # verified by the attempts before it. The step count stays N in total.
@@ -139,14 +116,12 @@ try:
     from examples.tirx_agent.async_steps import step_output
     configure_logger()
     main(args, restore)
-    probe_name = 'initial-sync-probe.json' if startup_only else 'post-update-probe.json'
+    probe_name = 'post-update-probe.json'
     probe = json.loads((output / probe_name).read_text())
     if probe['status'] != 'passed':
         raise RuntimeError('Synchronized weights did not pass generation probe')
-    if not startup_only and probe.get('weight_version') != str(updates + 1):
+    if probe.get('weight_version') != str(updates + 1):
         raise RuntimeError(f'Engines do not serve weight version {updates + 1} after {updates} updates')
-    if startup_only and (output / 'train').exists():
-        raise RuntimeError('Startup check unexpectedly admitted training episodes')
     skipped = []
     for rollout_id in range(start, updates):
         directory = step_output(output, args.num_rollout, rollout_id)

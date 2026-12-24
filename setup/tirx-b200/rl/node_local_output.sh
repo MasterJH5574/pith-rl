@@ -1,4 +1,4 @@
-# Sourced by cluster_one_step*.sh on each node of the step: source node_local_output.sh <results dir>
+# Sourced by launch_env.sh on each node of the step: source node_local_output.sh <results dir>
 # The shared Weka quota fills up for hours at a time (other tenants), so a run writes only to this
 # node's /tmp: outputs ($TIRX_RL_OUTPUT), its checkpoint and Ray's temp. On exit, publish_results
 # copies everything but the checkpoint and the sandbox state to <results dir> on Weka, retrying

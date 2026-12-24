@@ -65,26 +65,16 @@ elif [[ ${TIRX_RESUME:-0} != 0 ]]; then
   echo 'TIRX_RESUME needs the durable TIRX_CHECKPOINT_ROOT' >&2; exit 2
 fi
 source setup/tirx-b200/rl/wandb_args.sh
-correction_args=(--use-tis
-  --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
-  --custom-config-path examples/train_infer_mismatch_helper/mis.yaml)
-async_args=(--eval-function-path slime.rollout.sglang_rollout.generate_rollout
-  --no-offload-train --train-env-vars '{"SLIME_ENABLE_EXPANDABLE_SEGMENTS":"1"}'
+async_args=(--no-offload-train --train-env-vars '{"SLIME_ENABLE_EXPANDABLE_SEGMENTS":"1"}'
   --update-weight-transport nccl --flush-cache-interval 0
   --save-without-drain)
 # What the episodes are and how the engine serves them is a rollout-only run's (rollout_args.sh).
 source setup/tirx-b200/rl/rollout_args.sh "$groups"
-exec python setup/tirx-b200/rl/one_step_driver.py "${rollout_args[@]}" \
-  --actor-num-nodes 1 --actor-num-gpus-per-node 8 \
+source setup/tirx-b200/rl/training_args.sh
+exec python setup/tirx-b200/rl/one_step_driver.py "${rollout_args[@]}" "${training_args[@]}" \
   --load "$load" --save "$save" --save-interval "$save_every" "${checkpoint_args[@]}" \
   "${async_args[@]}" \
   --custom-rollout-log-function-path examples.tirx_agent.training.log_credit_metrics \
   --data-source-path examples.tirx_agent.one_step.BoundedGroupDataSource \
-  --num-rollout "$steps" --micro-batch-size 1 \
-  --advantage-estimator grpo --kl-coef 0 --entropy-coef 0 --eps-clip 0.2 --eps-clip-high 0.2 \
-  --loss-type policy_loss "${correction_args[@]}" --clip-grad 1.0 \
-  --rollout-data-postprocess-path examples.tirx_agent.one_step.guard_frozen_batch_pithtrain \
-  --custom-pithtrain-before-optimizer-step-hook-path examples.tirx_agent.one_step.guard_optimizer_step_pithtrain \
-  --log-probs-chunk-size 128 \
-  --eval-config setup/tirx-b200/rl/weight-sync-eval.json --eval-interval "$steps" --skip-eval-before-train \
+  --num-rollout "$steps" --eval-interval "$steps" \
   "${wandb_args[@]}" "$@"

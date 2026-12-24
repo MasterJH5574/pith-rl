@@ -55,7 +55,7 @@ def check(candidate, validated, repo, allow_config_change=False):
     if set(runtime['images'].values()) != {identity}:
         raise RuntimeError('Live task runtime images differ from the candidate')
     # validate_worker_scheduling.sh pins the executor files of this checkout. They must equal the
-    # live ones, or activation would lock out the other checkouts (cluster_one_step*.sh refuse).
+    # live ones, or activation would lock out the other checkouts (prepare_launch.py refuses).
     current = {name: hashlib.sha256((repo / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
                for name in EXECUTION_FILES}
     if current != executor['execution_sha256']:
