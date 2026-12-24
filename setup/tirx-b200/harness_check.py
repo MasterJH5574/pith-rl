@@ -1305,35 +1305,34 @@ def syntax_place(exc):
 
 def explain_syntax(source, exc):
     """A parse failure caused by a Python keyword written as an attribute name (`txl.ptx.and.b32`):
-    the line, the keyword and how the PTX namespaces spell such names. None for other syntax errors."""
+    the line, the keyword and how the PTX namespaces spell such names. None for other syntax errors. Only the
+    statement that Python names counts: a prefill episode was told of `cp.async` in its docstring (line 8) when a `with`
+    without a body was the error (line 109)."""
     import io
     import keyword
     import tokenize
     lines = source.splitlines()
 
-    def keyword_attribute(text):
-        try:
-            tokens = [t for t in tokenize.generate_tokens(io.StringIO(text + '\n').readline)
-                      if t.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT)]
-        except (tokenize.TokenError, SyntaxError):
-            return None
-        for before, token in zip(tokens, tokens[1:]):
-            if before.type == tokenize.OP and before.string == '.' and keyword.iskeyword(token.string):
-                return token.string
+    if not exc.lineno or not str(exc.msg).startswith('invalid syntax'):
         return None
-
-    order = list(range(len(lines)))
-    if exc.lineno and 0 < exc.lineno <= len(lines):
-        order.remove(exc.lineno - 1)
-        order.insert(0, exc.lineno - 1)
-    for index in order:
-        word = keyword_attribute(lines[index])
-        if word:
-            return (f'line {index + 1}: `{lines[index].strip()[:160]}`: `{word}` is a Python keyword, so `.{word}` '
-                    'cannot be an attribute name and the file does not parse. In txl.ptx and T.ptx, a part of a '
-                    f'PTX name that is a Python keyword is written with a trailing underscore (`.{word}_`); the '
-                    'subscript form txl.ptx["<family>.<modifiers>"] takes the parts as one dotted string, '
-                    'keywords as written.')
+    before, named = None, max(exc.lineno, exc.end_lineno or 0)
+    try:  # the tokens up to the end of the statement, which may continue on later lines, or up to where they break off
+        for token in tokenize.generate_tokens(io.StringIO('\n'.join(lines[exc.lineno - 1:]) + '\n').readline):
+            number = exc.lineno - 1 + token.start[0]
+            if token.type == tokenize.NEWLINE and number >= named:
+                break
+            if token.type in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT):
+                continue
+            word = token.string
+            if before == '.' and keyword.iskeyword(word):
+                return (f'line {number}: `{lines[number - 1].strip()[:160]}`: `{word}` is a Python keyword, so `.{word}` '
+                        'cannot be an attribute name and the file does not parse. In txl.ptx and T.ptx, a part of a '
+                        f'PTX name that is a Python keyword is written with a trailing underscore (`.{word}_`); the '
+                        'subscript form txl.ptx["<family>.<modifiers>"] takes the parts as one dotted string, '
+                        'keywords as written.')
+            before = word
+    except (tokenize.TokenError, SyntaxError):
+        pass
     return None
 
 

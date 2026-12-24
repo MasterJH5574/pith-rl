@@ -209,6 +209,26 @@ class MessageTests(HarnessTool):
         self.assertGreater(len(error), 400)
         self.assertEqual(line, KERNEL_PROBE_FAILED.format(stage='source_contract', error=error))
 
+    def test_a_syntax_error_elsewhere_is_not_blamed_on_a_dotted_keyword(self):
+        # A prefill episode read "line 8: `async` is a Python keyword" about its docstring; the error was in line 109.
+        source = '"""ldmatrix + cp.async, .global"""\n' + GOOD.replace(BODY, '    with a:\n    b = 1\n' + BODY)
+        error = self.run_check(source)[0]['error']
+        self.assertRegex(error, r"^expected an indented block after 'with' statement on line \d+ \(<unknown>, line \d+\)\n    b = 1")
+        self.assertNotIn('Python keyword', error)
+        for body, code, word in (
+                ('    x = f(a,\n        txl.ptx.and.b32(a))\n', 'txl.ptx.and.b32(a))', 'and'),
+                # The call continues on the next line.
+                ('    txl.ptx.ld.global.b32(a,\n        b)\n', 'txl.ptx.ld.global.b32(a,', 'global'),
+                ('    txl.ptx.cp.async.cg.shared.global(\n        a,\n        b)\n', 'txl.ptx.cp.async.cg.shared.global(', 'async'),
+                ('    x = f(a\n        txl.ptx.st.global.b32(a, b))\n', 'txl.ptx.st.global.b32(a, b))', 'global')):
+            with self.subTest(code=code):
+                broken = GOOD.replace(BODY, body + BODY)
+                line = [text.strip() for text in broken.splitlines()].index(code) + 1
+                self.assertTrue(self.run_check(broken)[0]['error'].startswith(f'line {line}: `{code}`: `{word}` is a Python'))
+        # A dotted keyword in a later statement is not the error that Python names.
+        broken = GOOD.replace(BODY, '    x = = 1\n    txl.ptx.and.b32(a)\n' + BODY)
+        self.assertNotIn('Python keyword', self.run_check(broken)[0]['error'])
+
     def test_a_syntax_error_shows_its_line_and_the_caret(self):
         result, _ = self.run_check(GOOD.replace(BODY, '    x = [1, 2\n' + BODY))
         self.assertEqual(result['failure_kind'], 'source_contract')
