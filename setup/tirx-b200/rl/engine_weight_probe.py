@@ -210,8 +210,8 @@ def transfers():
             wire=lambda transfer, name, tensor: (name.replace('down_proj', 'down_projection') if name == down else name, tensor))
         asked = SGLangEngine.check_weights
 
-        def lacking(actor, action):
-            reply = asked(actor, action)
+        def lacking(actor, action, timeout=None):
+            reply = asked(actor, action, timeout)
             del reply['ranks'][0]['checksums']['model.layers.3.o_proj.weight']
             return reply
         SGLangEngine.check_weights = lacking

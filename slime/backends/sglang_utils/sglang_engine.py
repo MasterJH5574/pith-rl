@@ -23,6 +23,10 @@ from slime.utils.http_utils import get_host_info
 
 logger = logging.getLogger(__name__)
 
+# Seconds for one weight-sync request (pause, one bucket, resume), each of which takes a few. Without a limit an engine
+# that hangs stops the trainer for good.
+WEIGHT_SYNC_TIMEOUT = 900
+
 
 def server_arg_fields() -> tuple[Any, ...]:
     """
@@ -461,8 +465,8 @@ class SGLangEngine(RayActor):
             {"tags": tags},
         )
 
-    def check_weights(self, action: str):
-        return self._make_request("weights_checker", {"action": action})
+    def check_weights(self, action: str, timeout: float | None = None):
+        return self._make_request("weights_checker", {"action": action}, timeout=timeout)
 
     def pull_weights(self, target_version: int):
         """Have the engine sync every host it spans to target_version: each host pulls the
@@ -557,15 +561,16 @@ class SGLangEngine(RayActor):
             payload["weight_version"] = weight_version
         if load_format is not None:
             payload["load_format"] = load_format
-        return self._make_request(
-            "update_weights_from_distributed",
-            payload,
-        )
+        return self._make_request("update_weights_from_distributed", payload, timeout=WEIGHT_SYNC_TIMEOUT)
 
     def pause_generation(self, mode: str = "abort"):
         if self.node_rank != 0:
             return
-        response = requests.post(f"http://{self.server_host}:{self.server_port}/pause_generation", json={"mode": mode})
+        response = requests.post(
+            f"http://{self.server_host}:{self.server_port}/pause_generation",
+            json={"mode": mode},
+            timeout=WEIGHT_SYNC_TIMEOUT,
+        )
         response.raise_for_status()
         return response
 
@@ -575,6 +580,7 @@ class SGLangEngine(RayActor):
         response = requests.post(
             f"http://{self.server_host}:{self.server_port}/continue_generation",
             json={} if torch_empty_cache else {"torch_empty_cache": False},
+            timeout=WEIGHT_SYNC_TIMEOUT,
         )
         response.raise_for_status()
         return response

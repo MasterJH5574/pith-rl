@@ -2020,6 +2020,11 @@ def slime_validate_args(args):
     if getattr(args, "engine_weight_check_path", None) is not None:
         if args.train_backend != "pithtrain" or args.update_weight_transport == "disk":
             raise ValueError("--engine-weight-check-path needs the PithTrain backend and a direct weight transfer")
+        if not getattr(args, "save_without_drain", False):
+            raise ValueError(
+                "--engine-weight-check-path needs --save-without-drain: it saves while the engines are paused, "
+                "and a draining save would wait for them forever"
+            )
     if getattr(args, "commit_checkpoints", False):
         if args.train_backend != "pithtrain" or not args.save or args.rollout_data_transport == "straw":
             raise ValueError(

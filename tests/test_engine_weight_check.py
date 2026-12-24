@@ -115,7 +115,7 @@ class Engine:
             torch.add(target, 1.0, out=gpu[buffer])
         return None
 
-    def check_weights(self, action):
+    def check_weights(self, action, timeout=None):
         from slime.backends.pithtrain_utils.engine_weight_check import engine_hash
         assert action == 'checksum'
         self.calls.append('checksum')
@@ -206,6 +206,23 @@ def test_missing_unexpected_and_changed_names_fail(check):
     reply['ranks'].pop()
     assert 'reported GPUs [1]' in check.compare(layout, expected, [reply])['failures'][0]
     assert not check.compare(layout, expected, [{'success': True}])['ok'] and not check.compare(layout, expected, [])['ok']
+
+
+def test_every_engine_is_compared(check):
+    weights, first, second = checkpoint(), Engine(8), Engine(8)
+    first.load(weights.items())
+    second.load(weights.items())
+    layout, expected = predicted(check, weights, 8)
+
+    def replies():
+        return [first.check_weights('checksum'), second.check_weights('checksum')]
+    assert check.compare(layout, expected, replies())['ok']
+    for ranks in ([], replies()[1]['ranks'][1:]):
+        assert not check.compare(layout, expected, [replies()[0], {'ranks': ranks}])['ok']
+    assert not check.compare(layout, {**expected, 3: {}}, replies())['ok']  # a shard that no training rank hashed
+    second.gpus[7]['model.layers.0.linear_attn.A_log'][0] += 1
+    assert check.compare(layout, expected, replies())['failures'] == [
+        '1 mismatched: model.layers.0.linear_attn.A_log (engine 1, GPU 7)']
 
 
 def test_what_cannot_be_derived_is_named(check):
@@ -306,6 +323,22 @@ def test_after_a_second_mismatch_the_engines_stay_paused(sync):
     assert not report['ok'] and report['attempts'] == 2 and 'continue_generation' not in sync.engine.calls
 
 
+@pytest.mark.parametrize('broken, ok', [(1, True), (2, False)])
+def test_an_engine_that_does_not_answer_is_asked_once_more(sync, broken, ok):
+    asked = []
+
+    def check_weights(action, timeout):
+        asked.append(timeout)
+        if len(asked) <= broken:
+            raise TimeoutError('read timed out')
+        return sync.engine.check_weights(action)
+    sync.updater._engines[0].check_weights = SimpleNamespace(remote=check_weights)
+    report = sync.run()
+    assert report['ok'] is ok and report['attempts'] == 2 and asked == [180, 180] and sync.transfers == 1
+    assert 'read timed out' in report['first_failures'][0]
+    assert ('continue_generation' in sync.engine.calls) is ok
+
+
 def test_a_name_that_the_engine_only_warns_about_fails(sync):
     assert sync.run()['ok']
     name = P + 'layers.0.mlp.down_proj.weight'
@@ -360,6 +393,19 @@ def test_the_run_saves_and_stops(tmp_path, monkeypatch):
     result = alignment_hold.stopped_result(tmp_path, 4, 2)
     assert result['cause'] == stop['cause'] and result['checkpoint_step'] == 2
     assert json.loads((tmp_path / 'engine-weights/v3.json').read_text())['failures'] == ['1 mismatched: x']
+
+
+def test_a_failure_to_log_comes_after_the_save(tmp_path, monkeypatch):
+    from examples.tirx_agent import alignment_hold, engine_weights
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
+    args = SimpleNamespace(save=str(tmp_path / 'checkpoint'), load=None, num_rollout=4, save_interval=2)
+
+    def log(*_):
+        raise ConnectionError('W&B')
+    monkeypatch.setattr(engine_weights, 'log', log)
+    with pytest.raises(ConnectionError):
+        engine_weights.settle(args, 1, report(False), save_weights=lambda **_: 2)
+    assert json.loads((tmp_path / alignment_hold.STOPPED).read_text())['weights']['step'] == 2
 
 
 def test_a_failure_before_the_first_update_saves_nothing(tmp_path, monkeypatch):

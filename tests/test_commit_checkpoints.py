@@ -233,6 +233,9 @@ def test_marker_is_replaced_atomically(tmp_path):
         (dict(commit_checkpoints=True, train_backend="pithtrain", save=None), "--commit-checkpoints"),
         (dict(save_without_drain=True, rollout_function_path="slime.rollout.sglang_rollout.generate_rollout"),
          "--save-without-drain"),
+        (dict(engine_weight_check_path="f", train_backend="megatron", save_without_drain=False), "needs the PithTrain backend"),
+        (dict(engine_weight_check_path="f", train_backend="pithtrain", update_weight_transport="nccl",
+              save_without_drain=False), "needs --save-without-drain"),
     ],
 )
 def test_flags_are_validated(monkeypatch, overrides, message):

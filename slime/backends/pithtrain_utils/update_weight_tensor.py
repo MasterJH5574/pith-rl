@@ -48,6 +48,8 @@ from .engine_weight_check import Expected, Layout, compare, read_config, trainer
 
 logger = logging.getLogger(__name__)
 
+CHECK_TIMEOUT = 180  # seconds for an engine to hash its weights, which takes a few
+
 
 def to_hf_name(canonical_name: str, prefix: str = "model.") -> str:
     """
@@ -449,7 +451,8 @@ class UpdateWeightToTensor:
 
     def _transfer_and_check(self, plan: _Plan) -> dict | None:
         """
-        Transfer, compare (engine_weight_check.py), and once more after a mismatch. The report on rank 0.
+        Transfer and compare (engine_weight_check.py), and once more after a mismatch. An engine that gave no
+        checksums is asked once more instead. The report on rank 0.
         """
         rank, world = dist.get_rank(), dist.get_world_size()
         start = time.monotonic()
@@ -463,32 +466,45 @@ class UpdateWeightToTensor:
         applied = getattr(self.args, "optimizer_step_applied", None)
         self.args.optimizer_step_applied = None
 
-        attempts = []
+        attempts, sent, trainer_seconds, resend = [], None, 0.0, True
         for attempt in (1, 2):
-            self._expected = Expected(self._layout, range(rank, tp_size, world))
-            self._transfer(plan)
-            expected, self._expected = self._expected, None
-            shares = [None] * world if rank == 0 else None
-            dist.gather_object((expected.checksums, expected.seconds), shares, dst=0, group=get_gloo_group())
-            result = None
+            if resend:
+                self._expected = Expected(self._layout, range(rank, tp_size, world))
+                self._transfer(plan)
+                expected, self._expected = self._expected, None
+                shares = [None] * world if rank == 0 else None
+                dist.gather_object((expected.checksums, expected.seconds), shares, dst=0, group=get_gloo_group())
+                if rank == 0:
+                    sent = {shard: names for checksums, _ in shares for shard, names in checksums.items()}
+                    trainer_seconds = max(seconds for _, seconds in shares)
+            verdict = [None, None]
             if rank == 0:
-                sent = {shard: names for checksums, _ in shares for shard, names in checksums.items()}
                 asked = time.monotonic()
-                replies = ray.get([engine.check_weights.remote(action="checksum") for engine in self._engines])
-                result = compare(self._layout, sent, replies, self._not_sent)
+                try:
+                    replies = ray.get(
+                        [engine.check_weights.remote(action="checksum", timeout=CHECK_TIMEOUT) for engine in self._engines]
+                    )
+                    result = compare(self._layout, sent, replies, self._not_sent)
+                    answered = True
+                except Exception as error:  # an engine that failed or did not answer in time is not known to be right
+                    result = {"ok": False, "failures": [f"no checksums from the engines: {error!r}"], "compared": 0}
+                    answered = False
                 if (stale := trainer_changed(self._last_sent, sent, applied)) is not None:
                     result["failures"].append(stale)
                     result["ok"] = False
-                result.update(engine_seconds=time.monotonic() - asked, trainer_seconds=max(s for _, s in shares))
+                result.update(engine_seconds=time.monotonic() - asked, trainer_seconds=trainer_seconds)
                 attempts.append(result)
                 logger.log(
                     logging.INFO if result["ok"] else logging.ERROR,
                     f"engine weight check v{self.weight_version}, attempt {attempt}: "
                     + ("equal" if result["ok"] else "; ".join(result["failures"])),
                 )
-            verdict = [result["ok"] if rank == 0 else None]
+                verdict = [result["ok"], answered]
             dist.broadcast_object_list(verdict, src=0, group=get_gloo_group())
-            if verdict[0]:
+            # Sending again repairs weights, not an engine that does not answer: a broadcast to one that is gone
+            # hangs until NCCL aborts the trainer, with nothing saved. That one is only asked again.
+            ok, resend = verdict
+            if ok:
                 break
         if rank != 0:
             return None
