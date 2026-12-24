@@ -14,8 +14,9 @@ and of its fused MXFP8 epilogues):
 A block with scale 0 (amax <= ~2.6e-36, including all-zero blocks) quantizes to zero.
 
 Bit-exact: every scale byte and every E4M3 code must equal the oracle's, with +0 and -0
-equivalent. Subnormals may be flushed (an FTZ kernel: subnormal x read as 0 and a subnormal
-amax * (1/448) product flushed); a block is accepted if all its bytes match either reading.
+equivalent. Subnormals may be flushed: any subnormal x read as 0, and a subnormal amax * (1/448)
+product, each whether or not the others are. Flushing the product gives scale 0 and zero codes; an x
+flushed under the scale of a product that is not has code 0.
 Finite inputs only.
 """
 import numpy as np
@@ -30,7 +31,7 @@ ENTRY = 'mxfp8_quantize'
 BUFFERS = (('X', (T, D), 'bfloat16', 'input'), ('Q', (T * D + T * SCALES,), 'uint8', 'output'))
 SHAPE = {'T': T, 'D': D, 'block': BLOCK, 'scale_layout': 'linear row-major [T, D/32] after the data'}
 INV_E4M3_MAX = np.float32(1.0) / np.float32(448.0)
-TOLERANCE = 'bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading'
+TOLERANCE = 'bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, each subnormal input and product read as-is or as zero'
 
 
 def _quantize(x, ftz):
@@ -81,7 +82,13 @@ def assess(before, after, expected):
     for ref_codes, ref_scales in expected.values():
         same_codes = (block_codes == _canonical(ref_codes).reshape(T, SCALES, BLOCK)).all(axis=-1)
         ok |= same_codes & (scales == ref_scales)
+    # Subnormal x flushed under the as-is scale: only the blocks that match neither reading.
     ref_codes, ref_scales = expected['as_is']
+    mixed = ~ok & (scales == ref_scales)
+    actual = block_codes[mixed]
+    x = np.abs(np.asarray(before['X']).reshape(T, SCALES, BLOCK)[mixed].astype('float32'))
+    same = actual == _canonical(ref_codes).reshape(T, SCALES, BLOCK)[mixed]
+    ok[mixed] = (same | ((x < MIN_NORMAL) & (actual == 0))).all(axis=-1)
     return {'ok': bool(ok.all() and unchanged), 'failed_blocks': int((~ok).sum()),
             'failed_elements': int((_canonical(codes) != _canonical(ref_codes)).sum()),
             'failed_scales': int((scales != ref_scales).sum()), 'inputs_unchanged': unchanged,

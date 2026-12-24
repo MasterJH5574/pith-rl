@@ -473,7 +473,7 @@
       "reference_ms": 0.006752,
       "worker": "mxfp8_quantize_worker.py",
       "worker_sha256": "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
-      "reference_sha256": "7a5ef7d76a2389263d4a3bab766aae9dbf642d7cf8967733863a358cfd1e906f",
+      "reference_sha256": "e30e1d07c2cb9cd2674aac16965de94011009dbf10c03d6870c0b8ead15ac2be",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -753,7 +753,7 @@
       "reference_ms": 0.006432,
       "worker": "mxfp8_quantize_t512_d14336_worker.py",
       "worker_sha256": "c1d3f6d2a1c38c0fe78f87e983df01c0268f4a5a13242d18156ca133faf5121c",
-      "reference_sha256": "7fe6cde5c99c84b5832d4f59bceef28f29ddc9bd9f1105906dd6068da472fc5f",
+      "reference_sha256": "3dfec58c1da55d4b6d841658a870fd2d3bc139fdf2c60c78ade074c54e57c100",
       "timing_backends": [
         "cupti",
         "cupti",

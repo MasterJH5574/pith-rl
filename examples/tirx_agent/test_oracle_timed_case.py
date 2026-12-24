@@ -19,12 +19,12 @@ BASE = 'setup/tirx-b200'
 CALIBRATED = '66dc4690'
 CASES_ADDED = '25543e6e'
 SEEDS = (0, 1, 20261215)
-# Oracle modules whose cases changed after CALIBRATED.
+# Oracle modules that changed after CALIBRATED.
 MODULES = ('gdn_prefill_reference', 'gdn_verify_reference', 'kda_prefill_reference', 'gemm_mlp_reference',
            'gemm_mlp_m128_n14336_k4096_reference', 'gemv_decode_reference',
            'gemv_decode_m16_n4096_k14336_reference', 'gqa_causal_prefill_reference',
            'gqa_prefill_d256_reference', 'gqa_window_attention_reference', 'grouped_fp8_gemm_reference',
-           'paged_gqa_decode_reference')
+           'paged_gqa_decode_reference', 'mxfp8_reference', 'mxfp8_quantize_t512_d14336_reference')
 # Oracle modules whose timed case changed on purpose since: the commit whose cases reference_ms was
 # calibrated on. All their cases are compared with that commit.
 RETIMED = {'paged_gqa_decode_reference': 'bd88bff0'}

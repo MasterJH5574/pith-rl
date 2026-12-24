@@ -3,7 +3,9 @@
 Each "kernel" here is a NumPy/Torch stand-in run through task_worker.check_cases, the same case
 loop the judge's measure step runs around the real candidate.
 """
+import hashlib
 import importlib
+import itertools
 from pathlib import Path
 import sys
 import unittest
@@ -444,14 +446,20 @@ def quant_kernel(oracle, quantize):
     return run
 
 
-def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=False):
-    """An MXFP8 kernel written from the spec, with switchable mistakes."""
+def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=(), zero_inv=True):
+    """An MXFP8 kernel written from the spec, with switchable mistakes. ftz: the subnormals it flushes, any of 'amax'
+    (inputs, for the maximum), 'codes' (inputs, for the codes), 'odd codes' and 'product'. zero_inv=False: inv is
+    2^127 under scale 0, as in the only recorded kernels that failed on tiny_and_subnormal alone."""
     T, D = x.shape
-    x = np.where(np.abs(x) < 2.0**-126, 0, x).astype('float32') if ftz else x
+    zeroed = np.where(np.abs(x) < 2.0**-126, 0, x).astype('float32')
+    amax = np.abs(zeroed if 'amax' in ftz else x).reshape(T, D // 32, 32).max(axis=-1)
+    x = np.array(x)
+    for flushed, part in (('codes', np.s_[:]), ('odd codes', np.s_[:, 1::2])):
+        if flushed in ftz:
+            x[part] = zeroed[part]
     blocks = x.reshape(T, D // 32, 32).astype('float64')
-    amax = np.abs(blocks).max(axis=-1)
     product = (amax.astype('float32') * (np.float32(1) / np.float32(448))).astype('float64')
-    if ftz:
+    if 'product' in ftz:
         product = np.where(product < 2.0**-126, 0, product)
     with np.errstate(divide='ignore'):
         if scale_rule == 'rceil':
@@ -461,7 +469,7 @@ def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=False):
         else:  # round to the nearest power of two
             exponent = np.round(np.log2(product))
     scales = np.where(product > 0, np.clip(exponent + 127, 0, 254), 0).astype('int64')
-    inv = np.where(scales == 0, 0.0, np.ldexp(1.0, 127 - scales))
+    inv = np.where((scales == 0) & zero_inv, 0.0, np.ldexp(1.0, 127 - scales))
     values = np.clip(blocks * inv[..., None], -448, 448)
     if rounding == 'trunc':
         index = np.searchsorted(qf.E4M3_VALUES, np.abs(values), side='right') - 1
@@ -492,11 +500,34 @@ class Mxfp8Tests(OracleContract, unittest.TestCase):
         self.assertEqual(scale, 127 + 10 - 8)  # 2^10 / 448 -> 2^2
         self.assertEqual((codes[0], codes[1]), (0xF8, 0x40))  # -1024 / 4 = -256, 8 / 4 = 2
 
-    def test_ftz_kernels_and_both_readings_are_accepted(self):
-        for ftz in (False, True):
-            with self.subTest(ftz=ftz):
-                _, failure, _ = self.kernel_result(quant_kernel(self.oracle, lambda x, s: mxfp8_numpy(x, ftz=ftz)))
-                self.assertIsNone(failure)
+    def test_any_mix_of_flushed_subnormals_is_accepted_as_the_prompt_says(self):
+        prompt = ' '.join(task_registry.task_prompt(self.TASK, self.SHAPE, 48, 32768).split())
+        self.assertIn('. FP32 subnormals, in the inputs and in the product amax * fp32(1/448), may be flushed to zero. ', prompt)
+        parts = ('amax', 'codes', 'odd codes', 'product')
+        mixes = [mix for n in range(len(parts) + 1) for mix in itertools.combinations(parts, n)]
+        differ = set()
+        for name, inputs in self.oracle.cases(0):
+            subnormal = ((np.abs(inputs['X'].astype('float32')) < 2.0**-126) & (inputs['X'] != 0)).any()
+            if not subnormal:
+                continue  # nothing to flush: every mix is the same kernel
+            expected = self.oracle.reference(inputs)
+            state = worker.initial_state(self.oracle, inputs, expected)
+            for mix in mixes:
+                with self.subTest(case=name, flushed=mix):
+                    after = quant_kernel(self.oracle, lambda x, s: mxfp8_numpy(x, ftz=mix))({k: v.copy() for k, v in state.items()})
+                    self.assertTrue(self.oracle.assess(state, after, expected)['ok'])
+                    differ.add(hashlib.sha256(after['Q'].tobytes()).digest())
+        self.assertGreater(len(differ), 3)  # the mixes are different kernels on these cases
+
+    def test_codes_under_the_wrong_scale_or_without_a_subnormal_stay_rejected(self):
+        self.assert_rejected(quant_kernel(self.oracle, lambda x, s: mxfp8_numpy(x, zero_inv=False)), ['tiny_and_subnormal'])
+        def dropped(limit):  # flushes normal values too
+            return quant_kernel(self.oracle, lambda x, s: (lambda c, sc: (np.where(np.abs(x) < limit, 0, c), sc))(*mxfp8_numpy(x)))
+        self.assert_rejected(dropped(2.0**-124), ['tiny_and_subnormal'])
+        def halved(x, s):  # a subnormal's code that is neither its own nor zero
+            codes, scales = mxfp8_numpy(x)
+            return np.where(np.abs(x) < 2.0**-126, codes ^ 1, codes), scales
+        self.assert_rejected(quant_kernel(self.oracle, halved), ['tiny_and_subnormal'])
 
     def test_wrong_scale_rules_rounding_and_layouts_are_rejected(self):
         o = self.oracle
