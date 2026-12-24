@@ -1,13 +1,15 @@
-"""Validate on the real judge what left the GPU lease (operator diagnostic, not grading):
+"""Validate on the real judge what left the GPU lease (operator diagnostic, not grading): 12 requests, sent together.
 
 - text: requests with --expect, --show and --save-only, each sent with its expressions evaluated under the lease, as
-  before, and after it (run_kernel.show_later). The text, exit code and arrays must be the same; the lease of each is kept.
-  One pair ends at the run's time limit inside an expression, which holds the lease for 90 s on the old side;
-- faults: the quick GPU check (gpu_check.py) and the full one (run_kernel.py --stage canary), one after the other, on a
-  healthy GPU and under faults that end by themselves. The quick check must never pass where the full one fails.
+  before, and after it (run_kernel.show_later). The text, exit code and arrays must be the same. In one pair the
+  expression runs into the time limit, set to 20 s for that pair: there the old text blames the kernel and the new one does not;
+- faults, two requests: the quick GPU check (gpu_check.py) and the full one (run_kernel.py --stage canary), one after the
+  other, on a healthy GPU and under faults that end by themselves. The quick check must never pass where the full one
+  fails, and both must fail without a device and without free memory.
 
 usage: TIRX_KCORAL_URL=... TIRX_RL_RUNTIME=... validate_lease_trim.py OUTPUT_DIR
-Writes OUTPUT_DIR/{text,faults}.json; exit status 1 when either is not as required.
+Each request leaves OUTPUT_DIR/done/NAME.json, and one that has it is not sent again: after an outage the same command goes
+on. OUTPUT_DIR/summary.json has the result; exit status 0 when all is as required, 3 when requests are left, else 1.
 """
 import asyncio
 import ctypes
@@ -18,19 +20,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 SET = ['--set', 'X=np.random.default_rng(1).normal(size=(8, 8))']
 CASES = {
-    'expect': [*SET, '--expect', 'Y=X * 2 + 1', '--rtol', '1e-5'],
-    'expect-wrong': [*SET, '--expect', 'Y=X * 3'],
-    'show': [*SET, '--show', 'Y[:2]', '--show', 'np.abs(Y).max()'],
-    'save-only': [*SET, '--save-only', 'Y', '--save-only', 'half=Y / 2'],
-    'expression-error': [*SET, '--show', 'Y[99]'],
-    'shape-error': [*SET, '--expect', 'Y=X[:, :3]'],
+    'match': [*SET, '--expect', 'Y=X * 2 + 1', '--rtol', '1e-5', '--save-only', 'Y', '--save-only', 'half=Y / 2'],
+    'mismatch': [*SET, '--expect', 'Y=X * 3', '--show', 'Y[:2]', '--show', 'np.abs(Y).max()'],
+    'expression-error': [*SET, '--show', 'Y[0]', '--show', 'Y[99]'],
     'slow': [*SET, '--show', 'sum(i for i in range(10**8))'],
     'time-limit': [*SET, '--show', 'sum(i for i in range(10**11))'],
 }
+SHORT = 'RUN_SECONDS = 20 '
+# {request: [(state, fault, its amount)]}: each request stays far under a run's 90 seconds.
+FAULTS = {'faults-memory': [('healthy', None, 0), ('no device', None, 0), ('4 MiB free', 'memory', 4)],
+          'faults-launch': [('700 MiB free', 'memory', 700), ('busy', 'busy', 12), ('after a crash, process alive', 'crashed', 0),
+                            ('healthy again', None, 0)]}
+BOTH_FAIL, BOTH_PASS = ('no device', '4 MiB free'), ('healthy', 'healthy again')
 SPIN = b'''
 .version 7.0
 .target sm_70
@@ -115,42 +121,18 @@ def checks(env=None):
     return found
 
 
-def faults():
-    report = {'healthy': checks(), 'no device': checks({'CUDA_VISIBLE_DEVICES': ''})}
-    for name, kind, amount in (('4 MiB free', 'memory', 4), ('700 MiB free', 'memory', 700), ('busy', 'busy', 12),
-                               ('after a crash, process alive', 'crashed', 0)):
-        with subprocess.Popen([sys.executable, __file__, '--fault', kind, str(amount)], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
-            said = proc.stdout.readline().strip()
-            report[name] = checks() if said == 'there' else {'not made': said}
-            proc.kill()
-    report['healthy again'] = checks()
-    return report
-
-
-async def text(url, output, kernel):
-    from unittest import mock
-    from examples.tirx_agent import gpu_run
-    report = {}
-    for name, argv in CASES.items():
-        sides = {}
-        for side in ('under', 'after'):
-            runner = gpu_run.GpuRunner(url, output / f'{name}-{side}')
-            path = '/workspace/k.py'
-            with mock.patch.object(gpu_run, 'shown_later', gpu_run.shown_later if side == 'after' else lambda args: False):
-                result, writes = await runner._run([path, *argv], {path: kernel.encode()}, path, None, gpu_run.DEFAULT_SAVE)
-            record = json.loads(next((output / f'{name}-{side}').glob('gpu-run-*.json')).read_text())
-            envelope = record.get('envelope') or {}
-            sides[side] = {'output': result['output'], 'exit_code': result['exit_code'], 'arrays': arrays(writes),
-                           'lease_ms': (record.get('service') or {}).get('lease_held_ms'), 'shown': envelope.get('shown', False),
-                           'canary': 'canary' in envelope}
-        a, b = sides['under'], sides['after']
-        same = all(a[key] == b[key] for key in ('output', 'exit_code', 'arrays'))
-        report[name] = {'ok': same and 'ran ' in a['output'] + ('ran ' if name == 'time-limit' else '') and b['shown']
-                        and not a['shown'], **sides}
-        print('PASS' if report[name]['ok'] else 'FAIL', name, 'lease', a['lease_ms'], '->', b['lease_ms'], 'ms', flush=True)
-    (output / 'text.json').write_text(json.dumps(report, indent=1))
-    return all(case['ok'] for case in report.values())
+def faults(request):
+    """One line per state as it is known, so that a limit loses only the rest."""
+    for name, kind, amount in FAULTS[request]:
+        if kind is None:
+            ends = checks({'CUDA_VISIBLE_DEVICES': ''} if name == 'no device' else None)
+        else:
+            with subprocess.Popen([sys.executable, __file__, '--fault', kind, str(amount)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+                said = proc.stdout.readline().strip()
+                ends = checks() if said == 'there' else {'not made': said}
+                proc.kill()
+        print(json.dumps({'state': name, **ends}), flush=True)
 
 
 def arrays(writes):
@@ -163,38 +145,128 @@ def arrays(writes):
     return found
 
 
+def text_problem(name, old, new, stopped):
+    """Why the two sides of a pair are not as required, or None."""
+    if old['shown'] or not new['shown']:
+        return 'the expressions were not evaluated under the lease on one side and after it on the other'
+    if name == 'time-limit':
+        if 'the kernel may not terminate' not in old['output'] or old['output'].replace(
+                'run_kernel: the GPU launch was stopped at its time limit; the kernel may not terminate.', stopped) != new['output']:
+            return 'the texts differ by more than the cause of the stop'
+    elif old['output'] != new['output'] or 'ran affine once' not in new['output']:
+        return 'the texts differ'
+    return None if (old['exit_code'], old['arrays']) == (new['exit_code'], new['arrays']) else 'the exit codes or arrays differ'
+
+
+def fault_problem(states):
+    """Why the checks' ends {state: ends} are not as required, or None."""
+    for name, _, _ in (state for request in FAULTS.values() for state in request):
+        ends = states.get(name) or {}
+        if 'quick' not in ends:
+            return f'{name}: no result'
+        ok = ends['quick']['ok'], ends['full']['ok']
+        if ok == (True, False):
+            return f'{name}: only the full check failed'
+        if name in BOTH_FAIL and any(ok) or name in BOTH_PASS and not all(ok):
+            return f'{name}: {ok}'
+    return None
+
+
 async def send(output):
     sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parent)]
     from examples.tirx_agent import gpu_run
     from probe_gpu_run import fake_workspace
-    url, kernel = os.environ['TIRX_KCORAL_URL'], \
-        (Path(gpu_run.__file__).parent / 'testdata/run_kernel/affine.py').read_text()
-    output.mkdir(parents=True, exist_ok=True)
-    same = await text(url, output, kernel)
-    with tempfile.TemporaryDirectory() as directory:
-        workspace = fake_workspace(Path(directory) / 'workspace')
-        shutil.copyfile(__file__, workspace.root / 'faults.py')
-        env = gpu_run.RunnerEnvironment(workspace, gpu_run.GpuRunner(url, output / 'gpu-runs'))
-        result = await env.run('python /workspace/.tirx/kcoral_python.py --send /workspace/faults.py -- faults.py --inside')
-    line = next((x for x in result['output'].splitlines() if x.startswith('{"healthy"')), None)
-    (output / 'faults.json').write_text(json.dumps(json.loads(line), indent=1) if line else result['output'])
-    caught = False
-    if line:
-        report = json.loads(line)
-        for name, ends in report.items():
-            print(name, {check: (end['ok'], end['seconds']) for check, end in ends.items()} if 'quick' in ends else ends)
-        caught = all('quick' in ends and (ends['full']['ok'] or not ends['quick']['ok']) for ends in report.values()) \
-            and all(report[name]['quick']['ok'] for name in ('healthy', 'healthy again'))
-    print(json.dumps({'same_text': same, 'faults_caught': caught}))
-    return 0 if same and caught else 1
+    url = os.environ['TIRX_KCORAL_URL']
+    kernel = (Path(gpu_run.__file__).parent / 'testdata/run_kernel/affine.py').read_bytes()
+    done = output / 'done'
+    done.mkdir(parents=True, exist_ok=True)
+    under, decide = threading.local(), gpu_run.shown_later
+    gpu_run.shown_later = lambda args: not getattr(under, 'lease', False) and decide(args)
+
+    class Runner(gpu_run.GpuRunner):
+        lease = False
+
+        def request(self, *args):  # in a thread of its own
+            under.lease = self.lease
+            try:
+                return super().request(*args)
+            finally:
+                under.lease = False
+
+    def record(directory):
+        """The envelope and service of the request that ran, or None."""
+        found = [json.loads(path.read_text()) for path in directory.glob('gpu-run-*.json')]
+        ran = [r for r in found if (r.get('service') or {}).get('status') == 'COMPLETED' and isinstance(r.get('envelope'), dict)
+               and r['envelope'].get('step') not in ('unavailable', 'device_unavailable')]
+        return ran[-1] if ran else None
+
+    async def text(name, side):
+        directory = output / 'requests' / f'{name}-{side}'
+        runner = Runner(url, directory)
+        runner.lease = side == 'under'
+        if name == 'time-limit':
+            assert runner.module.count('\nRUN_SECONDS = 90 ') == 1
+            runner.module = runner.module.replace('\nRUN_SECONDS = 90 ', '\n' + SHORT)
+        path = '/workspace/k.py'
+        result, writes = await runner._run([path, *CASES[name]], {path: kernel}, path, None, gpu_run.DEFAULT_SAVE)
+        ran = record(directory)
+        return ran and {'output': result['output'], 'exit_code': result['exit_code'], 'arrays': arrays(writes),
+                        'lease_ms': ran['service'].get('lease_held_ms'), 'shown': ran['envelope'].get('shown', False)}
+
+    async def fault_request(name):
+        directory = output / 'requests' / name
+        with tempfile.TemporaryDirectory() as scratch:
+            workspace = fake_workspace(Path(scratch) / 'workspace')
+            shutil.copyfile(__file__, workspace.root / 'faults.py')
+            env = gpu_run.RunnerEnvironment(workspace, Runner(url, directory))
+            result = await env.run('python /workspace/.tirx/kcoral_python.py --send /workspace/faults.py -- faults.py '
+                                   f'--inside {name}')
+        states = [json.loads(line) for line in result['output'].splitlines() if line.startswith('{"state"')]
+        return {'states': {s.pop('state'): s for s in states}, 'output': result['output']} if states else None
+
+    async def once(name, call):
+        path = done / f'{name}.json'
+        if path.exists():
+            return
+        try:
+            found = await call
+        except Exception as error:
+            found = print('ERROR', name, f'{type(error).__name__}: {error}', flush=True)
+        if found:
+            part = path.with_suffix('.part')
+            part.write_text(json.dumps(found, indent=1))
+            part.rename(path)
+        print('done' if found else 'NOT DONE', name, flush=True)
+    wanted = {f'{name}-{side}': (text, name, side) for name in CASES for side in ('under', 'after')}
+    wanted.update({name: (fault_request, name) for name in FAULTS})
+    left = {name: call for name, call in wanted.items() if not (done / f'{name}.json').exists()}
+    await asyncio.gather(*(once(name, function(*args)) for name, (function, *args) in left.items()))
+    found = {name: json.loads((done / f'{name}.json').read_text()) for name in wanted if (done / f'{name}.json').exists()}
+    missing = sorted(set(wanted) - set(found))
+    summary = {'missing': missing, 'text': {}, 'lease_ms': {}}
+    for name in CASES:
+        sides = [found.get(f'{name}-{side}') for side in ('under', 'after')]
+        if all(sides):
+            summary['text'][name] = text_problem(name, *sides, gpu_run.EXPRESSIONS_STOPPED) or 'ok'
+            summary['lease_ms'][name] = [side['lease_ms'] for side in sides]
+    states = {name: ends for request in FAULTS for name, ends in found.get(request, {}).get('states', {}).items()}
+    summary['checks'] = {name: {check: [end['ok'], end['seconds']] for check, end in ends.items()} if 'quick' in ends else ends
+                         for name, ends in states.items()}
+    summary['same_text'] = len(summary['text']) == len(CASES) and set(summary['text'].values()) == {'ok'}
+    problem = fault_problem(states)
+    summary['faults_caught'] = problem is None
+    if problem:
+        summary['faults_problem'] = problem
+    (output / 'summary.json').write_text(json.dumps(summary, indent=1))
+    print(json.dumps(summary, indent=1))
+    return 3 if missing else 0 if summary['same_text'] and summary['faults_caught'] else 1
 
 
 def main(argv):
     if argv[:1] == ['--fault']:
         return fault(argv[1], int(argv[2]))
-    if argv == ['--inside']:
-        print(json.dumps(faults()))
-        return 0
+    if argv[:1] == ['--inside']:
+        return faults(argv[1])
     if len(argv) != 1:
         raise SystemExit(__doc__)
     return asyncio.run(send(Path(argv[0]).resolve()))
