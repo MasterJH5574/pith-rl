@@ -7,9 +7,9 @@
 #   2. Byte identity of our build against the judge's own build of the controls (compare_judge_build.py).
 #   3. Old against new on identical kernels (compare_judge_split.py): positives over $ROUNDS rounds,
 #      compile/contract/correctness negatives once; verdicts, timing, lease wait and hold.
-#   4. run_remote_validation.sh: CPU gate, build, GEMM and attention correctness, three-timing
-#      reward, wrong-attention rejection.
-#   5. calibrate_harness_timing.sh for both tasks (nine requests each), then the prespecified
+#   4. run_remote_validation.sh: CPU gate, build, every task's control, three-timing
+#      reward, wrong-kernel rejection.
+#   5. calibrate_harness_timing.sh for GEMM (nine requests each), then the prespecified
 #      triples through the reward with the new task identities against the frozen references.
 # Nothing is activated here.
 # usage: TIRX_ENROOT_CONFIG=<staged executor.json> validate_judge_split.sh PREVIOUS_JUDGE_TREE [ROUNDS]
@@ -45,13 +45,12 @@ env -u TIRX_SANDBOX_BACKEND -u TIRX_ENROOT_CONFIG "$python" -m unittest examples
 judge() {
   bash setup/tirx-b200/rl/with_kcoral_tunnel.sh "$python" "$@"
 }
-judge setup/tirx-b200/rl/compare_judge_build.py "$output/build-identity" gemm gemm-native attention
-judge setup/tirx-b200/rl/compare_judge_split.py "$output/compare-positive" "$base" "$rounds" gemm gemm-native attention
-judge setup/tirx-b200/rl/compare_judge_split.py "$output/compare-negative" "$base" 1 gemm-compile-error gemm-source-contract attention-wrong attention-compile-error
+judge setup/tirx-b200/rl/compare_judge_build.py "$output/build-identity" gemm gemm-native silu_and_mul
+judge setup/tirx-b200/rl/compare_judge_split.py "$output/compare-positive" "$base" "$rounds" gemm gemm-native silu
+judge setup/tirx-b200/rl/compare_judge_split.py "$output/compare-negative" "$base" 1 gemm-compile-error gemm-source-contract silu-wrong silu-compile-error
 
 bash setup/tirx-b200/rl/run_remote_validation.sh
 bash setup/tirx-b200/rl/calibrate_harness_timing.sh gemm
-bash setup/tirx-b200/rl/calibrate_harness_timing.sh attention
 
 "$python" - "$SLURM_JOB_ID.$SLURM_STEP_ID" "$output" <<'PYCODE'
 import json, sys
@@ -66,7 +65,7 @@ for name in ('compare-positive', 'compare-negative'):
     data = json.loads((output / name / 'summary.json').read_text())
     assert data['passed'], name
     summary['compare'][name] = data['cases']
-for task in ('gemm', 'attention'):
+for task in ('gemm',):
     data = json.loads(Path(f'workspace/harness-timing/{step}-{task}/result.json').read_text())
     assert data['status'] == 'completed'
     task_id = data['reports'][0]['task_id']

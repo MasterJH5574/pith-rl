@@ -75,13 +75,13 @@ async def main():
     results, passed = {}, True
     # Every task the executor carries starts and sees its own guide under its own name, the path its
     # prompt cites, and no generic EXPLORATION.md.
+    first = next(iter(executor['tasks']))  # its sandbox also runs the image-wide checks
     for task in executor['tasks']:
         guide = get_task(task).sandbox['docs']
         digest = hashlib.sha256((Path(__file__).resolve().parents[1] / 'docs' / guide).read_bytes()).hexdigest()
         # The other registry tasks' guides, task files and oracles are not even listed: the tasks
         # share one node-local extraction, and the worker shows a private /opt view
-        # (enroot_worker.opt_view). Files the image itself carries (GEMM.md, ATTENTION.md, a helper
-        # several tasks pin) are left out.
+        # (enroot_worker.opt_view). Files the image itself carries are left out.
         image = {path for t in executor['tasks'] for path in task_mounts(t)
                  if (rootfs / path.lstrip('/')).is_file() and (rootfs / path.lstrip('/')).stat().st_size > 0}
         others = sorted({path for t in executor['tasks'] for path in task_mounts(t)}
@@ -95,7 +95,7 @@ async def main():
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:
             for name, command in ([*checks(record, spec, executor.get('task_masks', {}).get(task, ())), task_checks[1]]
-                                  if task == 'gemm' else task_checks):
+                                  if task == first else task_checks):
                 seed = (env.ready or {}).get('numsim_prebuilt') or {}
                 if name == 'numsim-prebuilt' and not seed.get('seeded') and 'different CPU' in seed.get('reason', ''):
                     # The image was prebuilt on another CPU model (an AMD cpuonly build checked on an

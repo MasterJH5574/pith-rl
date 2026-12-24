@@ -153,7 +153,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--image', default=IMAGE)
-    parser.add_argument('--task', choices=['gemm','attention'], default='gemm')
+    parser.add_argument('--task', choices=['gemm'], default='gemm')
     parser.add_argument('--max-calls',type=int,default=48)
     args = parser.parse_args()
     asyncio.run(serve(args.output, args.image, args.max_calls, args.task))

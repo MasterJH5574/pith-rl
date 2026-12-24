@@ -220,8 +220,6 @@ class GuideTests(unittest.TestCase):
         docs = task_registry.BASE / 'docs'
         for directory in (docs, *sorted((docs / 'v12j').glob('guide_*'))):
             for name, task in task_registry.tasks().items():
-                if name in task_registry.LEGACY_TASKS:
-                    continue
                 with self.subTest(guide=f'{directory.name}/{task.sandbox["docs"]}'):
                     path, before = '/opt/tirx-docs/GUIDE.md', (directory / task.sandbox['docs']).read_text()
                     files = {path: before.encode(), '/opt/other.py': b'x'}

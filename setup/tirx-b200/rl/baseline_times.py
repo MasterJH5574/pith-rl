@@ -10,11 +10,14 @@ Each request counts once, whatever files hold it. The spread is kept beside it: 
 so its time grows with the load of the judge's host, by up to 2x for the linear-attention tasks. calibration_ms is
 the median of the calibration requests alone (workspace/harness-timing), sent one at a time.
 
-GEMM is left out: its baseline is a TIRx kernel, which the model is not shown.
-
 Reads episode.json, result.json and evaluation-*.json under each ROOT and the episode.json in salvage archives
 (<episode>.tar.gz). To add a task, or after a change of the GPU, compiler, timer or an oracle, time it first with
 calibrate_registry_task.py, whose requests do time the reference.
+
+baseline-times.json (its calibration values and every spread) was derived on the cluster at 16:29 UTC on 2026-12-23, by
+job 5488017, with P=/mnt/weka/shrd/ci/haok/pith-rl and these ROOTs:
+    $P/*/workspace $P/image-v12r/gate*-checkout/workspace $P/salvage ~/pith-rl/*/workspace
+Runs since then have added, moved and archived requests under them, so the same command can now give other medians.
 
 usage: baseline_times.py OUTPUT.json ROOT... [--jobs N]
 """
@@ -82,7 +85,7 @@ def reports(value):
 def accepted(report):
     task = report.get('task_id')
     found, pinned = find_task_id(task), HARNESS_CALIBRATION['tasks'].get(task)
-    if found is None or found[0].name == 'gemm' or pinned is None:
+    if found is None or pinned is None:
         return False
     oracle = report.get('reference_sha256') or ''
     return (report.get('device_uuid') == DEVICE and report.get('compiler_version') == COMPILER

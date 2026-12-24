@@ -7,8 +7,8 @@ accumulator in tensor memory (K=16 per MMA, the descriptor advanced 32 bytes per
 tcgen05.commit to free a stage and to publish the accumulator, and a tcgen05.ld 32x32b epilogue
 converting pairs with cvt.rn.bf16x2.f32.
 Changes for the task contract (entry gemm(A, B, C)): no 2-CTA cluster, no CLC persistent
-scheduler and no TMA store: one CTA per 128x128 output tile (UMMA M=128, N=128, cta_group::1),
-a 4-stage pipeline, and BF16 rows stored straight to global memory.
+scheduler and no TMA store: one CTA per 128x256 output tile (UMMA M=128, N=256, cta_group::1), so the
+128 CTAs of the launch run at once, a 4-stage pipeline, and BF16 rows stored straight to global memory.
 """
 import tirx_kernels.tirx_lite as txl
 
@@ -16,14 +16,14 @@ M = 2048
 N = 2048
 K = 2048
 BM = 128
-BN = 128
+BN = 256
 BK = 64
 KT = 32
-NT = 16
+NT = 8
 STAGES = 4
 THREADS = 192
-STAGE_BYTES = 32768
-TMEM_COLS = 128
+STAGE_BYTES = 49152
+TMEM_COLS = 256
 TMA_LOAD = "cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes"
 MMA = "tcgen05.mma.cta_group::1.kind::f16"
 COMMIT = "tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64"

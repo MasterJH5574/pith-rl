@@ -3619,7 +3619,6 @@ class ExportCheckTests(unittest.IsolatedAsyncioTestCase):
         from .core import kernel_entry
         from . import task_registry
         self.assertEqual(kernel_entry({'task': 'gemm'}), 'gemm')
-        self.assertEqual(kernel_entry({'task': 'attention'}), 'attention')
         name, task = next(iter(task_registry.tasks().items()))
         self.assertEqual(kernel_entry({'task': name}), task.entry)
         self.assertIsNone(kernel_entry({'task': 'no_such_task'}))

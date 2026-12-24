@@ -2,7 +2,8 @@
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
-(`task_registry.require_runnable`). GEMM and attention need none of this.
+(`task_registry.require_runnable`). The single-head attention task is retired (`tasks/index.json` `retired`): it cannot run, and its recorded results
+stay readable by task ID.
 
 Steps 1–3 are CPU only (3 is optional), step 4 uses the judge once, step 5 uses it for nine requests per task.
 Status (November 23): the v1 shapes (256/512 rows) were calibrated at 3.6–4.9 µs, too close to
@@ -46,13 +47,15 @@ work stays under about 25 s, keeping each row's op, dtypes, layout and scale sch
   (row: 512–1024).
 - `gemv_decode`: 16×16384×4096 (the row's top corner).
 - `grouped_gemm`: BF16, 4 variable-size row segments (M_INDPTR), 4096×2048×2048.
-- gemm's eval shape `2048` (row 2's 1024³ doubled): judge entry `gemm_2048_worker.py`, timed against
-  the TK zoo kernel like 1024, control `rl/controls/gemm_2048.py`.
+- gemm's shapes `128` (default), `1024` and `2048` (row 2's 1024³ doubled): one oracle, `gemm_oracle.py`, whose
+  size each `gemm*_reference.py` names; controls `rl/controls/gemm.py`, `gemm_1024.py` and `gemm_2048.py`.
 Warm gate times were first measured on fs-mbz-gpu-225 (3999117.1226/.1229/.1230/.1231/.1267/.1296,
 a measurement-only executor on a private f88de extraction) and re-measured on the v11 runtime (see
 "v11 budget re-measurement" below). gemm keeps 600 s: it is one budget for every shape. A
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
-`gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
+`gemm_2048.jsonl`). Calibrate each shape with `calibrate_registry_task.sh gemm [--shape 1024|2048]`: until December
+23 GEMM had its own worker and a TIRx kernel as baseline (task IDs up to v12); from v13 it runs in `task_worker.py`,
+with a PyTorch baseline, as every other task does, and none of its shapes is calibrated yet.
 
 GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` December 22): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
 window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with
@@ -309,7 +312,7 @@ change in the checkout cannot reach a running sandbox. A registry task with no p
 So a task change (shape, oracle, guide) needs re-validation and re-promotion of the
 executor, not a new image. The trusted gate and tool files (`harness_check.py`, `cpu_gate.py`, the
 contracts) stay in the image (sandbox-additions `trusted_files`, pinned by `/opt/task-provenance.json`);
-a pin cannot replace them. GEMM and attention keep their image files.
+a pin cannot replace them.
 
 The judge needs no deployment: `remote_executor.py` and `measure_launcher.py` are uploaded with
 every request. A new task's worker entry and oracle file must still be added to their allowlists
@@ -372,7 +375,7 @@ $S --cpus-per-task=2 --mem=16G --time=240 --job-name=pith-rl/calibrate-<task> \
 The script sends the control through the production `CheckedEvaluator` nine times and checks the
 reports. It then writes `harness-calibration-entry.json`.
 
-`reference_ms` is the control's median latency, as for GEMM and attention. `--reference baseline`
+`reference_ms` is the control's median latency, as for GEMM. `--reference baseline`
 uses the median Torch time instead. **Decide which one before the first task is activated.**
 
 The nine requests also time the task's Torch reference (`time_baseline`), which evaluations do not. The PyTorch time
@@ -391,4 +394,4 @@ Move the entry from `harness-calibration.json` `pending` into `tasks`. Then set 
 
 `test_task_registry`'s golden record pins `TASK_IDS`, the prepare_data rows and the calibration
 tasks. Those fields change on purpose when a task is activated, so update them in the same commit.
-The GEMM and attention entries must stay identical.
+The GEMM entries must stay identical.

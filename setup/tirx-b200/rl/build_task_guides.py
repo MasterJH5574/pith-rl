@@ -31,7 +31,6 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCS = BASE / 'docs'
 OUTPUT = DOCS / 'v12j'
-LEGACY = ('gemm', 'attention')
 OPTIONS = ('guide_factory', 'guide_layout')
 WIDTH = 104
 MAX_LINES = 120
@@ -412,8 +411,6 @@ def outputs():
     (a size variant's guide is overlaid with its own text, not the default shape's)."""
     files = {}
     for task in json.loads((BASE / 'tasks/index.json').read_text())['tasks']:
-        if task in LEGACY:
-            continue
         spec = json.loads((BASE / 'tasks' / f'{task}.json').read_text())
         for parts, options in [(parse(task, docs), options) for docs in guides(spec) for options in VARIANTS]:
             text = build(parts, options)

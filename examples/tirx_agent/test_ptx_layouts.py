@@ -195,7 +195,7 @@ class OverlayMountTests(unittest.TestCase):
         generated = task_registry.BASE / 'kb/generated/ptx_layouts' / task_registry.MANUALS
         if not (generated / 'ptx_isa.rst').is_file():
             self.skipTest('the overlay is not built (build_ptx_overlay.py)')
-        task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
+        task = next(iter(task_registry.tasks()))
         mounts = task_registry.task_mounts(task, options=['ptx_layouts'])
         for name in ('ptx_isa.rst', 'INDEX.md'):
             self.assertEqual(mounts[f'/opt/tirx-docs/{task_registry.MANUALS}/{name}'], generated / name)

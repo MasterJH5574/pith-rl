@@ -1,8 +1,8 @@
 """Our build of a candidate for the B200 judge: the judge's own ``prepare`` step on our CPUs.
 
-The trusted worker (``b200_worker.py``/``attention_worker.py``) compiles reference and
+The trusted worker (``task_worker.py``) compiles the
 candidate for sm_100a, applies the source contract and CPU-side checks, and exports the
-libraries its GPU ``measure`` step loads. Here it runs unchanged, in a fresh sandbox laid out
+library its GPU ``measure`` step loads. Here it runs unchanged, in a fresh sandbox laid out
 as the judge's (read-only /opt/trusted, writable /work, UID 65534, no GPU device) with the
 judge's resource limits, but for CPU time (PREPARE_CPU). The result has the worker's exit code and output, CPU and wall
 seconds, the exported artifacts as bytes and their sha256 digests.
@@ -17,7 +17,7 @@ import tempfile
 
 from .environment import SandboxInfrastructureError, make_environment
 
-ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+ARTIFACTS = ('prepare.json', 'candidate.so')
 # The prepare step's RLIMIT_CPU (soft, hard) and wall seconds, by large_compile. It is our build of
 # the candidate (tvm.compile and export, no GPU), so it has its own budget, not the judge measure's
 # kernel budget (90 s; remote_executor._cpu_limits, which still holds the candidate's GPU phases).

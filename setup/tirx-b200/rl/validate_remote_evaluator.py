@@ -50,16 +50,15 @@ async def main():
             (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
             print(task, 'CPU safety, GPU correctness and reward passed', flush=True)
             evaluators[task] = evaluator
-        # Preserve the legal interface and memory accesses; deliberately write zero.
-        evaluator, source = evaluators['attention'], controls()['attention'].read_text()
-        wrong = source.replace('txl.assign(acc[0],acc[0]/total[0])',
-                               'txl.assign(acc[0],txl.float32(0))')
+        # Preserve the legal interface and memory accesses; deliberately compute the wrong product.
+        evaluator, source = evaluators['silu_and_mul'], controls()['silu_and_mul'].read_text()
+        wrong = source.replace('txl.ptx.mul.f32(out, silu, b)', 'txl.ptx.mul.f32(out, silu, a)')
         if wrong == source:
             raise RuntimeError('Negative control mutation did not apply')
         bad = await evaluate(evaluator, wrong)
         if bad.get('correct') or bad.get('failure_kind') != 'correctness':
             raise RuntimeError({'negative_control_failed': bad})
-        results['controls']['wrong-attention'] = {'passed': True, 'report': bad}
+        results['controls']['wrong-silu-and-mul'] = {'passed': True, 'report': bad}
         results['passed'] = True
     except BaseException as error:
         results['error'] = str(error)

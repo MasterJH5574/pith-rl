@@ -347,7 +347,7 @@ class MessageTests(HarnessTool):
     TEST_KERNEL = GOOD.replace('def mxfp8_quantize(', 'def probe(').replace('X: txl.Tensor((2048, 4096), "bfloat16"), ', '')
 
     def test_entry_checks_a_test_kernel_and_says_it_is_not_the_submission(self):
-        for task in ('mxfp8_quantize', 'gemm', 'attention'):
+        for task in ('mxfp8_quantize', 'gemm'):
             for mode in ('dump', 'synccheck', 'racecheck', 'probe'):
                 with self.subTest(task=task, mode=mode):
                     code, printed, saved = self.main(self.TEST_KERNEL, mode, '--entry', 'probe', task=task)

@@ -25,10 +25,10 @@ The [pre-integration checks and queue](../../artifacts/tirx-b200/pre-rl-20261103
 
 | Area | Files / behavior |
 |---|---|
-| What the model is asked | [GEMM prompt](prompts/gemm-bf16-nt.txt), [attention prompt](prompts/attention-causal-window.txt), [neutral instructions](profiles/provider-neutral-coding.json). Empty workspace, public references, no instruction mandate; stop at first correctness. |
-| Model-visible environment | [GEMM guide](docs/EXPLORATION.md), [attention guide](docs/ATTENTION.md), [CPU tools](harness_check.py). CPU Torch, executable zoo, PTX docs, SyncCheck, RaceCheck, NumSim, PTX dump and `apply_patch`. |
+| What the model is asked | [GEMM prompt](prompts/gemm-bf16-nt.txt), [neutral instructions](profiles/provider-neutral-coding.json). Empty workspace, public references, no instruction mandate; stop at first correctness. |
+| Model-visible environment | [GEMM guide](docs/EXPLORATION.md), [CPU tools](harness_check.py). CPU Torch, executable zoo, PTX docs, SyncCheck, RaceCheck, NumSim, PTX dump and `apply_patch`. |
 | Local rollout | [entry point](../../examples/tirx_agent/explore_b200.py), [episode loop](../../examples/tirx_agent/core.py), [inference](../../examples/tirx_agent/inference.py). Native tool protocols, budget accounting, failed-submit feedback, terminal grading and fresh final recheck. |
-| Isolation / evaluation | [Docker environment](../../examples/tirx_agent/environment.py), `CheckedEvaluator` in the entry point, [GPU adapter](../../examples/tirx_agent/kcoral_evaluator.py), [remote sandbox](remote_executor.py), [GEMM worker](b200_worker.py), [attention worker](attention_worker.py). Immutable source identity, independent CPU checks and GPU numerical tests. |
+| Isolation / evaluation | [Docker environment](../../examples/tirx_agent/environment.py), `CheckedEvaluator` in the entry point, [GPU adapter](../../examples/tirx_agent/kcoral_evaluator.py), [remote sandbox](remote_executor.py), [task worker](task_worker.py). Immutable source identity, independent CPU checks and GPU numerical tests. |
 | Submission interface | [factory contract](factory_contract.py), [DSL contract](exploration_contract.py). One native kernel, including supported factory/tensor-map host setup; not arbitrary host computation or multiple GPU kernels. |
 | API / harness comparisons | [API runner](run_api_study.py), [shared MCP tools](codex_baseline_bridge.py), [DeepSeek Harness runner](run_dsh_study.py). Same task tools/judge; native OpenAI Codex used a separately archived runner without our submission ABI. |
 | Evidence / training boundary | [milestones](../../examples/tirx_agent/milestones.py), [alignment](../../examples/tirx_agent/alignment.py), [reward](../../artifacts/tirx-b200/REWARDS.md). Local sampled IDs/log probabilities are retained. API usage is not RL policy data. `generate.py` is an unvalidated Slime/SGLang prototype, not the current rollout baseline. |
@@ -36,7 +36,7 @@ The [pre-integration checks and queue](../../artifacts/tirx-b200/pre-rl-20261103
 ## Current runtime and commands
 
 [Runtime pins](runtime.json) now select the validated stable Enroot image for
-GEMM and attention. Use the cluster launchers linked above with their explicit
+GEMM. The single-head attention task is retired (`tasks/index.json`); its recorded results stay readable. Use the cluster launchers linked above with their explicit
 Enroot configuration. The following standalone commands require the historical
 study's Docker manifests and sources; the stable Enroot image is not a Docker image.
 Those launchers respect the explicitly selected Docker endpoint and use
@@ -56,11 +56,11 @@ For a local Qwen run, explicitly select an idle, usable inference GPU:
 export INFERENCE_GPU_UUID=GPU-...  # actual idle inference device, separate from judge
 setup/tirx-b200/run-exploration.sh \
   --model /raid/catalyst/models/Qwen3.8-27B \
-  --task attention --output "$B200_RUNTIME_ROOT/runs/qwen-attention-new" --seed 200
+  --task gemm --output "$B200_RUNTIME_ROOT/runs/qwen-gemm-new" --seed 200
 ```
 
-Use `--task gemm` for GEMM; `--size 128` or `--size 1024` selects its square shape.
-Attention's shape is fixed. Defaults: 48 turns, 131,072 context tokens, 8,192
+For GEMM, `--size 128` or `--size 1024` selects its square shape.
+Defaults: 48 turns, 131,072 context tokens, 8,192
 output tokens per generation chunk with prefix continuation, thinking enabled,
 temperature 0.6, top-p 0.95, top-k 20, 10,800 seconds. Resource controls such as
 sharding/prefill chunking remain available for other checkpoints. They are not
@@ -75,8 +75,8 @@ For DeepSeek, run a budgeted proxy in a separate terminal. Only the proxy needs
   --output "$B200_RUNTIME_ROOT/runs/proxy-new" --port 8913 \
   --cap-usd 2 --max-generated-per-run 100000
 "$B200_PYTHON" setup/tirx-b200/run_api_study.py \
-  --output "$B200_RUNTIME_ROOT/runs/deepseek-attention-new" --controller direct \
-  --model deepseek-flash --task attention --proxy http://127.0.0.1:8913
+  --output "$B200_RUNTIME_ROOT/runs/deepseek-gemm-new" --controller direct \
+  --model deepseek-flash --task gemm --proxy http://127.0.0.1:8913
 ```
 
 `--controller codex` selects Codex with the shared tools. Stop the proxy after
@@ -110,7 +110,7 @@ later operator compilation as post-hoc evidence, not feedback the agent received
 ```sh
 "$B200_PYTHON" -m unittest examples.tirx_agent.test_core \
   examples.tirx_agent.test_b200 examples.tirx_agent.test_b200_numerics \
-  examples.tirx_agent.test_baseline examples.tirx_agent.test_attention
+  examples.tirx_agent.test_baseline
 "$B200_PYTHON" setup/tirx-b200/audit_exploration.py /path/to/completed/episode
 ```
 

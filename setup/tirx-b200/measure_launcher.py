@@ -32,7 +32,8 @@ import time
 
 TRUSTED = '/opt/trusted'
 # The worker entries with a measure step (remote_executor.ENTRIES, with its registry task entries).
-ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py',
+ENTRIES = {'probe_worker.py',
+           'gemm_worker.py', 'gemm_1024_worker.py', 'gemm_2048_worker.py',
            'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py', 'nvfp4_quantize_worker.py',
            'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py', 'gqa_window_attention_worker.py',
            'gqa_causal_prefill_worker.py', 'gqa_prefill_d256_worker.py', 'paged_gqa_decode_worker.py',
@@ -45,7 +46,7 @@ ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_
            'mxfp8_quantize_t512_d14336_worker.py'}
 # What the measure steps import, in their order; none of these initializes CUDA on import.
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
-           'harness_benchmark_common', 'gpu_timing', 'factory_contract', 'attention_reference')
+           'harness_benchmark_common', 'gpu_timing', 'factory_contract')
 # The judge-only module of the staged measure (remote_executor.STAGED).
 STAGED = 'staged_measure'
 DEFER_BRIDGE = 'TVM_FFI_DISABLE_TORCH_C_DLPACK'

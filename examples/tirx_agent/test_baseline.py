@@ -31,7 +31,7 @@ class BaselineTests(unittest.TestCase):
         self.assertNotIn('128x128', prompt)
         with self.assertRaises(ValueError):
             task_prompt(256)
-        for task, size in [('attention', 1024), ('unknown', 128)]:
+        for task, size in [('silu_and_mul', 1024), ('attention', 128), ('unknown', 128)]:
             with self.subTest(task=task, size=size), self.assertRaises(ValueError):
                 task_prompt(size=size, task=task)
 

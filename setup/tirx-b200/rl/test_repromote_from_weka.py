@@ -106,16 +106,16 @@ class Fixture:
             'state_directory': 'old/sandboxes', 'cpu_validation': 'old/controls/results.json',
             'image_path': f'/tmp/pith-rl-sandbox-candidates-4688-3280666/tirx-{self.digest}.sqsh',
             'tasks': {t: {'rootfs': node_local, 'source_image': identity, 'node': 'fs-mbz-gpu-086'}
-                      for t in ('gemm', 'attention')},
+                      for t in ('gemm', 'silu_and_mul')},
             'execution_sha256': hashes, 'sandbox_cpus': 4})
         write(self.validated / 'task-runtime.json', {
-            'runtime_id': self.runtime_id, 'images': {'gemm': identity, 'attention': identity},
+            'runtime_id': self.runtime_id, 'images': {'gemm': identity},
             'image_format': 'enroot-squashfs', 'harness_commit': 'bf7b0e0c',
             'image_path': f'/tmp/pith-rl-sandbox-candidates-4688-3280666/tirx-{self.digest}.sqsh'})
         write(self.validated / 'config.json', CONFIG | {'runtime_id': self.runtime_id})
         self.candidate = self.runtime / f'candidates/v3-{self.sha12}'
         task = {'source_image': identity, 'rootfs': None, 'node': None}
-        write(self.candidate / 'image.json', {'image_path': '/tmp/somewhere.sqsh', 'tasks': {'gemm': task, 'attention': task}})
+        write(self.candidate / 'image.json', {'image_path': '/tmp/somewhere.sqsh', 'tasks': {'gemm': task}})
         self.originals = {n: (self.validated / n).read_bytes() for n in ('executor.json', 'task-runtime.json', 'config.json')}
 
     def shared_rootfs(self):

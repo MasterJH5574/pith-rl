@@ -124,13 +124,10 @@ class CaseTests(unittest.TestCase):
             {'index': [1, 5], 'actual': 7.0, 'expected': 0.0}, {'index': [2, 5], 'actual': 7.0, 'expected': 0.0},
             {'index': [4, 0], 'actual': 'inf', 'expected': 0.0}, {'index': [4, 5], 'actual': 'nan', 'expected': 0.0}])
 
-    def test_gemm_and_attention(self):
-        gemm = self.cases.gemm_case(['A', 'B', 'C'], 64)
+    def test_gemm(self):
+        gemm = self.cases.registry_case(entry_of('gemm'))
         a, b = (gemm.before[name].astype('float32') for name in 'AB')
-        attention = self.cases.attention_case(['Q', 'K', 'V', 'O'])
-        ref = importlib.import_module('attention_reference')
-        for case, output, good in ((gemm, 'C', a @ b.T), (attention, 'O', ref.reference(
-                *(attention.before[name].astype('float32') for name in 'QKV')))):
+        for case, output, good in ((gemm, 'C', a @ b.T),):
             with self.subTest(case=case.name):
                 good = good.astype(case.before[output].dtype)
                 self.assertTrue(case.report({output: good})['ok'])
@@ -177,19 +174,18 @@ class CaseTests(unittest.TestCase):
                     self.assertNotEqual(sample['actual'], sample['expected'])
 
     def test_a_kernel_must_have_the_tasks_parameters(self):
-        case = self.cases.gemm_case(['A', 'B', 'C'], 16)
-        params = [(name, (16, 16), 'bfloat16') for name in 'ABC']
-        self.assertEqual(case.values('k', params)['A'].shape, (16, 16))
+        entry = entry_of('gemm')
+        case = self.cases.registry_case(entry)
+        params = [(name, (128, 128), 'bfloat16') for name in 'ABC']
+        self.assertEqual(case.values('k', params)['A'].shape, (128, 128))
         self.assertFalse(np.shares_memory(case.values('k', params)['C'], case.before['C']))  # numsim writes to its arrays
-        self.assertEqual(case.values('k', [('A', (256,), 'bfloat16'), *params[1:]])['A'].shape, (256,))
-        for bad in (params[:2], [('A', (16, 16), 'float32'), *params[1:]], [('A', (8, 32), 'bfloat16'), *params[1:]],
-                    [('A', None, 'bfloat16'), *params[1:]], [('B', (16, 16), 'bfloat16'), ('X', (16, 16), 'bfloat16'), params[2]]):
+        self.assertEqual(case.values('k', [('A', (16384,), 'bfloat16'), *params[1:]])['A'].shape, (16384,))
+        for bad in (params[:2], [('A', (128, 128), 'float32'), *params[1:]], [('A', (64, 256), 'bfloat16'), *params[1:]],
+                    [('A', None, 'bfloat16'), *params[1:]], [('A', (16, 16), 'bfloat16'), *params[1:]]):
             with self.subTest(bad=bad), self.assertRaisesRegex(self.cases.CaseError, 'by position: A: bfloat16'):
                 case.values('k', bad)
-            if bad[0][0] == 'A':  # GEMM's case takes the kernel's own names
-                with self.subTest(bad=bad), self.assertRaisesRegex(self.cases.CaseError, 'task\'s '):
-                    self.cases.check_parameters({'name': 'gemm'}, 'k', bad)
-        self.cases.check_parameters({'name': 'gemm'}, 'k', params)
+            with self.subTest(bad=bad), self.assertRaises(self.cases.CaseError):
+                self.cases.check_parameters(entry, 'k', bad)
         for task, shape in SHAPES:  # without making the case
             entry = entry_of(task, shape)
             oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
@@ -500,13 +496,12 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(ops[returned + 1]['op'], 'get_function')  # the launch's result is returned first
 
     def test_the_case_is_only_what_the_tasks_sandbox_shows(self):
-        for task, shape in [*SHAPES, ('gemm', None), ('attention', None)]:
+        for task, shape in [*SHAPES, ('gemm', None)]:
             with self.subTest(task=task, shape=shape):
                 files = self.gpu_run.case_files(task, shape)
                 entry = json.loads(files.pop('public_case.json'))
                 mounted = {Path(path).name: source.read_text() for path, source in {
-                    **task_registry.task_mounts(task, shape), '/opt/public_case.py': BASE / 'public_case.py',
-                    '/opt/attention_reference.py': BASE / 'attention_reference.py'}.items() if path.count('/') == 2}
+                    **task_registry.task_mounts(task, shape), '/opt/public_case.py': BASE / 'public_case.py'}.items() if path.count('/') == 2}
                 self.assertLessEqual(files.items(), mounted.items())
                 self.assertEqual(set(entry), {'name', 'parameters', 'oracle'})
                 if task in REGISTRY_TASKS:

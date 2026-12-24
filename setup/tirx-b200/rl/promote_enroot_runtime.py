@@ -54,7 +54,7 @@ def main():
         assert all(report[mode]['report']['verdict'] == 'clean' for mode in ('synccheck', 'racecheck'))
         # The evaluator's own build of each control (the judge's prepare step) exported its libraries.
         assert 'candidate.so' in results['controls'][task]['reports']['judge_prepare']['artifact_sha256']
-    # Every registry task runs on this rootfs: GEMM and attention from the image's own files, the
+    # Every registry task runs on this rootfs: GEMM from the image's own files, the
     # others from their specification files, mounted at sandbox start and pinned here. The pins must
     # be the ones the controls were validated with, and this checkout must still match them.
     tasks = list(registry_tasks())

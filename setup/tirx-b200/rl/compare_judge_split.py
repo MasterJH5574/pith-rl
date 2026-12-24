@@ -23,23 +23,23 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 CONTROLS = ROOT / 'setup/tirx-b200/rl/controls'
 NATIVE = (ROOT / 'setup/tirx-b200/native_reference.py').read_text()
-WRONG_ATTENTION = ('txl.assign(acc[0],acc[0]/total[0])', 'txl.assign(acc[0],txl.float32(0))')
+WRONG_SILU = ('txl.ptx.mul.f32(out, silu, b)', 'txl.ptx.mul.f32(out, silu, a)')
 
 
 def cases():
     gemm = (CONTROLS / 'gemm.py').read_text()
-    attention = (CONTROLS / 'attention.py').read_text()
-    wrong = attention.replace(*WRONG_ATTENTION)
+    silu = (CONTROLS / 'silu_and_mul.py').read_text()
+    wrong = silu.replace(*WRONG_SILU)
     bad_dtype = NATIVE.replace('C: T.Tensor((128, 128), "bfloat16")', 'C: T.Tensor((128, 128), "float32")')
-    assert wrong != attention and bad_dtype != NATIVE
+    assert wrong != silu and bad_dtype != NATIVE
     return {
         'gemm': ('gemm', gemm),                                   # control kernel, positive
         'gemm-native': ('gemm', NATIVE),                          # inline native kernel, positive
         'gemm-compile-error': ('gemm', bad_dtype),                # rejected by the compile checks
         'gemm-source-contract': ('gemm', gemm + 'import os\n'),   # rejected by the source contract
-        'attention': ('attention', attention),                    # positive
-        'attention-wrong': ('attention', wrong),                  # correctness negative
-        'attention-compile-error': ('attention', attention + 'import os\n'),
+        'silu': ('silu_and_mul', silu),                           # positive
+        'silu-wrong': ('silu_and_mul', wrong),                    # correctness negative
+        'silu-compile-error': ('silu_and_mul', silu + 'import os\n'),
     }
 
 

@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.enroot_worker import sandbox_masks, select_shape
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import (BASE, CPU_GATE_SECONDS, LEGACY_TASKS, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
+from examples.tirx_agent.task_registry import (BASE, CPU_GATE_SECONDS, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
                                                shape_file_pins, task_file_pins, task_masks, tasks as registry_tasks)
 from test_rc0 import SOURCE
 
@@ -134,7 +134,7 @@ async def main():
                 if seen['exit_code'] or seen['timed_out']:
                     raise RuntimeError(f'{name}: an unmasked path is missing or empty in the sandbox: {seen}')
                 reports['unmasked_paths'] = len(own)
-            if task_pins and task not in LEGACY_TASKS:
+            if task_pins:
                 # The sandbox's guide is this shape's own (its introduction states the shape's sizes),
                 # whatever knowledge-base overlay is mounted, and not another shape's.
                 guide = f"/opt/tirx-docs/{get_task(task).sandbox['docs']}"
@@ -183,7 +183,10 @@ async def main():
                     modes=('synccheck',), expected={'synccheck': 'trace_error'})
         await check('source-contract', 'import os\n' + SOURCE,
                     modes=('synccheck',), expected={'synccheck': 'source_contract'})
-        await check('wrong-numerics', SOURCE,
+        reference, right = (BASE / 'rl/controls/gemm.py').read_text(), 'C[tid, n]'
+        if reference.count(right) != 1:
+            raise RuntimeError('The gemm control no longer stores C as this check expects')
+        await check('wrong-numerics', reference.replace(right, 'C[tid, 127 - n]'),
                     modes=('numsim',), expected={'numsim': 'numerical_mismatch'})
         for task, control in controls().items():
             await check(task, control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'))

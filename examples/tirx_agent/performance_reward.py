@@ -49,8 +49,8 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
-# The stored PyTorch time of each task (GEMM has none: its baseline is a TIRx kernel), which the judge does not time
-# in an evaluation. Shown to the model as torch_ms and never part of a reward. rl/baseline_times.py derives it.
+# The stored PyTorch time of each task, which the judge does not time in an evaluation. Shown to the model as
+# torch_ms and never part of a reward. rl/baseline_times.py derives it.
 BASELINE_TIMES = json.loads((_SETUP / 'baseline-times.json').read_text())['tasks']
 
 

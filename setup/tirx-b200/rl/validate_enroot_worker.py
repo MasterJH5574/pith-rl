@@ -27,6 +27,7 @@ def main():
     worker = Path(__file__).resolve().parents[3] / 'examples/tirx_agent/enroot_worker.py'
     sys.path.insert(0, str(worker.parents[2]))
     from examples.tirx_agent.enroot_environment import TOOL_LOADER
+    from examples.tirx_agent.task_registry import task_file_pins
     results = {}
     with tempfile.TemporaryDirectory(prefix='tirx-enroot-worker-') as state:
         (Path(state) / 'host-only-sentinel').write_text('must not be visible')
@@ -34,7 +35,8 @@ def main():
                sys.executable, str(worker), '--enroot', args.enroot,
                '--rootfs', args.rootfs, '--state', state, '--memory', str(2 * 1024**3),
                '--workspace-size', str(16 * 1024**2), '--timeout', '5', '--cpus', str(args.cpus),
-               '--loader', json.dumps(TOOL_LOADER)]
+               '--loader', json.dumps(TOOL_LOADER), '--task', 'gemm',
+               '--task-files', json.dumps(task_file_pins(['gemm'])['gemm'])]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         def rpc(method, **kwargs):
@@ -86,8 +88,8 @@ def main():
                      "'limits':[l.split()[-3:-1] for l in open('/proc/self/limits') if l.startswith(('Max cpu','Max address','Max file size'))]}))\n")
             from examples.tirx_agent.enroot_environment import JUDGE_LOADER
             from examples.tirx_agent.enroot_worker import JUDGE_PREPARE_CPU
-            build = rpc('judge_prepare', files={'kernel.py': 'unused', 'factory_worker.py': probe},
-                        entry='factory_worker.py', loader=JUDGE_LOADER)
+            build = rpc('judge_prepare', files={'kernel.py': 'unused', 'gemm_worker.py': probe},
+                        entry='gemm_worker.py', loader=JUDGE_LOADER)
             results['judge_build_sandbox'] = build
             seen = json.loads(build['stdout'])
             expected = {'uid': 65534, 'gid': 65534, 'cwd': '/work', 'caps': [0] * 5, 'no_new_privs': '1',
@@ -129,7 +131,8 @@ def main():
                 'enroot': args.enroot, 'python': sys.executable,
                 'state_directory': str(Path(args.output).resolve().parent / 'adapter-state'),
                 'tasks': {'gemm': {'source_image': 'probe-only', 'rootfs': args.rootfs,
-                                   'node': socket.gethostname()}}}
+                                   'node': socket.gethostname()}},
+                'task_files': task_file_pins(['gemm'])}
             async with EnrootEnvironment('probe-only', task='gemm', runtime=runtime,
                     memory='2g', workspace_size='16m', command_timeout=5) as env:
                 assert (await env.run('echo adapter > kernel.py'))['exit_code'] == 0
