@@ -169,6 +169,22 @@ class ExpressionSizeTests(unittest.TestCase):
             chain.append(self.Node(a=chain[-1], b=1))
         self.assertEqual(self.size(chain + [self.Node() for _ in range(5000)]), 5001)
 
+    def test_only_the_own_check_names_a_large_expression(self):
+        import sys, types
+        from unittest import mock
+        nodes = [self.Node()]
+        for _ in range(16):
+            nodes.append(self.Node(a=nodes[-1], b=nodes[-1], loc=len(nodes)))
+        tool, name = load_tool(None), 'tirx_harness.numsim.transpiler.native_frontend'
+        with mock.patch.dict(sys.modules, {name: types.SimpleNamespace(post_order_nodes=lambda body: body)}):
+            for count, named in ((9, []), (17, [(2 ** 17 - 1, 16)])):
+                kernel, seen = types.SimpleNamespace(body=nodes[:count]), []
+                tool.PROGRESS = None
+                tool.check_expression_size(kernel)
+                tool.PROGRESS = types.SimpleNamespace(large_expression=lambda *found: seen.append(found))
+                tool.check_expression_size(kernel)
+                self.assertEqual(seen, named)
+
     def test_a_walk_out_of_time_has_no_size(self):
         ticks = iter(range(100))
         self.assertIsNone(self.size([self.Node() for _ in range(5000)], seconds=2, clock=lambda: next(ticks)))

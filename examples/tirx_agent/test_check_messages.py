@@ -331,6 +331,28 @@ class StoppedCheckTests(unittest.TestCase):
         self.assertEqual(printed['report'], {'verdict': None, 'findings': [],
                                              'summary': 'racecheck produced no report (see reason).'})
 
+    def test_a_large_expression_is_named_as_the_check_runs_and_in_a_stopped_result(self):
+        place = 'type("L", (), dict(source_name=type("N", (), dict(name=str(path))), start_line=7))'
+        text = 'he largest expression of the kernel (kernel.py:7) has 229,374 operations once written out.'
+        for end in ('os.kill(os.getpid(), 9)', 'time.sleep(50)'):
+            status, out, saved = self.command('dump', 'dump', f'PROGRESS.large_expression(229374, {place}); {end}',
+                                              'timeout 3 {tool}')
+            printed = self.assert_stopped(out, saved, 'was', None, running='dump')
+            self.assertIn(' started. T' + text, printed['reason'])
+            self.assertNotIn('common cause', printed['reason'] + self.err)  # only the facts below EXPRESSION_CAUSE
+            self.assertEqual(self.err.count('\ndump: t' + text), 1)
+        end = f'globals().update(EXPRESSION_CAUSE=229374); PROGRESS.large_expression(229374, {place}); time.sleep(50)'
+        status, out, saved = self.command('dump', 'dump', end, 'timeout 3 {tool}')
+        self.assertIn(text + ' A common cause is a Python value rebuilt from itself', json.loads(out)['reason'])
+        # Killed together with its supervisor, as at the time limit of a command: the line and the file still say it
+        status, out, saved = self.command('dump', 'dump', f'PROGRESS.large_expression(229374, {place}); time.sleep(50)',
+                                          'timeout -s KILL 2 {tool}; sleep .3')
+        self.assertEqual(out, '')
+        self.assertIn('\ndump: t' + text, self.err)
+        self.assertIn(text, saved['large_expression'])
+        status, out, saved = self.command('dump', 'dump', f'PROGRESS.large_expression(229374, {place})')
+        self.assertNotIn('large', out + json.dumps(saved))
+
     def test_a_killed_process(self):
         for end, code, how in (('os.kill(os.getpid(), signal.SIGKILL)', 137, r'was killed \(SIGKILL\), as the sandbox '
                                 'does when its memory runs out; the process had used up to 0\\.\\d GiB of memory'),

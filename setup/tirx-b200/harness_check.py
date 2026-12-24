@@ -570,10 +570,10 @@ def _handle(value):
         return None
 
 
-def largest_expression(nodes, *, limit, seconds, clock=time.monotonic):
+def largest_expression(nodes, *, limit, seconds, clock=time.monotonic, found=None):
     """The tree size of the largest expression among ``nodes`` (children before their users), or the first
     size above ``limit``; None when the walk takes more than ``seconds``. An operand under a name not
-    listed in _CHILDREN counts as nothing, so a size is never overstated."""
+    listed in _CHILDREN counts as nothing, so a size is never overstated. ``found``, a list, receives that expression."""
     started, sizes, largest = clock(), {}, 0
     for number, node in enumerate(nodes):
         if number % 1024 == 0 and clock() - started > seconds:
@@ -587,6 +587,8 @@ def largest_expression(nodes, *, limit, seconds, clock=time.monotonic):
             children = getattr(node, name, None)
             if children is not None and not callable(children):
                 size += sum(sizes.get(_handle(child), 0) for child in children)
+        if size > largest and found is not None:
+            found[:] = [node]
         if size > limit:
             return size
         sizes[_handle(node)] = size
@@ -594,20 +596,34 @@ def largest_expression(nodes, *, limit, seconds, clock=time.monotonic):
     return largest
 
 
+# The general cause, as the final grading gives it for a build that did not finish (kcoral_evaluator.BUILD_UNFINISHED).
+REBUILT_VALUE = ('A common cause is a Python value rebuilt from itself several times per step: each use repeats the whole '
+                 'earlier expression, so its size grows exponentially. A value stored in a TIR variable is not repeated.')
+# The model's own check names the kernel's largest expression from this size on, as it starts and in the result of a check
+# that was stopped: an MXFP8 episode spent about 70 of its 90 minutes on compiles that said only "running dump".
+# Below EXPRESSION_CAUSE, the size from which no compile finishes, it states the line and the size only: something else may
+# be what takes the time.
+EXPRESSION_SHOWN = 10_000
+EXPRESSION_CAUSE = EXPRESSION_NODES
+LARGE_EXPRESSION = 'the largest expression of the kernel{where} has {size:,} operations once written out.'
+
+
 def check_expression_size(func):
     """Raise ExpressionTooLarge for a kernel no compiler run can finish. Any trouble of the walk itself
-    lets the kernel through."""
+    lets the kernel through. The model's own check names an expression above EXPRESSION_SHOWN (PROGRESS)."""
+    found = []
     try:
         from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
-        size = largest_expression(post_order_nodes(func.body), limit=EXPRESSION_NODES, seconds=EXPRESSION_SECONDS)
+        size = largest_expression(post_order_nodes(func.body), limit=EXPRESSION_NODES, seconds=EXPRESSION_SECONDS,
+                                  found=found)
+        if PROGRESS and size is not None and EXPRESSION_SHOWN < size <= EXPRESSION_NODES:
+            PROGRESS.large_expression(size, getattr(found[0], 'loc', None))
     except Exception:
         return
     if size is not None and size > EXPRESSION_NODES:
         raise ExpressionTooLarge(
             f'The kernel cannot be compiled: one expression has more than {EXPRESSION_NODES:,} operations once written '
-            'out. A common cause is a Python value rebuilt from itself several times per step: each use repeats '
-            'the whole earlier expression, so its size grows exponentially. A value stored in a TIR variable is '
-            'not repeated.')
+            'out. ' + REBUILT_VALUE)
 
 
 # A warp shuffle whose constant operand c leaves lanes without a partner runs and is accepted, but those lanes get
@@ -2307,6 +2323,7 @@ class Progress:
     def __init__(self, mode, path, artifact, stream, saved):
         self.mode, self.artifact, self.stream, self.saved = mode, artifact, stream, saved
         self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
+        self.path, self.expression = path, None
         self.running, self.steps, self.seen_load = mode, {}, False
         if mode != 'probe':
             self.line(f'{mode}: loading the kernel')
@@ -2321,6 +2338,8 @@ class Progress:
 
     def save(self):
         result = {'status': 'unfinished', 'tool': self.mode, 'running': self.running, 'source_sha256': self.sha256}
+        if self.expression:
+            result['large_expression'] = self.expression
         if self.steps:
             result['report'] = {'steps': self.steps}
         temporary = self.artifact.with_name(self.artifact.name + '.tmp')
@@ -2344,6 +2363,17 @@ class Progress:
         if not self.seen_load:
             self.seen_load = True
             self.line(f'{self.mode}: the kernel is loaded' + ('' if self.mode == 'probe' else f'; running {self.mode}'))
+
+    def large_expression(self, size, location):
+        """Name the kernel's largest expression, once, on stream and in the report file (ended reads it there)."""
+        if self.expression is None:
+            line = next(iter(location_lines(location, os.path.realpath(str(self.path)))), None)
+            where = f' ({Path(self.path).name}:{line})' if line else ''
+            self.expression = LARGE_EXPRESSION.format(where=where, size=size)
+            if size >= EXPRESSION_CAUSE:
+                self.expression += ' ' + REBUILT_VALUE
+            self.line(f'{self.mode}: {self.expression}')
+            self.save()
 
 
 # The sandbox shows the progress lines after the command's stdout, so the last one stood below the printed result and
@@ -2956,6 +2986,9 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     reason = ENDED_REASON.format(tool=options.mode, how=how, running=running, seconds=end['seconds'])
     if steps:
         reason += ENDED_STEPS.format(steps=', '.join(steps))
+    large = kept.get('large_expression')
+    if isinstance(large, str):
+        reason += ' ' + large[:1].upper() + large[1:]
     try:
         sha256 = kept.get('source_sha256') or hashlib.sha256(Path(options.path).read_bytes()).hexdigest()
     except OSError:
