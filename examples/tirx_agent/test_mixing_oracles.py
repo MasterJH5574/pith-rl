@@ -1,7 +1,13 @@
 """CPU oracles of the causal convolution with a history state and of attention-residual mixing.
 
 As in test_task_oracles, each "kernel" is a NumPy stand-in run through task_worker.check_cases."""
+import importlib.util
+from pathlib import Path
+import shutil
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -343,3 +349,62 @@ class AttentionResidualEarlyTests(AttentionResidualTests):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OnGpu:
+    """A Torch tensor on the CPU that says it is on a GPU, where the attention oracles compile their Torch form."""
+    is_cuda = True
+
+    def __init__(self, tensor):
+        self.tensor = tensor
+
+    def __add__(self, other):
+        return self.tensor + other
+
+
+class CompiledTorchTests(unittest.TestCase):
+    """attention_residual's torch_reference on a GPU: a request's first call, the only one of an evaluation that does not
+    time Torch (staged_measure.run_cases), does not touch the compiler, and the later ones are compiled. Both forms are
+    correct on every case, here of oracles cut to 32 tokens."""
+    CUTS = {'attention_residual': 'M, K, H = 1024', 'attention_residual_m2048_k2_h7168': 'M, K, H = 2048'}
+
+    def check(self, name, fresh):
+        """Every case of the oracle; fresh: each as the first call of a request, else all after one first call."""
+        import task_worker
+        source = (Path(task_worker.__file__).parent / f'{name}_reference.py').read_text()
+        self.assertEqual(source.count(self.CUTS[name]), 1)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / f'cut_{name}.py'
+            path.write_text(source.replace(self.CUTS[name], 'M, K, H = 32'))
+            spec = importlib.util.spec_from_file_location(path.stem, path)
+            oracle = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(oracle)
+        sys.modules[spec.name] = oracle  # the compiler imports the module of the function it compiles
+        self.addCleanup(sys.modules.pop, spec.name, None)
+
+        def run(state):
+            prefix, *tensors = [task_worker.to_torch(state[buffer], 'cpu') for buffer in task_worker.parameter_names(oracle)]
+            if fresh:
+                oracle._calls.clear()
+            elif not oracle._calls:
+                oracle.torch_reference(OnGpu(prefix), *tensors)
+            return {**state, 'OUT': task_worker.from_torch(oracle.torch_reference(OnGpu(prefix), *tensors)['OUT'], 'bfloat16')}
+
+        reports, failure, _ = task_worker.check_cases(oracle, 3, run, 'cpu')
+        self.assertIsNone(failure)
+        self.assertEqual([report['case'] for report in reports], [case for case, _ in oracle.cases(3)])
+
+    def test_the_first_call_does_not_touch_the_compiler(self):
+        import torch
+        with patch.object(torch, 'compile', side_effect=AssertionError('compiled')):
+            for name in self.CUTS:
+                with self.subTest(name):
+                    self.check(name, fresh=True)
+
+    @unittest.skipUnless(shutil.which('g++'), 'torch.compile needs a C++ compiler on the CPU')
+    def test_later_calls_are_compiled_once(self):
+        import torch
+        for name in self.CUTS:
+            with self.subTest(name), patch.object(torch, 'compile', side_effect=torch.compile) as compiled:
+                self.check(name, fresh=False)
+                self.assertEqual(compiled.call_count, 1)

@@ -411,7 +411,8 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
 Causal convolution with a history state and SiLU (`causal_conv_silu`, `causal_conv_silu_bf16_b200_32_16384_4096_w4_v1`,
 cpu_only): a Mamba layer's per-channel convolution of width 4 over 16384 packed BF16 tokens of 4096 channels in 32
 sequences, as FlashInfer's `causal_conv1d_fn`, fused with SiLU. Step 4 does not apply. FlashInfer 0.6.18 and
-tirx_kernels have no such kernel, so PyTorch is the only other baseline.
+tirx_kernels have no such kernel. flash-linear-attention 0.6.0 has one: its kernel alone, without the new states, took
+113 us (Gluon) and 149 us (Triton) on the judge on December 24, against 72 us of the control.
 - A sequence continues from three history rows, and the new ones go to the end of OUT, since a kernel writes one buffer.
   Of a sequence with fewer than three tokens the state keeps old rows. State and padding are compared bit for bit.
 - Tolerance: one BF16 rounding plus 2^-18 of the summed magnitudes. 30 wrong kernels fail the visible case.
@@ -434,6 +435,11 @@ BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and ti
   racecheck 37 s) and passes every case.
 - No input steers the control (one CTA per token). Synccheck takes 41 s and racecheck 51 s with 8 CPUs of a GPU node. It
   passes NumSim on every case.
+- flash-linear-attention 0.6.0 has a kernel for the mix. Its Gluon version took 43.4 us on the judge on December 24
+  against 63.8 us of the control, but it is not a faster reference: it leaves out PREFIX + DELTA and the output of the new
+  residual, and wants every block as a tensor of its own (copying BLOCKS moves 235 MB, 29 us at 8 TB/s). It also calls
+  `async_copy_global_to_shared`, which Triton 3.9 no longer has; it was timed with `async_load` in its place. The
+  Triton version, with the same omissions, took 64.3 us.
 
 Video query, key and value projection (`video_qkv_projection`, `video_qkv_projection_bf16_b200_512_16_128_5376_v1`,
 cpu_only, for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16

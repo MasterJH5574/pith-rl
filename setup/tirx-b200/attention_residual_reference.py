@@ -24,6 +24,8 @@ RELATIVE a_i in each score changes softmax(s)_i by the factor a_i + sum_j softma
     dm = sum_i softmax(s)_i |c_i| (1 + a_i + sum_j softmax(s)_j a_j)
     bound = |OUT_W| r (dm + |m| r rms(dm)) + |exact|,   r = 1 / sqrt(mean(m^2) + EPS)
 """
+import os
+
 import numpy as np
 
 from oracle_common import BF16, MIN_NORMAL, bf16_nan, bf16_rne, bf16_ulp, finite, same_bits, to_bf16
@@ -146,13 +148,28 @@ def assess(before, after, expected):
             'max_error_to_bound': float(error.max()) if np.isfinite(error).all() else None}
 
 
-def torch_reference(PREFIX, DELTA, BLOCKS, NORM_W, QK_W, OUT_W, OUT):
-    """Torch FP32: the timing baseline and a cross-check, as FlashInfer's reference_kimi_k3_attn_res computes it."""
+def _mixed(prefix, BLOCKS, NORM_W, QK_W, OUT_W):
+    """The new residual, rounded, and the mix, as FlashInfer's reference_kimi_k3_attn_res computes it."""
     import torch
-    prefix = PREFIX + DELTA
     c = torch.cat([BLOCKS.float(), prefix[:, None].float()], dim=1)
     scale = torch.rsqrt(c.square().mean(dim=-1) + EPS)
     scores = (c * scale[..., None] * (NORM_W.float() * QK_W.float())).sum(dim=-1)
     mix = (torch.softmax(scores, dim=1)[..., None] * c).sum(dim=1)
     mix = mix * torch.rsqrt(mix.square().mean(dim=-1, keepdim=True) + EPS) * OUT_W.float()
-    return {'OUT': torch.stack([prefix, mix.to(torch.bfloat16)])}
+    return torch.stack([prefix, mix.to(torch.bfloat16)])
+
+
+_calls = []
+
+
+def torch_reference(PREFIX, DELTA, BLOCKS, NORM_W, QK_W, OUT_W, OUT):
+    """Torch FP32: the timing baseline and a cross-check. On a GPU the calls after the first are compiled: the timer makes
+    untimed ones, and a cross-check of a wrong kernel, one call, does not load the compiler. PREFIX + DELTA stays outside:
+    compiled with the rest, it is not rounded before the mix uses it."""
+    import torch
+    if PREFIX.is_cuda and len(_calls) < 2:
+        if _calls:
+            os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', '/tmp/torchinductor')
+        _calls.append(torch.compile(_mixed) if _calls else _mixed)
+    mixed = _calls[-1] if PREFIX.is_cuda else _mixed
+    return {'OUT': mixed(PREFIX + DELTA, BLOCKS, NORM_W, QK_W, OUT_W)}
