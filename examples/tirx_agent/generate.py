@@ -291,6 +291,17 @@ def one_gate_run_setting(config):
     return one
 
 
+def long_check_setting(config):
+    """"long_check_from_probe" (default false): evaluate checks bytes whose check in a command of this episode took longer
+    than the gate's budget once, with the retry's CPUs and time limit (checked_evaluator.long_check)."""
+    known = config.get('long_check_from_probe', False)
+    if not isinstance(known, bool):
+        raise ValueError('long_check_from_probe must be true or false')
+    if known and config.get('gpu_before_cpu_retry', False):
+        raise ValueError('long_check_from_probe and gpu_before_cpu_retry exclude each other')
+    return known
+
+
 def episode_step_seconds(config, deferred_remeasure):
     """The real seconds the episode's tool sandbox must outlive: the episode's real-time cap
     (episode_clock "model": episode_wait_cap x episode_seconds; else episode_seconds), the deferred
@@ -372,7 +383,7 @@ def continuation_observation(result, turns, context_left, length, generated_left
 async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
-    from .checked_evaluator import CheckedEvaluator
+    from .checked_evaluator import CheckedEvaluator, long_check
     from .explore_b200 import assistant_turn_end, observation_formatter, observations_formatter
     from .inference import TOOLS
     from . import edit_tool as edit
@@ -495,6 +506,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')
     one_gate_run = one_gate_run_setting(config)
+    long_check_from_probe = long_check_setting(config)
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)
@@ -587,7 +599,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
                                execution_runtime=execution_runtime, launch_deadline=launch_deadline,
-                               one_gate_run=one_gate_run)
+                               one_gate_run=one_gate_run,
+                               known_long=(lambda sha256: long_check((sample.metadata or {}).get('tirx_events'), sha256))
+                               if long_check_from_probe else None)
 
     tracker = SandboxTracker()
 

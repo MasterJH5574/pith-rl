@@ -1205,14 +1205,49 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         report, count, _ = await one(killed_gate(exit_code=134, checks_seconds=244.), killed_gate(clean=True))
         self.assertEqual((report['correct'], count), (True, 2))
 
+    async def test_bytes_known_to_overrun_have_the_retrys_resources_at_once(self):
+        from . import episode_clock
+        from .checked_evaluator import ESCALATION_CPUS, ESCALATION_SECONDS
+        runtime = {'backend': 'enroot', 'sandbox_cpus': 4}
+        for known, wanted in ((True, (ESCALATION_SECONDS, ESCALATION_CPUS)), (False, (600, 4))):
+            asked, clock = [], episode_clock.EpisodeClock(5400, cap_seconds=16200)
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                report, count, _, _ = await self.evaluate(killed_gate(clean=True, clean_seconds=900 if known else 300), runtime=runtime,
+                                                          known_long=lambda sha256: asked.append(sha256) or known)
+            finally:
+                episode_clock.CLOCK.reset(token)
+            call = self.made.call_args
+            self.assertEqual((call.kwargs['command_timeout'], call.kwargs['runtime']['sandbox_cpus']), wanted)
+            self.assertEqual((report['correct'], count, asked), (True, 1, [report['sha256']]))
+            # As a retry costs the model's clock: the budget at most.
+            self.assertEqual({k: round(v) for k, v in clock.waits.items()}, {'cpu_gate_overrun': 300} if known else {})
+
+    def test_a_long_check_is_the_controllers_own_record_of_the_same_bytes(self):
+        from .checked_evaluator import CPU_GATE_SECONDS, long_check
+
+        def call(command='python /opt/harness_check.py probe kernel.py 2>&1 | tail -4', seconds=CPU_GATE_SECONDS + 1, sha='a'):
+            return {'action': {'name': 'run_command', 'arguments': {'command': command}}, 'command_seconds': seconds,
+                    'artifact_sha256': sha}
+        self.assertTrue(long_check([call()], 'a'))
+        self.assertTrue(long_check([{'action': None, 'parallel_calls': [call('ls'), call()]}], 'a'))
+        # Other bytes, a check inside the budget, another command, an evaluate, a turn without a call, no record.
+        self.assertFalse(long_check([call(sha='b'), call(seconds=CPU_GATE_SECONDS), call('python .tirx/run_kernel.py kernel.py'),
+                                     {'action': {'name': 'evaluate', 'arguments': {}}, 'artifact_sha256': 'a'}, {}], 'a'))
+        self.assertFalse(long_check(None, 'a'))
+
     async def test_one_gate_run_and_the_gpu_before_the_retry_exclude_each_other(self):
-        from .generate import one_gate_run_setting
+        from .generate import long_check_setting, one_gate_run_setting
         self.assertEqual([one_gate_run_setting(c) for c in ({}, {'one_cpu_gate_run': True}, {'gpu_before_cpu_retry': True})],
                          [False, True, False])
         with self.assertRaisesRegex(ValueError, 'exclude each other'):
             one_gate_run_setting({'one_cpu_gate_run': True, 'gpu_before_cpu_retry': True})
         with self.assertRaisesRegex(ValueError, 'must be true or false'):
             one_gate_run_setting({'one_cpu_gate_run': 1})
+        self.assertEqual([long_check_setting(c) for c in ({}, {'long_check_from_probe': True})], [False, True])
+        for config in ({'long_check_from_probe': True, 'gpu_before_cpu_retry': True}, {'long_check_from_probe': 1}):
+            with self.assertRaises(ValueError):
+                long_check_setting(config)
 
     async def test_a_crash_in_the_escalated_run_is_retried_with_the_escalated_resources(self):
         from .checked_evaluator import ESCALATION_SECONDS

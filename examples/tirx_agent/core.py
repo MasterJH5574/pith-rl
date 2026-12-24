@@ -1861,7 +1861,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                          "which cannot appear in a shell command. Nothing ran.",
                                **({"note": ' '.join(ignored)} if ignored else {})}
             else:
+                command_start = time.monotonic()
                 observation = await environment.run(parameters["command"])
+                call_event['command_seconds'] = round(time.monotonic() - command_start, 1)
                 # The run's CPU seconds and limits (the Enroot sandbox; None elsewhere): logs only.
                 used = getattr(environment, 'last_run', None)
                 used = used if isinstance(used, dict) else {}
