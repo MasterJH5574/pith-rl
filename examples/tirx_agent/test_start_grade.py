@@ -581,6 +581,8 @@ class EpisodeCase(unittest.IsolatedAsyncioTestCase):
             source, commands = VARIANT.source, []
 
             async def run(self, command):
+                if 'harness-reports' in command:  # core.numsim_passed, which only reads: no check has passed here
+                    return {'exit_code': 1, 'output': ''}
                 self.commands.append(command)
                 if command != 'look':
                     self.source = command if command != 'restore' else VARIANT.source
