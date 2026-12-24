@@ -95,7 +95,7 @@ class GpuBeforeRetryTests(unittest.IsolatedAsyncioTestCase):
                                                               for p in record['parts']]
 
     async def test_a_kernel_that_fails_on_the_gpu_needs_no_retry(self):
-        for failure in (WRONG, CRASH, HANG):
+        for failure in (WRONG, CRASH, {**HANG, 'kernel_timeout_attempts': [{'failure_kind': 'kernel_deadline'}] * 2}):
             with self.subTest(failure['failure_kind']):
                 evaluator = self.evaluator([killed_gate()], [failure])
                 report = await evaluator('source', {})
@@ -166,7 +166,9 @@ class GpuBeforeRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_failure_at_a_limit_the_checks_may_raise_waits_for_them(self):
         # Clean checks that find refolded loops give the build and the measure the larger limits.
-        for failure in (SLOW_BUILD, {**HANG, 'limit_kind': 'gpu_worker_cpu_limit'}):
+        # So does a hang that only one of its two runs showed by the launch deadline.
+        mixed = {**HANG, 'kernel_timeout_attempts': [{'failure_kind': 'gpu_worker_cpu_limit'}, {'failure_kind': 'kernel_deadline'}]}
+        for failure in (SLOW_BUILD, {**HANG, 'limit_kind': 'gpu_worker_cpu_limit'}, mixed):
             evaluator = self.evaluator([killed_gate(), killed_gate(clean=True)], [failure, PASS])
             report = await evaluator('source', {})
             self.assertEqual((self.order, report['correct']), (['cpu 600', 'gpu', 'cpu 1800', 'gpu'], True))
@@ -180,6 +182,28 @@ class GpuBeforeRetryTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             self.assertEqual((await evaluator('source', {}))['failure_kind'], 'checker_findings')
         self.assertEqual(self.order, ['cpu 600', 'gpu', 'cpu 1800', 'cpu 600', 'cpu 1800'])
+        # Nor when the first run refused it and the check of the same bytes is cut off later.
+        evaluator = self.evaluator([refused_gate(), killed_gate(), refused_gate()], [PASS])
+        for _ in range(2):
+            self.assertEqual((await evaluator('source', {}))['failure_kind'], 'checker_findings')
+        self.assertEqual(self.order, ['cpu 600', 'cpu 600', 'cpu 1800'])
+
+    async def test_the_steps_of_an_evaluation_that_raised(self):
+        for on in (False, True):
+            gates = [killed_gate(), SandboxInfrastructureError('no CPUs'), killed_gate(clean=True)]
+            evaluator = self.evaluator(gates, [PASS, PASS], on=on)
+            with self.assertRaises(SandboxInfrastructureError):
+                await evaluator('source', {})
+            self.assertNotIn('cpu_check_cut_off', await evaluator('another', {}))  # they are not another kernel's
+        # The same bytes again after the judge was busy: their checks ran in the evaluation that raised.
+        evaluator = self.evaluator([killed_gate(), killed_gate(clean=True)], [EvaluationInfrastructureError(JUDGE_BUSY), PASS], on=False)
+        with self.assertRaises(EvaluationInfrastructureError):
+            await evaluator('source', {})
+        report = await evaluator('source', {})
+        self.assertEqual(self.steps(report), (False, False, [('gpu', 'passed')]))
+        self.assertEqual([(p['part'], p.get('exit_code')) for p in report['cpu_check_cut_off']['raised_parts']],
+                         [('cpu_check', 124), ('cpu_retry', 0), ('gpu', None)])
+        self.assertNotIn('cpu_check_cut_off', await self.evaluator([killed_gate(clean=True)], [PASS])('source', {}))
 
     async def test_a_retry_without_a_sandbox_keeps_the_pass_for_the_repeat(self):
         evaluator = self.evaluator([killed_gate(), SandboxInfrastructureError('no CPUs'), killed_gate(),

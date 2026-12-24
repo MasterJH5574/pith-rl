@@ -1186,11 +1186,14 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_config_key_puts_the_gpu_before_the_cpu_retry(self):
         with tempfile.TemporaryDirectory() as scratch:
-            for name, setting, expected in (('absent', {}, False), ('on', {'gpu_before_cpu_retry': True}, True)):
+            for name, setting, expected in (('absent', {}, False), ('on', {'gpu_before_cpu_retry': True, 'evaluate_reuse': True}, True)):
                 await self.run_generate(Path(scratch) / name, **setting)
                 self.assertIs(self.made.call_args.kwargs['gpu_before_retry'], expected)
             with self.assertRaisesRegex(ValueError, 'gpu_before_cpu_retry must be true or false'):
                 await self.run_generate(Path(scratch) / 'wrong', gpu_before_cpu_retry='yes')
+            for name, setting in (('no-reuse', {}), ('reuse-off', {'evaluate_reuse': False})):
+                with self.assertRaisesRegex(ValueError, 'gpu_before_cpu_retry requires evaluate_reuse'):
+                    await self.run_generate(Path(scratch) / name, gpu_before_cpu_retry=True, **setting)
 
     async def test_a_broken_kernel_is_graded_as_the_start_and_trained(self):
         with tempfile.TemporaryDirectory() as scratch:

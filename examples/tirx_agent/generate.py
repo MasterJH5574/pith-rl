@@ -484,11 +484,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError('launch_deadline must be true or false')
     # "gpu_before_cpu_retry" (default false; an experiment): a kernel whose first CPU gate run reaches its time limit
     # takes the GPU tests before the longer second run, which a failure there makes unnecessary
-    # (checked_evaluator._gpu_before_retry). Requires launch_deadline. A kernel is still correct only after its CPU
+    # (checked_evaluator._gpu_before_retry). Requires launch_deadline, and evaluate_reuse: a failure there leaves no
+    # finished CPU check, so without the reuse the same bytes would take both runs again. A kernel is still correct only after its CPU
     # checks finished clean.
     gpu_before_retry = config.get('gpu_before_cpu_retry', False)
     if not isinstance(gpu_before_retry, bool):
         raise ValueError('gpu_before_cpu_retry must be true or false')
+    if gpu_before_retry and config.get('evaluate_reuse') is not True:
+        raise ValueError('gpu_before_cpu_retry requires evaluate_reuse')
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)

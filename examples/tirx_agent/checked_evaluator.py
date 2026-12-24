@@ -256,9 +256,11 @@ def fails_before_retry(report):
     """Whether this GPU report, made before the CPU checks finished, fails the kernel for good: a verdict against it
     (failure_credit -1) that a finished check could not have changed. The checks also say whether the build and the
     measure get the larger time limits (needs_large_compile), so a failure at one of the smaller limits
-    (limit_kind) is left to the evaluation after the retry; the deadline of a test launch has one value only."""
+    (limit_kind) is left to the evaluation after the retry; the deadline of a test launch has one value only, but
+    each run that confirmed the hang must have ended there."""
     return (failure_credit(report) is not None and not report.get('correct')
-            and report.get('limit_kind') in (None, DEADLINE_KIND))
+            and report.get('limit_kind') in (None, DEADLINE_KIND)
+            and all(hang.get('failure_kind') == DEADLINE_KIND for hang in report.get('kernel_timeout_attempts') or []))
 
 
 def needs_large_compile(checks):
@@ -276,8 +278,11 @@ class CheckedEvaluator:
             raise ValueError('gpu_before_cpu_retry requires launch_deadline')
         self.directory = directory
         self.gpu_before_retry = gpu_before_retry
-        self.early = {}  # sha256 of bytes whose GPU tests came before the CPU retry -> their pass, until it is used
-        self.parts = []  # the steps since the last report, in order (cpu_check_cut_off)
+        # sha256 of bytes whose GPU tests came before the CPU retry -> their pass, until it is used; None without one, and
+        # for bytes the finished checks refused. Bytes in here do not take the GPU tests before a retry (again).
+        self.early = {}
+        self.parts = []  # this evaluation's steps, in order (cpu_check_cut_off)
+        self.raised = None, []  # sha256 of the last evaluation's bytes and its steps, when it raised
         self.image = image
         self.count = 0
         self.cpu_cache = {}
@@ -369,12 +374,15 @@ class CheckedEvaluator:
     def _cut_off_record(self):
         """{'cpu_check_cut_off': {gpu_first, retry_avoided, parts}} of an evaluation whose first CPU run reached its
         time limit, in either order of the steps after it: parts has each step in the order it ran, with its wall
-        seconds (its waits included) and outcome; {} for any other evaluation."""
-        parts, self.parts = self.parts, []
-        if not any(part['part'] == 'cpu_check' and part.get('exit_code') == 124 for part in parts):
+        seconds (its waits included) and outcome; {} for any other evaluation. raised_parts has the steps of the
+        evaluations of the same bytes just before it that raised, whose results this one may use."""
+        raised = self.raised[1]
+        steps = [*raised, *self.parts]
+        if not any(part['part'] == 'cpu_check' and part.get('exit_code') == 124 for part in steps):
             return {}
-        return {'cpu_check_cut_off': {'gpu_first': self.gpu_before_retry, 'parts': parts,
-                                      'retry_avoided': not any(part['part'] == 'cpu_retry' for part in parts)}}
+        return {'cpu_check_cut_off': {'gpu_first': self.gpu_before_retry, 'parts': self.parts,
+                                      **({'raised_parts': raised} if raised else {}),
+                                      'retry_avoided': not any(part['part'] == 'cpu_retry' for part in steps)}}
 
     async def __call__(self, source, metadata):
         """The candidate's report. One the CPU gate ended (the GPU was never reached) says so in
@@ -383,6 +391,23 @@ class CheckedEvaluator:
         instead (SandboxInfrastructureError, EvaluationInfrastructureError). After more than one gate run,
         cpu_gate_runs has the seconds of each, those of an earlier call that raised included; after a first gate run
         that reached its time limit, cpu_check_cut_off has every step (_cut_off_record)."""
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        self.parts = []
+        if self.raised[0] != digest:
+            self.raised = digest, []
+        try:
+            report = await self._report(source, metadata, digest)
+        except BaseException:
+            self.raised = digest, [*self.raised[1], *self.parts]
+            raise
+        report.update(self._cut_off_record())
+        self.raised = None, []
+        if len(self.gate_runs) > 1:
+            report['cpu_gate_runs'] = self.gate_runs
+        self.gate_runs = []
+        return report
+
+    async def _report(self, source, metadata, digest):
         try:
             report = await self._check(source, metadata)
         except CheckerOutputOverflow as overflow:
@@ -390,15 +415,10 @@ class CheckedEvaluator:
         report.setdefault('evaluated_by', 'cpu_gate')
         if report.get('evaluated_by') == 'cpu_gate' and report.get('failure_kind') in CPU_UNFINISHED:
             report = await self._evaluate_unfinished(source, metadata, report)
-        digest = hashlib.sha256(source.encode()).hexdigest()
         if self.early.get(digest) is not None:
             # The finished checks refused a kernel that had passed on the GPU: that pass is dropped.
             episode_clock.exclude('gpu_before_cpu_retry', self.early[digest][1])
             self.early[digest] = None
-        report.update(self._cut_off_record())
-        if len(self.gate_runs) > 1:
-            report['cpu_gate_runs'] = self.gate_runs
-        self.gate_runs = []
         return report
 
     async def _evaluate_unfinished(self, source, metadata, cpu):
@@ -590,6 +610,7 @@ class CheckedEvaluator:
                 report = await self._evaluate_clean(source, metadata, checks)
                 report['cpu_checks'] = checks
             else:
+                self.early.setdefault(source_hash, None)  # should a later check of these bytes be cut off
                 blocked = [item for item in checks.values() if not check_passed(item)]
                 failed = next((item for item in blocked if item.get('failure_kind') in INVALID), blocked[0])
                 report = {'correct': False, 'eligible': False,
