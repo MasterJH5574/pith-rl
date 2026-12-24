@@ -797,7 +797,7 @@ def full_arguments(argv, cwd):
             continue
         if not equals:
             value = next(rest, None)
-        if value is not None and name in ('--inputs', '--save'):
+        if value is not None and name in ('--inputs', '--save') and (equals or not value.startswith('-')):
             value = path(value)
         out += [f'{name}={value}'] if equals else [name] if value is None else [name, value]
     return out

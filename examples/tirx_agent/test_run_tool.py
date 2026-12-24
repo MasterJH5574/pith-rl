@@ -273,6 +273,9 @@ class GpuRunTest(unittest.TestCase):
                         if path:
                             self.assertEqual(read[-1][action.dest], path)
                 self.assertEqual(read[0], read[1])
+        for option in ('--save', '--inputs'):  # without its value
+            with self.assertRaisesRegex(ValueError, f'argument {option}: expected one argument'):
+                gpu_run._options(gpu_run.absolute_arguments(['k.py', option, '--bench'], '/workspace'))
         with self.assertRaisesRegex(ValueError, 'the following arguments are required: file'):
             gpu_run._options(['--entry', 'k'])
 
