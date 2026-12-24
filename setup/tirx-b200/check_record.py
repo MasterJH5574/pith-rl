@@ -181,7 +181,8 @@ def _where(record):
     """'write at kernel.py:104 `A[i] = x` / read at ...'; without an operation's line, what is known."""
     parts = [(f'{place["role"]} at ' if place['role'] else '') + statement(place) for place in record['places'][:PLACES_SHOWN]]
     if len(record['places']) > PLACES_SHOWN:
-        parts.append(f'{len(record["places"]) - PLACES_SHOWN} more lines')
+        more = len(record['places']) - PLACES_SHOWN
+        parts.append(f'{more} more line{"s" if more > 1 else ""}')
     if parts:
         return ' / '.join(parts + [NO_LINE_OF.format(role=role) for role in record['evidence'].get('race', {}).get('no_line', [])])
     tir, anchor = record['tir'], record['anchor']
@@ -704,8 +705,8 @@ def _barrier_name(barrier, named):
 
 
 def _initialized(sites):
-    more = f' and at {len(sites) - MBARRIER_SITES} more places' if len(sites) > MBARRIER_SITES else ''
-    return ' and at '.join(sites[:MBARRIER_SITES]) + more
+    more = len(sites) - MBARRIER_SITES
+    return ' and at '.join(sites[:MBARRIER_SITES]) + (f' and at {more} more place{"s" if more > 1 else ""}' if more > 0 else '')
 
 
 def _warp(one):
@@ -720,7 +721,8 @@ def _sentence(text, warps, record):
 
 def _deadlock_seen(record):
     facts, named = record['evidence']['deadlock'], set()
-    seen = DEADLOCK_SEEN.format(count=f': {facts["warps"]} warps were blocked' if facts['warps'] else '')
+    warps = facts['warps']
+    seen = DEADLOCK_SEEN.format(count=f': {warps} {"warp was" if warps == 1 else "warps were"} blocked' if warps else '')
     waits = []
     for one in facts['waits'][:BLOCKED_WAITS_SHOWN]:
         waits.append(f'{_warp(one)} waits' + (
@@ -822,7 +824,9 @@ def check_record(result, kernel, classify=likely_class):
         return {**record, 'finding': found, 'stop': 'limit' if 'limit' in found['evidence'] else None}
     first, kind = (stopped[0], str(stopped[0].get('kind'))) if stopped else (None, '')
     if first is None:
-        if report.get('verdict') != 'error' or any(classify(f) != 'unproven' for f in findings):
+        # A dropped finding may be the error that stopped the check, or one that proves a defect.
+        cut = report.get('findings_truncated') or (report.get('findings_total') or 0) > len(findings)
+        if report.get('verdict') != 'error' or cut or any(classify(f) != 'unproven' for f in findings):
             return record
         first = next((f for f in findings if f.get('status', 'error') == 'error' and isinstance(f.get('message'), str)), None)
         return record if first is None else {**record, 'stop': 'error', 'finding': finding_record(first, kernel, operations)}

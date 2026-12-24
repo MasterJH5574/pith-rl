@@ -81,6 +81,17 @@ class ErrorStopTests(Checks):
             report = {'verdict': 'error', 'findings': [error('completion_source_not_quiescent', message)]}
             self.assertIn(said, self.run_main('racecheck', {'racecheck': report})[1]['next_step'])
 
+    def test_a_cut_list_of_findings_names_no_cause(self):
+        # The finding left out may be the one that stopped the check, or one that proves a defect.
+        for cut in ({'findings_truncated': True}, {'findings_total': 3}):
+            printed = self.run_main('synccheck', {'synccheck': {**self.REPORT, **cut}}, sites={82088: [INIT]})[1]
+            with self.subTest(cut=cut), self.tool() as tool:
+                self.assertEqual((printed['status'], printed['failure_kind']), ('no verdict', 'checker_execution'))
+                self.assertEqual(printed['next_step'], tool.NEXT_STEPS['checker_execution'])
+                self.assertNotIn('does not prove a defect', json.dumps(printed))
+        whole = self.run_main('synccheck', {'synccheck': {**self.REPORT, 'findings_total': 2, 'findings_truncated': False}})[1]
+        self.assertIn('does not prove a defect', whole['next_step'])
+
     def test_the_probe_goes_on_and_never_says_passed(self):
         clean = {'verdict': 'clean', 'findings': []}
         reports = {'dump': {'ok': True}, 'synccheck': self.REPORT, 'racecheck': clean, 'numsim': {'ok': True}}
@@ -126,7 +137,7 @@ class ErrorStopTests(Checks):
         self.assertNotRegex(json.dumps(printed), '6553|findings_not_shown')
         short = {**report, 'findings': report['findings'][:2], 'summary': 'synccheck ERROR (65537 findings, native execution)'}
         printed = self.run_main('synccheck', {'synccheck': short}, sites={82088: [INIT]})[1]
-        self.assertTrue(printed['report']['summary'].startswith('synccheck ERROR (native execution). The checker stopped'))
+        self.assertEqual(printed['report']['summary'], 'synccheck ERROR (native execution). The CPU check did not reach a verdict on this kernel.')
         self.assertNotRegex(json.dumps(printed), '6553')
         steps = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': report, 'racecheck': clean, 'numsim': {'ok': True}})[1]
         steps = steps['report']['steps']

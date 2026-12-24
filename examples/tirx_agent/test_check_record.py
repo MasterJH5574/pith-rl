@@ -76,6 +76,23 @@ class RecordTests(unittest.TestCase):
             self.assertEqual((record['outcome'], record['scored']), (outcome, scored), report)
         self.assertEqual(cr.candidate_record(unchecked, None)['unscored_pass'], {'correct': True})
 
+    def test_one_is_singular(self):
+        def blocked(warps):
+            message = f'executor deadlock after 2 polls; blocked warps: {warps}; no more'
+            return cr.say(cr.finding_record({'kind': 'deadlock', 'message': message}, cr.Kernel()), 'deadlock')
+
+        self.assertIn(': 1 warp was blocked.', blocked([0]))
+        self.assertIn(': 2 warps were blocked.', blocked([0, 1]))
+        shown = [f'kernel.py:{n}' for n in range(cr.MBARRIER_SITES + 2)]
+        self.assertTrue(cr._initialized(shown[:-1]).endswith(' and at 1 more place'))
+        self.assertTrue(cr._initialized(shown).endswith(' and at 2 more places'))
+        self.assertNotIn('more', cr._initialized(shown[:-2]))
+        record = cr.finding_record({'kind': 'oob', 'message': 'm'}, cr.Kernel())
+        place = {'line': 1, 'role': None, 'code': 'a'}
+        for count, said in ((1, ' / 1 more line'), (2, ' / 2 more lines')):
+            places = [place] * (cr.PLACES_SHOWN + count)
+            self.assertTrue(cr.say({**record, 'places': places}, 'where').endswith(said))
+
 
 if __name__ == '__main__':
     unittest.main()
