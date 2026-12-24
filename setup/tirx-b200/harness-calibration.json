@@ -814,6 +814,28 @@
         "cupti",
         "cupti"
       ]
+    },
+    "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {
+      "reference_ms": 0.078272,
+      "reference_from": "control",
+      "control_ms": 0.078272,
+      "pytorch_ms": 1.4236490000000002,
+      "pytorch_range_ms": [
+        1.4170715,
+        1.4431515
+      ],
+      "requests": 3,
+      "worker": "moe_routing_worker.py",
+      "worker_sha256": "6af814b38c7de1931581e50be576331544c57d4eec42e783d7c75874c712d45c",
+      "reference_sha256": "0194477d5ced6fbc1c76d41d9f8e3f1d8b77542bcaf0d21faffa2935913b6c09",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
@@ -914,11 +936,6 @@
     },
     "kda_prefill_fp32_b200_3_4096_16_128_v2": {
       "worker": "kda_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {
-      "worker": "moe_routing_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
     }
