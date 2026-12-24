@@ -513,6 +513,12 @@ def lowered(path, func, entry, names):
 
 # ---- command line ---------------------------------------------------------------------------
 
+# racecheck leaves unordered writes of equal bytes out of its verdict, and --check has only this run's inputs.
+EQUAL_WRITES = ('  This does not settle whether the kernel has a race: unordered writes to one address stored equal values on '
+                'these inputs. If the values can differ on other inputs, that is a data race. python '
+                '/opt/harness_check.py racecheck checks such writes on other inputs too. The first pair:')
+
+
 class Printer:
     def __init__(self, limit=PRINT_LINES):
         self.lines, self.limit, self.dropped = [], limit, 0
@@ -1979,6 +1985,11 @@ def main(argv=None, stdout=None):
             printer.add(f'{mode}: {result.get("verdict")}, {len(findings)} finding(s)')
             for finding in findings[:3]:
                 printer.add(f'  {str(finding.get("message") or finding)[:400]}')
+            equal = [write for write in (result.get('native') or {}).get('same_value_writes') or ()
+                     if not write.get('constant')]
+            if equal:
+                printer.add(EQUAL_WRITES)
+                printer.add(f'  {str(equal[0].get("message"))[:400]}')
         if options.stage == 'run' and options.bench:
             _mark('bench_start')
             bench(printer, executable, args, options.reps, filled(params, values, fill))
