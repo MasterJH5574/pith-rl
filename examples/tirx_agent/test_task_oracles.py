@@ -2229,6 +2229,123 @@ class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
         self.assertLess(np.abs(decoded - x.astype('float64')).max(), 0.25)
 
 
+def compressed_weight_numpy(o, state, *, sfb='plain', scale='right', high_first=False, unsigned=False, flush=False,
+                            bf16_weights=False, partials=None, partial_dtype='float32', drop_last=0, truncate=False,
+                            round_first=False, scale_error=0.0, rows_of_b='right'):
+    """The GEMM of a BF16 operand with NVFP4 or FP8 weights from the task text in float32, independent of the oracle's
+    decoding, with switchable mistakes: a scale matrix misread (SCALE_READS) or ignored, the scale of the whole
+    matrix left out, applied twice, inverted or rounded to BF16, swapped nibbles, signs dropped, E4M3 subnormals
+    flushed, weights rounded to BF16 with their scale, a narrower accumulator, dropped K columns, a result that is
+    truncated or rounded before the scale. `partials` is the K width of the FP32 partial sums (None: one matmul)."""
+    fp4 = 'SFB' in state
+    if fp4:
+        w, factor = e2m1_fields(state['B'], high_first), np.float32(1) / state['GB'][0]
+        if sfb != 'ignored':
+            blocks = e4m3_fields(SCALE_READS[sfb](state['SFB']))
+            blocks = np.where(blocks < 2.0**-6, 0, blocks).astype('float32') if flush else blocks
+            w = w * blocks.repeat(16, axis=1)
+    else:
+        w, factor = e4m3_fields(state['B']), state['SB'][0]
+        w = np.where(np.abs(w) < 2.0**-6, 0, w).astype('float32') if flush else w
+    w = np.abs(w) if unsigned else w
+    w = np.roll(w, -1, axis=0) if rows_of_b == 'next' else w
+    factor = {'right': factor, 'missing': np.float32(1), 'twice': factor * factor, 'inverted': 1 / factor,
+              'bf16': np.float32(BF16(factor))}[scale]
+    if bf16_weights:
+        w, factor = (w * factor).astype(BF16).astype('float32'), np.float32(1)
+    a = state['A'].astype('float32')
+    width, k = partials or o.K, o.K - drop_last
+    out = np.zeros((o.M, o.N), dtype='float32')
+    for start in range(0, k, width):
+        part = slice(start, min(start + width, k))
+        out = (out + a[:, part] @ w[:, part].T).astype(partial_dtype).astype('float32')
+    out = out.astype(BF16).astype('float32') if round_first else out
+    out = out * (factor * np.float32(1 + scale_error))
+    if truncate:
+        return {**state, 'D': (out.view('uint32') >> 16).astype('uint16').view(BF16)}
+    return {**state, 'D': out.astype(BF16)}
+
+
+class CompressedWeightGemm(BlockScaledGemm):
+    """What the GEMMs of a BF16 operand with NVFP4 or FP8 weights share."""
+    ACCEPTED = {**BlockScaledGemm.ACCEPTED, 'approximate_reciprocal': {'scale_error': 2.0**-22}}
+    ONE_SIGN = None  # the case whose sums do not cancel
+    WRONG = {
+        'scale_left_out': ({'scale': 'missing'}, None),
+        'scale_applied_twice': ({'scale': 'twice'}, None),
+        'scale_inverted': ({'scale': 'inverted'}, None),
+        'scale_rounded_to_bf16': ({'scale': 'bf16'}, None),
+        'scaled_weights_rounded_to_bf16': ({'bf16_weights': True}, None),
+        'signs_dropped': ({'unsigned': True}, None),
+        'neighbour_row_of_weights': ({'rows_of_b': 'next'}, None),
+        'last_k_tile_dropped': ({'drop_last': 64}, None),
+        'last_k_block_dropped': ({'drop_last': 16}, None),
+        'bf16_accumulator': ({'partials': 128, 'partial_dtype': BF16}, ['cancellation']),
+    }
+
+    def kernel(self, **options):
+        return lambda state: compressed_weight_numpy(self.oracle, state, **options)
+
+    def test_wrong_kernels_are_rejected(self):
+        for name, (options, cases) in self.WRONG.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+        for name in ('truncate', 'round_first', 'flush'):
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**{name: True}), cases=[self.ONE_SIGN])
+
+        def last_row_missing(before, after):
+            return {**after, 'D': np.concatenate([after['D'][:-1], before['D'][-1:]])}
+
+        def weight_written(before, after):
+            after['B'] = after['B'].copy()
+            after['B'][0, 0] ^= 1
+            return after
+        for name, change in (('last_row_missing', last_row_missing), ('input_written', weight_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(self.oracle, change), cases=self.spec['cases'][:1])
+
+
+class GemmBf16Nvfp4Tests(CompressedWeightGemm, unittest.TestCase):
+    TASK = 'gemm_bf16_nvfp4'
+    ONE_SIGN = 'e4m3_subnormal_scales'
+    WRONG = {**CompressedWeightGemm.WRONG,
+             'block_scales_ignored': ({'sfb': 'ignored'}, None),
+             **{f'{read}_block_scales': ({'sfb': read}, ['independent_scales']) for read in SCALE_READS if read != 'plain'},
+             'swapped_nibbles': ({'high_first': True}, None)}
+
+    def inputs(self):
+        o = self.oracle
+        return {'A': np.zeros((o.M, o.K), BF16), 'B': np.zeros((o.N, o.K // 2), 'uint8'),
+                'SFB': np.full((o.N, o.K // 16), 0x38, 'uint8'), 'GB': np.ones(1, 'float32')}
+
+    def test_reference_values(self):
+        inputs, half = self.inputs(), self.oracle.K // 4
+        inputs['GB'][0] = 4.0
+        inputs['A'][0, 1], inputs['A'][3, 2 * half] = 3, 0.5
+        inputs['B'][5, 0], inputs['SFB'][5, 0] = 0xA7, 0x30  # element 0 is 6, element 1 is -1, scale 0.5
+        inputs['B'][300, half], inputs['SFB'][300, half // 8] = 0x0F, 0x01  # -6 under the subnormal scale 2^-9
+        expected = self.oracle.reference(inputs)
+        self.assertEqual(expected['D'][0, 5], 3 * -1 * 0.5 / 4)
+        self.assertEqual(expected['D'][3, 300], 0.5 * -6 * 2.0**-9 / 4)
+        self.assertEqual(expected['sumabs'][3, 300], 0.5 * 6 * 2.0**-9 / 4)
+        # Half a BF16 ULP of 0.375 plus E = 2 gamma_(K+8) * 0.375.
+        steps = self.oracle.K + 8
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[0, 5], 2.0**-10 + 0.75 * steps / (2**24 - steps), places=12)
+        self.assertEqual(np.count_nonzero(expected['D']), 2)
+
+    def test_scale_contract_is_enforced(self):
+        self.assert_contract(self.inputs(), {
+            'scale_nan': lambda x: x['SFB'].__setitem__((3, 1), 0x7F),
+            'negative_scale': lambda x: x['SFB'].__setitem__((1, 2), 0x81),
+            'zero_global_scale': lambda x: x['GB'].__setitem__(0, 0.0),
+            'large_global_scale': lambda x: x['GB'].__setitem__(0, 2.0**31),
+            'nan_global_scale': lambda x: x['GB'].__setitem__(0, np.nan),
+            'large_activation': lambda x: x['A'].__setitem__((0, 0), 2.0**41),
+            'small_activation': lambda x: x['A'].__setitem__((0, 0), 2.0**-41),
+            'nan_activation': lambda x: x['A'].__setitem__((0, 0), np.nan)})
+
+
 def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=False, approximate=False,
                  ftz_sigmoid=False, exp_of_g=False, round_silu=False, truncate=False):
     """The fused GEMM + SwiGLU from the spec in float32, with switchable mistakes: a narrower
