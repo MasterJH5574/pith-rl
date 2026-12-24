@@ -1,6 +1,6 @@
 {
   "name": "top_k_top_p",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Top-k, then top-p sampling with ties kept: FP32 PROBS [64, 32000] and per-row TOP_K, TOP_P and U; int32 OUT [64, 2] holds the drawn token and the number of kept tokens, both exact.",
   "entry": "top_k_top_p",
   "parameters": ["PROBS", "TOP_K", "TOP_P", "U", "OUT"],

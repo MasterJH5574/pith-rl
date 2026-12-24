@@ -355,9 +355,10 @@ training rows (`training_hold`) until synccheck and racecheck run on data. Ids a
   112 s in synccheck with 4 CPUs (job 5491484); its production gate, on zeros, takes 28 s (job 5493350).
 - Oracle CPU per judge request: about 10 s with Torch on the CPU.
 
-Top-k and top-p sampling (`top_k_top_p`, `top_k_top_p_fp32_b200_64_32000_v1`, December 23, `cpu_only`): 64 rows of
+Top-k and top-p sampling (`top_k_top_p`, `top_k_top_p_fp32_b200_64_32000_v1`, active December 24): 64 rows of
 Llama 2's vocabulary with their own top-k, top-p and random number; the drawn token and the number of kept tokens.
-Step 4 does not apply; step 5 remains.
+Step 4 does not apply. Calibration (step 5486805.1439): nine correct requests, median 41.9 µs, spread 0.46%, PyTorch
+0.85 ms; the kernel that draws from the whole row's mass was rejected. Held back from training as moe_routing is.
 - The semantics are vLLM's (top-k, then top-p over the renormalized rest), except that ties are kept, so that no
   order among equal tokens matters. Both integers are exact: the oracle refuses inputs in which a mass comes within
   2^-12 of its total of the bound it is compared with, and the cases move top-p or draw again when that happens.
@@ -393,8 +394,11 @@ directory>...` writes the entries, PyTorch's time and the golden record. For a n
 on its test class (`test_task_oracles.py`, `test_attention_oracles.py`); for a new task, set its status to `active`.
 
 Rotary embedding with a KV cache append (`rope_kv_append`, `rope_kv_append_bf16_b200_32_8192_8_128_p64_v1`,
-December 23, `cpu_only`): 32 sequences append up to 8192 new BF16 keys and values (8 heads, d 128) to a cache of 512
-pages, in `paged_gqa_decode`'s layout. Step 4 does not apply; step 5 remains.
+active December 24): 32 sequences append up to 8192 new BF16 keys and values (8 heads, d 128) to a cache of 512
+pages, in `paged_gqa_decode`'s layout. Step 4 does not apply. Calibration
+(step 5486805.1440): nine correct requests, median 19.4 µs, PyTorch 0.82 ms; the kernel that rotates backwards was
+rejected. The nine spread over 4.29% (19.2 to 20.0 µs): stable within a process, different between processes.
+Training on it needs the checks to run on its integer inputs (public_case.control_inputs), which find a planted race.
 - The batch mixes decode tokens and prefill chunks: OFFSETS packs the new tokens, POS holds the cached lengths, and a
   page table places them. The last timed case moves 32 MiB in and out. Keys and values are one buffer, since a kernel
   writes one. Queries are left out: they need the same rotation and no placement.

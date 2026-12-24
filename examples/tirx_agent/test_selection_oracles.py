@@ -205,6 +205,7 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
 
 class TopKTopPTests(SelectionContract, unittest.TestCase):
     TASK = 'top_k_top_p'
+    ACTIVE = True
     REJECTED = {
         'top_k_ignored': ({'top_k': False}, ['random', 'top_p_of_the_rest', 'last_bit_differences']),
         'top_p_ignored': ({'top_p': False}, ['random', 'top_p_of_the_rest', 'one_token']),
@@ -346,6 +347,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
 
 class RopeKvAppendTests(SelectionContract, unittest.TestCase):
     TASK = 'rope_kv_append'
+    ACTIVE = True
     LENGTHS = ['random', 'random_lengths', 'empty_sequences']
     REJECTED = {
         'cached_length_ignored_by_the_rotation': ({'angle_from': 'token'}, ['random', 'decode_step']),
