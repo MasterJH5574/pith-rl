@@ -164,25 +164,26 @@ SHARED = ('--hf-checkpoint', '--rollout-num-gpus', '--rollout-num-gpus-per-engin
           '--rollout-top-p', '--rollout-top-k')
 
 
-def rows(directory, *variants, plain='silu_and_mul', prompt=f'p\n{BUDGET}'):
+def rows(directory, *variants, plain='silu_and_mul', prompt=f'p\n{BUDGET}', task_id=None):
     """A --prompt-data file with a row of a plain task and one of each start-kernel variant."""
     path = Path(directory) / 'rows.jsonl'
     path.write_text(''.join(json.dumps(row) + '\n' for row in (
-        {'prompt': prompt, 'metadata': {'task': plain, 'task_id': task_registry.get_task(plain).shape().task_id}},
+        {'prompt': prompt, 'metadata': {'task': plain, 'task_id': task_id or task_registry.get_task(plain).shape().task_id}},
         *(start_kernel.row(v, 180, 131072) for v in variants))))
     return str(path)
 
 
 class LaunchScripts(unittest.TestCase):
     def test_a_rollout_run(self):
-        launch = Launch(ROLLOUT, ['v-arm-gemm', '--prompt-data', 'rows.jsonl', '--sglang-max-mamba-cache-size', '600'],
+        data = f'{RL}/data/t180-c131072/gemm.jsonl'
+        launch = Launch(ROLLOUT, ['v-arm-gemm', '--prompt-data', data, '--sglang-max-mamba-cache-size', '600'],
                         {'context_tokens': 131072})
         self.assertEqual(launch.run.returncode, 0, launch.output)
         self.assertEqual(launch.argv[0], f'{RL}/rollout_bench_driver.py')
         options = launch.options
         self.assertEqual((options['--rollout-max-context-len'], options['--prompt-data'], options['--sglang-server-concurrency'],
                           options['--sglang-max-mamba-cache-size'], options['--debug-rollout-only']),
-                         ('131072', 'rows.jsonl', '20', '600', True))
+                         ('131072', data, '20', '600', True))
         host, workers = socket.gethostname(), '/tmp/tirx-run-JOB.3/output/workers'
         self.assertEqual(launch.executor['placement'], {'nodes': [{'node': host, 'slots': 24, 'state_directory': workers}]})
         self.assertEqual(launch.executor['tasks']['gemm'],
@@ -241,6 +242,10 @@ class LaunchScripts(unittest.TestCase):
         variant = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6')
         with tempfile.TemporaryDirectory() as directory:
             data = rows(directory, variant.id)
+            try:
+                start_kernel.require_row_timed(start_kernel.row(variant.id, 180, 131072)['metadata'])
+            except ValueError as error:
+                self.skipTest(f'every run refuses it until its time is recorded: {error}')
             source = Path(directory).resolve() / 'source'  # this checkout without the variant's record
             shutil.copytree(REPO / 'examples', source / 'examples')
             (source / 'slime').symlink_to(REPO / 'slime')
@@ -362,8 +367,8 @@ class TrainingRows(unittest.TestCase):
         for task in ('gdn_verify', 'kda_decode', 'kda_prefill', 'grouped_mxfp8_gemm'):
             with self.subTest(task), self.assertRaisesRegex(RuntimeError, f'{task} is reserved for evaluation'):
                 self.check(plain=task)
-        with self.assertRaisesRegex(RuntimeError, r'^.*gemm \(.* is not an active task'):
-            self.check(plain='gemm')
+        with self.assertRaisesRegex(RuntimeError, r'^.*gemm \(old\) is not an active task'):
+            self.check(plain='gemm', task_id='old')
         with self.assertRaisesRegex(RuntimeError, 'does not state'):
             self.check(prompt='Budget: 60 turns, 32768 context tokens.')
         with mock.patch.object(prepare_launch.task_registry, 'split', return_value='heldout'), \
