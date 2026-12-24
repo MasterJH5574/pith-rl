@@ -524,7 +524,9 @@ def _carry_finding(finding, reps, wpc):
 #    and local indices, values stored or computed) is decomposed into its maximal subterms that
 #    depend on the CTA index alone. Two CTAs are in one class when all of these subterms evaluate
 #    equal. Within a class the CTAs therefore execute the same statements with the same shared and
-#    local addresses and the same values, except for global addresses.
+#    local addresses and the same values, except for global addresses. A scalar local that is
+#    assigned once, before all its reads, and never handed to an operation counts as the expression
+#    it holds (plain_locals), as a let does: its uses are decomposed, not its assignment.
 # 3. Translation. For every CTA c with representative r, and every global access site, the byte
 #    address of c is the address of r plus a constant T_B(c) that depends only on the backing
 #    tensor B (the same for every site of B and every thread and loop iteration), and T_B(c) is a
@@ -660,8 +662,10 @@ def _tensor_type(var):
 
 
 class _Analysis:
-    def __init__(self, func):
+    def __init__(self, func, plain=None, deadline=None):
         self.func = func
+        # Locals known to act like a let: local -> the one value it is assigned (plain_locals).
+        self.plain = plain or {}
         body = func.body
         seq = list(body.seq) if _cls(body) == 'SeqStmt' else [body]
         regions = [s for s in seq if _cls(s) == 'RegionStmt' and _op(s) == 'tirx.device_entry']
@@ -682,7 +686,7 @@ class _Analysis:
         self.lets = {}        # Var -> value expr
         self.loop_of = {}     # loop Var -> its For
         self.bound = set()    # every Var a let or a loop binds
-        self.deadline = time.monotonic() + ANALYSIS_SECONDS
+        self.deadline = deadline or time.monotonic() + ANALYSIS_SECONDS
         self.tensors = {}     # Var -> dict(kind, shape, dtype, esize, backing, offset)
         for param in func.params:
             shape, dtype, scope = _tensor_type(param)
@@ -704,6 +708,7 @@ class _Analysis:
         self.local_stores = {}   # local tensor Var -> list of (order, in_scope, indices, value)
         self.local_loads = {}    # local tensor Var -> first load order
         self.local_reads = {}    # local tensor Var -> [(order, scope)] of every read
+        self.indexed = set()     # variables read at another index than the constant 0, or named without one
         self.barrier_counts = []  # the thread count of every counted named barrier
         self.order = 0
         self.sites = []          # dict(tensor, indices|offset, write, width, loops)
@@ -751,6 +756,8 @@ class _Analysis:
                     out |= self.deps(a)
                 if op in ('tirx.address_of', 'tirx.tensor_data_ptr'):
                     out |= {'x'}
+        elif name == 'TensorLoad' and _key(expr.source) in self.plain:
+            out = self.deps(self.plain[_key(expr.source)])
         elif name == 'TensorLoad':
             out = {'x'}
             for i in expr.indices:
@@ -815,6 +822,8 @@ class _Analysis:
                 # A let whose value mixes the CTA index with other values: decompose its value.
                 if _key(expr) in self.lets:
                     todo.append(self.lets[_key(expr)])
+            elif name == 'TensorLoad' and _key(expr.source) in self.plain:
+                todo.append(self.plain[_key(expr.source)])
             elif name == 'TensorLoad':
                 # A global load's address is an enumerated site, and its value is the representative's
                 # (independence): only an index into the CTA's own memory must be equal.
@@ -877,6 +886,8 @@ class _Analysis:
         name = _cls(expr)
         if name == 'Var':
             return self._split(self.lets[_key(expr)]) if _key(expr) in self.lets else None
+        if name == 'TensorLoad':
+            return self._split(self.plain[_key(expr.source)]) if _key(expr.source) in self.plain else None
         if name == 'Cast':
             return self._split(expr.value)
         if name in ('Add', 'Sub'):
@@ -1017,6 +1028,30 @@ class _Analysis:
     def read_local(self, e):
         self.local_loads.setdefault(_key(e.source), self.order)
         self.local_reads.setdefault(_key(e.source), []).append((self.order, self.scope()))
+        if any(_cls(i) != 'IntImm' or int(i.value) != 0 for i in e.indices):
+            self.indexed.add(_key(e.source))
+
+    def plain_locals(self):
+        """{local: its value} for the integer scalar locals that act like a let.
+
+        Each is assigned once, every read follows that assignment inside the loops and branches that
+        enclose it, and no operation is handed the local or its address. Every read then sees the one
+        value of the same iteration, so it can be named by that value, as a let is. A register made
+        for a readable name (kh = local_scalar("int32", cta % HK)) then no longer splits the CTAs into
+        classes when it only picks global addresses."""
+        plain = {}
+        for local, stores in self.local_stores.items():
+            info = self.tensors[local]
+            if (len(stores) != 1 or local in self.touched or local in self.indexed
+                    or info['kind'] != 'local' or int(np.prod(info['shape'])) != 1):
+                continue
+            order, _, indices, value, scope = stores[0]
+            if (str(getattr(value, 'ty', None)) != info['dtype'] or not _is_int(value)
+                    or any(_cls(i) != 'IntImm' or int(i.value) != 0 for i in indices)):
+                continue
+            if all(when > order and where[:len(scope)] == scope for when, where in self.local_reads.get(local, [])):
+                plain[local] = value
+        return plain
 
     def written(self):
         """Keys of the global backings some site writes."""
@@ -1174,11 +1209,15 @@ class _Analysis:
             if info['kind'] == 'local':
                 self.local_stores.setdefault(_key(s.dest), []).append(
                     (self.order, not self.loops, list(s.indices), s.value, self.scope()))
-        self.collect_key(s.value)
+        # A plain local's uses are collected where they are, like a let's (bind).
+        if _key(s.dest) not in self.plain or not _defined(s.value, self._has_value):
+            self.collect_key(s.value)
 
     def expr(self, e):
         """Visit an expression in a non-address position (call operands handled per op)."""
         name = _cls(e)
+        if name == 'Var':
+            self.indexed.add(_key(e))  # a local named without an index is no plain one
         if name in ('IntImm', 'FloatImm', 'StringImm', 'Var'):
             return
         # A statement's expression is a graph: `m = Select(m < q, q, m)` repeated names m twice at each
@@ -1414,6 +1453,8 @@ class _Analysis:
         """Inside a global address: only check the operations; the CTA index is allowed here."""
         name = _cls(e)
         self.lazy_condition(e)
+        if name == 'Var':
+            self.indexed.add(_key(e))
         if name == 'Call':
             if not _allowed(_op(e)):
                 raise CtaRefuse(f'operation {_op(e)}')
@@ -1434,6 +1475,8 @@ def _vars(expr):
     def walk(e):
         if _cls(e) == 'Var':
             found.append(_key(e))
+        elif _cls(e) == 'TensorLoad':
+            found.append(_key(e.source))
         for child in _children(e):
             walk(child)
     walk(expr)
@@ -1951,6 +1994,18 @@ def analyze_ctas(func):
     when checking one CTA per class has the full launch's verdict; raises CtaRefuse otherwise."""
     analysis = _Analysis(func)  # its deadline starts here
     analysis.run()
+    try:
+        return _representatives(analysis)
+    except CtaRefuse:
+        plain = analysis.plain_locals()
+        if not any('b' in analysis.deps(value) for value in plain.values()):
+            raise
+        # Again with these locals read as lets, on what is left of the time.
+        return _representatives(_Analysis(func, plain, analysis.deadline).run())
+
+
+def _representatives(analysis):
+    """analyze_ctas, from the traversed kernel."""
     if analysis.ncta < MIN_REDUCTION:
         raise CtaRefuse('single CTA')
     ids, columns = _key_values(analysis)

@@ -86,6 +86,43 @@ def gemm(
 '''
 
 
+_ROW = 'row = txl.local_scalar("int64", cta * 8)'
+_SKIP = 'with txl.if_({}), txl.then_():\n            txl.cuda.cta_sync()'
+# A local that names a value of the CTA index and only picks global rows: every CTA is in one class.
+PLAIN = {
+    'a row': {'PRELUDE': _ROW, 'ROW': 'row'},
+    'a row from another local': {'PRELUDE': 'part = txl.local_scalar("int64", cta * 4)\n    '
+                                            'row = txl.local_scalar("int64", part * 2)', 'ROW': 'row'},
+    'a row with a thread term': {'PRELUDE': 'row = txl.local_scalar("int64", cta * 8 + tid // 32)', 'ROW': 'row'},
+    'a local nothing reads': {'PRELUDE': 'row = txl.local_scalar("int64", cta)'},
+}
+# {name: (changes, classes or None for a refusal)}: the same local, where it is no plain name of its value or
+# where its value steers more than a global address.
+NOT_PLAIN = {
+    'handed to an operation': ({'PRELUDE': _ROW + '\n    txl.ptx.mov.b64(row, row)', 'ROW': 'row'}, None),
+    'assigned twice': ({'PRELUDE': _ROW + '\n    txl.assign(row, cta * 8)', 'ROW': 'row'}, None),
+    'assigned under a branch': ({'PRELUDE': 'row = txl.local_scalar("int64")\n    with txl.if_(tid < 64), txl.then_():\n'
+                                            '        txl.assign(row, cta * 8)', 'ROW': 'row'}, None),
+    # Every CTA but the last meets at the barrier; the last one races.
+    'the condition of a barrier': ({'PRELUDE': _ROW, 'ROW': 'row', 'BARRIER': _SKIP.format('row != 120')}, 2),
+    'the condition of a barrier through a let': (
+        {'PRELUDE': _ROW + '\n    last = row != 120', 'ROW': 'row', 'BARRIER': _SKIP.format('last')}, 2),
+    'a shared address': ({'PRELUDE': 'side = txl.local_scalar("int64", cta % 2)',
+                          'EXTRA': 'txl.ptx.ld.shared.b16(word, s.ptr_to([(tid + side) % 64]))'}, 2),
+    'a stored value': ({'PRELUDE': 'mark = txl.local_scalar("int64", cta)',
+                        'EXTRA': 'txl.cuda.cta_sync()\n        '
+                                 'txl.ptx.st.shared.b16(s.ptr_to([tid]), txl.cast(mark, "uint16"))'}, None),
+    'a loop bound': ({'PRELUDE': 'side = txl.local_scalar("int64", cta % 2)',
+                      'EXTRA': 'with txl.serial(txl.cast(side, "int32") + 1) as i:\n            txl.cuda.cta_sync()'}, 2),
+    # Two such locals print alike; each is its own class term.
+    'two locals that print alike': (
+        {'PRELUDE': 'a = txl.local_scalar("int64", cta % 2)\n    a = [a, txl.local_scalar("int64", cta // 2 % 2)]',
+         'EXTRA': 'txl.cuda.cta_sync()\n        '
+                  'txl.ptx.st.shared.b16(s.ptr_to([tid]), txl.cast(a[0], "uint16"))\n        '
+                  'txl.ptx.st.shared.b16(s.ptr_to([tid]), txl.cast(a[1], "uint16"))'}, 4),
+}
+
+
 # Kernels whose reduced launch would have been clean although the full launch is not, had the
 # analysis missed what they do (the 2026-12-12 review): each must be refused, and keep its verdict.
 _C = 'txl.cast((txl.cast(txl.thread_id(), "int32") ^ txl.int32(5)) >= txl.int32(0), "int32")'
@@ -194,7 +231,8 @@ class CtaClassTests(unittest.TestCase):
         refused = {
             'cross_cta_race': (kernel(ROW='cta // 2 * 8'), 'share written bytes'),
             'out_of_bounds': (kernel(ROW='cta * 8 + 8'), 'outside'),
-            'per_cta_rows': (kernel(BARRIER='txl.cuda.cta_sync()\n        x = txl.local_scalar("int64", cta)'), 'shares a class'),
+            'per_cta_values': (kernel(BARRIER='txl.cuda.cta_sync()\n        x = txl.local_scalar("int64", cta)\n'
+                                              '        txl.ptx.mov.b64(x, x)'), 'shares a class'),
         }
         for name, (source, reason) in refused.items():
             with self.subTest(name):
@@ -207,6 +245,26 @@ class CtaClassTests(unittest.TestCase):
                     # A CTA-dependent value outside an address makes every CTA its own class.
                     self.assertIsNone(reason, plan)
                     self.assertEqual(plan['classes'], 16)
+
+    def test_a_local_assigned_once_reads_as_its_value(self):
+        for name, changes in PLAIN.items():
+            with self.subTest(name):
+                source = kernel(**changes)
+                self.assertEqual(analyze_ctas(self.normalized(source))['classes'], 1)
+                self.assertEqual(self.gate(source), {'synccheck': ('clean', 1), 'racecheck': ('clean', 1)})
+                self.assertEqual(self.full(self.normalized(source)), {'synccheck': 'clean', 'racecheck': 'clean'})
+
+    def test_any_other_local_still_splits_the_ctas(self):
+        for name, (changes, classes) in NOT_PLAIN.items():
+            with self.subTest(name):
+                source = kernel(**changes)
+                try:
+                    found = analyze_ctas(self.normalized(source))['classes']
+                except CtaRefuse:
+                    found = None
+                self.assertEqual(found, classes)
+                gate, full = self.gate(source), self.full(self.normalized(source))
+                self.assertEqual({mode: verdict for mode, (verdict, _) in gate.items()}, full)
 
     def test_what_the_analysis_cannot_see_is_refused(self):
         for name, (source, reason) in UNSEEN.items():
