@@ -576,6 +576,9 @@ _PURE = {
     'prim.sqrt', 'prim.rsqrt', 'prim.tanh', 'prim.erf', 'prim.pow', 'prim.fabs', 'prim.floor',
     'prim.ceil', 'prim.round', 'prim.nearbyint', 'prim.sigmoid', 'prim.fma', 'tirx.cuda.uint_as_float',
 }
+# cp.async.bulk.prefetch.L2: a cache hint. The checkers only require its bytes to lie in one tensor, at an
+# address and of a size they accept. The analysis takes it for a read of these bytes, which asks for more.
+_PREFETCH = 'tirx.ptx.cp_async_bulk_prefetch'
 _ALLOWED = _PURE | {
     'tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.decl_tensor', 'tirx.alloc_tensor', 'tirx.ptr_byte_offset',
     'tirx.cuda.block_idx', 'tirx.cuda.warp_id', 'tirx.cuda.lane_id', 'tirx.cuda.linear_thread_id',
@@ -594,6 +597,7 @@ _ALLOWED = _PURE | {
     'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec',
     'tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_cg_src_size', 'tirx.ptx.cp_async_ca_src_size',
     'tirx.ptx.cp_async_commit_group', 'tirx.ptx.cp_async_wait_group', 'tirx.ptx.cp_async_wait_all',
+    _PREFETCH,
 }
 # Loads and stores with an ordering: racecheck reports no race between two of them, so a value read may
 # depend on when the warps get there, and a branch on it differ between CTAs. A plain access that races is
@@ -1292,6 +1296,8 @@ class _Analysis:
                 raise CtaRefuse(f'global address used as a value: {op}')
             self._shared_address(e)
             return
+        if op == _PREFETCH and self._global_address(e.args[0]) is None:
+            raise CtaRefuse('prefetch from an address that is not in a global tensor')
         if op.startswith('tirx.ptx.') and any(self._global_address(a) is not None for a in e.args):
             self.memory_op(e)
             return
@@ -1370,9 +1376,16 @@ class _Analysis:
         strings = [str(a.value) for a in args if _cls(a) == 'StringImm']
         addr_positions = [i for i, a in enumerate(args) if self._global_address(a) is not None]
         short = op.split('.', 2)[-1]
-        if short.startswith('cp') and 'async' not in short and 'async' not in strings and 'cp_async' not in short:
+        if op == _PREFETCH:
+            if addr_positions != [0]:
+                raise CtaRefuse(f'copy shape {op}')
+            width = _int(args[1])
+            if width <= 0:
+                raise CtaRefuse('prefetch of no bytes')
+            plan = {0: False}
+        elif short.startswith('cp') and 'async' not in short and 'async' not in strings and 'cp_async' not in short:
             raise CtaRefuse(f'copy {op}')
-        if short.startswith('cp'):
+        elif short.startswith('cp'):
             if addr_positions != [1] or not ('global' in strings or 'cp_async' in short):
                 raise CtaRefuse(f'copy shape {op}')
             width = _int(args[2])

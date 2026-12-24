@@ -276,6 +276,22 @@ class CtaClassTests(unittest.TestCase):
                     self.assertEqual(gate['racecheck'], (verdict, checked))
                     self.assertEqual({mode: v for mode, (v, _) in gate.items()}, self.full(self.normalized(source)))
 
+    def test_a_prefetch_is_a_bounded_read(self):
+        prefetch = 'txl.ptx["cp.async.bulk.prefetch.L2.global"]({}, {})'
+        for name, address, size, checked in (
+                ('its own rows', 'A.ptr_to([cta * 8, 0])', 'txl.uint32(256)', 1),
+                ('one row of an input for all', 'B.ptr_to([0, 0])', 'txl.uint32(256)', 1),
+                ('past the last row', 'A.ptr_to([cta * 8 + 7, 0])', 'txl.uint32(512)', None),
+                # Far outside: just past A may lie another buffer, which the checkers accept.
+                ('outside in every CTA but the first', 'A.ptr_to([cta * 1000000, 0])', 'txl.uint32(256)', None),
+                ("another CTA's output", 'C.ptr_to([(cta * 8 + 8) % 128, 0])', 'txl.uint32(256)', None),
+                ('a size from the CTA index', 'A.ptr_to([cta * 8, 0])', 'txl.cast(cta * 16 + 16, "uint32")', None)):
+            with self.subTest(name):
+                source = kernel(EXTRA=prefetch.format(address, size))
+                gate = self.gate(source)
+                self.assertEqual({count for _, count in gate.values()}, {checked})
+                self.assertEqual({mode: v for mode, (v, _) in gate.items()}, self.full(self.normalized(source)))
+
     def test_what_the_analysis_cannot_see_is_refused(self):
         for name, (source, reason) in UNSEEN.items():
             with self.subTest(name):
