@@ -810,6 +810,37 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.requests[-1]['files'], ['k/helper.py', 'k/kernel.py'])
         self.assertEqual(self.requests[-1]['args'][0], '/work/k/kernel.py')
 
+    def test_only_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
+        output, previous = self.root / 'run-output.npz', self.root / 'run-output.previous.npz'
+        tool = self.root / '.tirx/run_kernel.py'
+        tool.chmod(0o644)
+        tool.write_text(tool.read_text().replace("DEFAULT_SAVE = '/workspace/", f"DEFAULT_SAVE = '{self.root}/"))
+        (self.root / 'kernel.py').write_text('k = 1')
+        runner, completed = self.runner(limit=4), {'status': 'COMPLETED'}
+        ran = {'stdout': 'ran k once\n', 'stderr': '', 'exit_code': 0, 'step': 'run'}
+        failed = {'stdout': '', 'stderr': 'no such name\n', 'exit_code': 3, 'step': 'compile'}
+
+        def answered(*answer):
+            def request(files, args, stem):
+                if answer[0] is None:
+                    raise OSError('refused')
+                return dict(answer[0]), completed
+            return mock.patch.object(runner, 'request', request)
+        with mock.patch.object(self.gpu_run, 'DEFAULT_SAVE', str(output)):
+            for name, answer, flags, limit, files in (
+                    ('saves', {**ran, 'arrays': base64.b64encode(b'new').decode()}, '', 4, (b'new', b'last')),
+                    ('saves nothing', ran, '', 4, (None, b'last')), ('does not compile', failed, '', 4, (None, b'last')),
+                    ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (b'last', b'before')),
+                    ('unreachable', None, '', 4, (b'last', b'before')), ('no runs left', ran, '', 0, (b'last', b'before')),
+                    ('mistyped', ran, '--fil 1 --typo', 4, (b'last', b'before'))):
+                output.write_bytes(b'last')
+                previous.write_bytes(b'before')
+                runner.limit = limit
+                with self.subTest(name), answered(answer):
+                    result = self.run_command(f'python3 .tirx/run_kernel.py kernel.py {flags}', runner)
+                    self.assertEqual(tuple(path.read_bytes() if path.exists() else None for path in (output, previous)), files,
+                                     result['output'])
+
     def test_a_loop_stops_at_the_episode_cap(self):
         runner = self.runner(limit=3)
         result = self.run_command("for i in 1 2 3 4 5; do python3 .tirx/kcoral_python.py -- -c 'print(1)' "

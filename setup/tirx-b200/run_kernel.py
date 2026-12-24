@@ -40,8 +40,10 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        values, or as codes where EXPR reads their bits. The result of EXPR is not
                        rounded to NAME's dtype.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
-  --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz;
-                       a run that saves there first removes the file of the run before).
+  --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
+                       A run that saves to the default file and is counted as a GPU run, or starts to simulate
+                       with --cpu, first renames the earlier run's file to run-output.previous.npz, unless
+                       this run's own options name that file. Any other run leaves it as it is.
   --save-only NAME[=EXPR]
                        save only this: a parameter, e.g. --save-only Y, or under the key NAME an
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
@@ -88,6 +90,7 @@ import time
 import traceback
 
 DEFAULT_SAVE = '/workspace/run-output.npz'
+PREVIOUS = 'run-output.previous.npz'  # beside it: the file of the run before
 MAX_BYTES = 512 * 1024**2
 PRINT_LINES = 90  # the printed result stays well inside what a tool result shows
 PREVIEW_LINES = 12
@@ -438,13 +441,13 @@ def before_launch(expressions, params, values, fill, raw):
 
 
 def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, checks=False, report=None,
-               expressions=(), load=load):
+               expressions=(), load=load, starting=lambda: None):
     """Simulate one kernel on the CPU. Returns {parameter name: output array} in declared dtypes.
 
     inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
     raw: names whose arrays are passed as raw bits. ctas: flattened CTA ids to simulate (default all).
     checks: also run synccheck and racecheck. report: a dict that receives details of the run, among them
-    `before`, before_launch of the expressions.
+    `before`, before_launch of the expressions. starting: called once the inputs and the kernel are ready.
     """
     np = _numpy()
     report = {} if report is None else report
@@ -481,6 +484,7 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
         from tirx_harness.numsim.api import ExecutionSubset
         subset = ExecutionSubset(cta_ids=tuple(ctas))
     module = transpile(simulated)
+    starting()
     result = Engine(max_workers=max(1, len(os.sched_getaffinity(0)))).run(module, dict(bound), subset=subset)
     shapes = {name: (shape, dtype) for name, shape, dtype in params}
     outputs = {name: from_storage(*shapes[name], value) for name, value in result.outputs.items()}
@@ -824,7 +828,8 @@ def channel_run(argv, options):
         print(f'run_kernel: the files to send exceed {CHANNEL_FILE_LIMIT // 1024**2} MiB')
         return 2
     try:
-        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue())
+        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue(),
+                           ran=lambda: set_earlier_aside(options))
     except channel.Unavailable:
         return None
 
@@ -1670,16 +1675,17 @@ def command_line():
     return parser
 
 
-def remove_earlier(options):
-    """Remove the earlier run's file from the default --save path, so that a run that saves nothing leaves none to be read
-    as its own (gqa_varlen_prefill 5498018.531 episode 5). A file under a name the model chose stays, and so does one that
-    this run's own arguments name."""
+def set_earlier_aside(options):
+    """Rename the earlier run's file at the default --save path to PREVIOUS, so that a run that saves nothing leaves none to
+    be read as its own (gqa_varlen_prefill 5498018.531 episode 5). Only for a run that took place: one refused before it
+    leaves the last output where it is. A file under a name the model chose stays, and so does one that this run's own
+    arguments name."""
     path = Path(DEFAULT_SAVE)
     read = [options.inputs or '', *options.assignments, *options.expect, *options.show, *options.save_only]
     if Path(os.path.abspath(options.save)) == path and not any(path.name in text for text in read):
         try:
-            path.unlink(missing_ok=True)
-        except OSError:
+            path.replace(path.with_name(PREVIOUS))
+        except OSError:  # there is none
             pass
 
 
@@ -1697,8 +1703,6 @@ def main(argv=None, stdout=None):
     BESIDE = Path(options.file).resolve().parent
     printer = Printer()
     report = {}
-    if options.stage is None and not options.check_args:
-        remove_earlier(options)
     try:
         if options.stage == 'compile':
             return compile_stage(options, stdout)
@@ -1812,7 +1816,8 @@ def main(argv=None, stdout=None):
                     raise RunError(f'--ctas takes comma-separated CTA ids, got {options.ctas!r}') from None
             outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
                                  raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report,
-                                 expressions=options.expect, load=functools.partial(noted_load, prefix='run_kernel: '))
+                                 expressions=options.expect, load=functools.partial(noted_load, prefix='run_kernel: '),
+                                 starting=lambda: set_earlier_aside(options) if options.stage is None else None)
             before = report['before']
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))

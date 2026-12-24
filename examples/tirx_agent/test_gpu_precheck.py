@@ -576,21 +576,46 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIn(self.kernel.CHECKED, err.getvalue())
 
 
-    def test_a_run_removes_the_earlier_runs_output(self):
+    def test_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
         # gqa_varlen_prefill 5498018.531 episode 5 read the arrays of an earlier run as those of a run that had failed.
         import io
+        import numpy as np
+
+        def gpu(ran):  # channel_run with an answer that says so
+            return lambda argv, options: (ran and self.kernel.set_earlier_aside(options), 1)[1]
+
+        def simulated(path, values, *, starting, **_):  # the inputs are read; the simulation fails
+            starting()
+            raise RuntimeError('simulator')
+
+        def unready(path, values, *, starting, **_):
+            raise self.kernel.RunError('no such parameter')
         with tempfile.TemporaryDirectory() as directory:
             output, mine = Path(directory) / 'run-output.npz', Path(directory) / 'mine.npz'
-            with mock.patch.object(self.kernel, 'DEFAULT_SAVE', str(output)), \
-                    mock.patch.object(self.kernel, 'channel_run', return_value=1):
-                for argv, kept in (([], False), (['--cpu'], False), (['--set', 'X=('], False), (['--save', str(output)], False),
-                                   (['--check-args'], True), (['--stage', 'run'], True), (['--save', str(mine)], True),
-                                   (['--inputs', str(output)], True), (['--cpu', '--expect', "O=np.load('run-output.npz')['O']"], True)):
-                    output.write_bytes(b'earlier')
+            previous, link = Path(directory) / 'run-output.previous.npz', Path(directory) / 'link.npz'
+            link.symlink_to(output)
+            named = "O=np.load('run-output.npz')['O']"
+            with mock.patch.object(self.kernel, 'DEFAULT_SAVE', str(output)):
+                for argv, ran, simulate, moved in (
+                        ([], True, None, True), ([], False, None, False), (['--save', str(output)], True, None, True),
+                        (['--set', 'X=('], True, None, False), (['--typo'], True, None, False),
+                        (['--check-args'], True, None, False), (['--save', str(mine)], True, None, False),
+                        (['--inputs', str(output)], True, None, False), (['--cpu'], None, simulated, True),
+                        (['--cpu', '--inputs', str(link)], None, simulated, True), (['--cpu', '--set', 'X=('], None, simulated, False),
+                        (['--cpu'], None, unready, False), (['--cpu', '--expect', named], None, simulated, False),
+                        (['--stage', 'run', '--cpu'], None, simulated, False)):
+                    np.savez(output, O=np.arange(3))
+                    earlier = output.read_bytes()
                     mine.write_bytes(b'saved')
-                    with self.subTest(argv=argv):
-                        self.kernel.main([str(Path(directory) / 'none.py'), *argv], stdout=io.StringIO())
-                        self.assertEqual((output.exists(), mine.exists()), (kept, True))
+                    previous.write_bytes(b'before')
+                    with (self.subTest(argv=argv, ran=ran, simulate=simulate), mock.patch.object(self.kernel, 'channel_run', gpu(ran)),
+                          mock.patch.object(self.kernel, 'run_kernel', simulate), mock.patch.object(sys, 'stderr', io.StringIO())):
+                        try:
+                            self.kernel.main([str(Path(directory) / 'none.py'), *argv], stdout=io.StringIO())
+                        except SystemExit:
+                            self.assertEqual(argv, ['--typo'])
+                        self.assertEqual((output.exists(), previous.read_bytes(), mine.read_bytes()),
+                                         (not moved, earlier if moved else b'before', b'saved'))
 
     def test_a_long_compile_error_keeps_its_reason(self):
         text = self.kernel.compile_text

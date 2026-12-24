@@ -603,7 +603,8 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {envelope.get("stderr")}', flush=True)
             return self.refused(no_case('run_kernel', envelope), code=1), []
-        if results_lost(envelope) and service.get('status') == 'COMPLETED':
+        lost = results_lost(envelope) and service.get('status') == 'COMPLETED'
+        if lost:
             self.used -= cost
             if mark is not None:
                 clock.exclude_since('judge_infra_failure', mark)
@@ -621,7 +622,8 @@ class GpuRunner:
         if arrays is not None:
             writes.append({'path': save, 'data': base64.b64decode(arrays), 'overwrite': True,
                            'failed': f'(the arrays could not be written to {save}: {{error}})'})
-        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text}, writes
+        # 'ran': a counted run, whose tool sets the earlier run's saved arrays aside (run_kernel.set_earlier_aside).
+        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text, 'ran': not lost}, writes
 
     async def tool(self, environment, tool, argv, cwd=WORKSPACE):
         """A harness tool request as a whole command: the shim parses and packs it in the workspace
@@ -807,7 +809,7 @@ class GpuRunner:
             async with self.lock:
                 result, writes = await self._tool(tool, argv, parsed, archive)
         return {'exit_code': result['exit_code'], 'output': result['output'],
-                **({'cancelled': True} if result.get('cancelled') else {}),
+                **{key: True for key in ('cancelled', 'ran') if result.get(key)},
                 'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
 
     async def _attempts(self, call, record):
