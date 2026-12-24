@@ -23,8 +23,10 @@ class SelectionContract(OracleContract):
             expected = cls.oracle.reference(inputs)
             cls.prepared[name] = worker.initial_state(cls.oracle, inputs, expected), expected
 
-    def assert_rejected(self, run, cases=None, seed=0):
+    def assert_rejected(self, run, cases=None, seed=0, numsim=True):
         """OracleContract's, on seed 0's cases and references, made once."""
+        if numsim:
+            self.assertFalse(self.numsim_check(run)['ok'], 'the NumSim case passes a kernel that grading rejects')
         failed = {}
         for name in cases or self.prepared:
             state, expected = self.prepared[name]
@@ -96,6 +98,9 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
         'complement_probability': ({'probability': 'complement'}, ['small_probabilities']),
         # Dropped experts get the score 0, or a running maximum starts at 0, instead of -inf.
         'dropped_experts_score_zero': ({'dropped': 0.0}, ['negative_scores']),
+        'second_best_from_zero': ({'second': 'from_zero'}, ['negative_scores']),
+        'second_best_differs': ({'second': 'differs'}, ['ties']),
+        'weight_sum_plus_1e-6': ({'sum_eps': 1e-6}, ['small_probabilities']),
         'ties_to_the_higher_expert': ({'expert_ties': 'higher'}, ['ties', 'all_equal']),
         'ties_to_the_higher_group': ({'group_ties': 'higher'}, ['ties', 'all_equal']),
         'ordered_by_id': ({'order': 'id'}, ['random', 'ties']),
@@ -103,7 +108,7 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
 
     def kernel(self, *, groups='contiguous', top=2, group_bias=True, kept=None, bias=1, weights='normalized',
                factor=None, probability='sigmoid', dropped=-np.inf, expert_ties='lower', group_ties='lower',
-               order='score', experts=None):
+               order='score', experts=None, second='any', sum_eps=0.0):
         o = self.oracle
         kept, factor = kept or o.KG, F32(factor or o.FACTOR)
 
@@ -130,6 +135,10 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
             if groups != 'ignored':
                 by_group = (s if group_bias else p)[:, np.argsort(member, kind='stable')].reshape(o.T, o.G, o.PER_GROUP)
                 score = -np.sort(-by_group, axis=2)[:, :, :top]
+                if second == 'from_zero':
+                    score[:, :, 1] = np.maximum(score[:, :, 1], 0)
+                elif second == 'differs':  # from the best one
+                    score[:, :, 1] = np.where(by_group < score[:, :, :1], by_group, -np.inf).max(axis=2)
                 score = score.sum(axis=2, dtype=F32)
                 keep = np.zeros((o.T, o.G), dtype=bool)
                 np.put_along_axis(keep, first(score, group_ties)[:, :kept], True, axis=1)
@@ -138,7 +147,7 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
             if order == 'id':
                 ids = np.sort(ids, axis=1)
             w = np.take_along_axis(p + b if weights == 'biased' else p, ids, axis=1)
-            w = w * factor if weights == 'raw' else w / w.sum(axis=1, keepdims=True) * factor
+            w = w * factor if weights == 'raw' else w / (w.sum(axis=1, keepdims=True) + F32(sum_eps)) * factor
             if weights == 'bf16':
                 w = w.astype(BF16)
             return {**state, 'OUT': np.stack([ids.astype('int32'), w.astype(F32).view('int32')], axis=1)}
@@ -183,7 +192,7 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
 
     def test_scores_that_rounding_could_reorder_are_outside_the_contract(self):
         o = self.oracle
-        _, good = o.numsim_case()
+        good, _ = self.prepared['random']
 
         def near_tie(x, bias):
             # The two best experts of token 5, one float32 step apart.
@@ -215,6 +224,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         # Exactly k tokens, or no more tokens than the mass needs, whatever is tied.
         'ties_cut': ({'ties': False}, ['ties']),
         'zeros_dropped': ({'zeros': False}, ['no_filter', 'k_above_the_support']),
+        'top_p_of_one_applied': ({'unfiltered': False}, ['no_filter', 'k_above_the_support']),
         'zeros_kept_by_top_p': ({'zeros': True}, ['k_above_the_support']),
         'bf16_ranking': ({'rounding': 'bfloat16'}, ['last_bit_differences']),
         'fp16_ranking': ({'rounding': 'float16'}, ['last_bit_differences']),
@@ -227,7 +237,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         'candidates_cut': ({'most': 16384}, ['no_filter', 'k_above_the_support', 'random'])}
 
     def kernel(self, *, top_k=True, top_p=True, mass='rest', reach=True, ties=True, zeros=None, rounding=None,
-               draw='kept', offset=0, tokens=None, most=None):
+               draw='kept', offset=0, tokens=None, most=None, unfiltered=True):
         o = self.oracle
 
         def sample(p, k, q, u):
@@ -238,7 +248,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
             ranked, size = rank[order], k if top_k else len(p)
             if ties:
                 size = int((rank >= ranked[size - 1]).sum())
-            if q < 1 and top_p:
+            if (q < 1 or not unfiltered) and top_p:
                 running = np.cumsum(p[order[:size]])
                 count = int(np.searchsorted(running, q * (running[-1] if mass == 'rest' else F32(1)))) + reach
                 count = min(max(count, 1), size)
@@ -317,7 +327,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
 
     def test_inputs_that_rounding_could_decide_are_outside_the_contract(self):
         o = self.oracle
-        _, good = o.numsim_case()
+        good, _ = self.prepared['random']
         token = int(o.reference(good)['OUT'][2, 0])
 
         def draw_at_a_sum(x):
@@ -458,7 +468,7 @@ class RopeKvAppendTests(SelectionContract, unittest.TestCase):
 
     def test_broken_integers_are_outside_the_contract(self):
         o = self.oracle
-        _, good = o.numsim_case()
+        good, _ = self.prepared['random']
 
         def decreasing(x):
             x['OFFSETS'][5] = x['OFFSETS'][6] + 1

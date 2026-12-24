@@ -27,7 +27,7 @@ def round_weights(p, mode):
 
 
 def flash_numpy(q, k, v, lo, hi, scale, *, tile=128, rows_per_block=128, weights='bf16', sum_rounded=False,
-                bf16_scores=False, bf16_scaled_q=False, max_init_zero=False, exp_error=0.0, rng=None,
+                bf16_scores=False, bf16_scaled_q=False, max_init_zero=False, max_ignored=False, exp_error=0.0, rng=None,
                 max_leak=None):
     """Float32 online-softmax attention of rows q [R, D] over k, v [T, D]; row r attends [lo[r], hi[r]).
 
@@ -56,6 +56,8 @@ def flash_numpy(q, k, v, lo, hi, scale, *, tile=128, rows_per_block=128, weights
             leaked = allowed | (max_leak(np.arange(rows.start, rows.stop)[:, None], keys[None, :])
                                 if max_leak else False)
             m_new = np.maximum(m, np.where(leaked, s, -np.inf).max(axis=1).astype(F32))
+            if max_ignored:
+                m_new = np.zeros_like(m)
             s = np.where(allowed, s, -np.inf).astype(F32)
             safe = np.where(np.isfinite(m_new), m_new, 0).astype(F32)
             with np.errstate(invalid='ignore', over='ignore'):
@@ -81,6 +83,7 @@ class AttentionContract(OracleContract):
     REJECTED = {'bf16_scores': ({'bf16_scores': True}, None),
                 'bf16_scaled_q': ({'bf16_scaled_q': True}, None),
                 'running_max_from_zero': ({'max_init_zero': True}, ['negative_scores']),
+                'exponents_without_the_max': ({'max_ignored': True}, ['negative_scores']),
                 'scale_one_eighth': ({'scale': 1 / 8}, None),
                 'unscaled': ({'scale': 1.0}, None)}
     tolerance_use = {}
@@ -97,7 +100,8 @@ class AttentionContract(OracleContract):
     def test_wrong_kernels_are_rejected(self):
         for name, (options, cases) in self.REJECTED.items():
             with self.subTest(kernel=name):
-                self.assert_rejected(self.kernel(**options), cases=cases)
+                # Constants copied from the visible case pass there.
+                self.assert_rejected(self.kernel(**options), cases=cases, numsim='public_case' not in name)
 
     def test_untouched_memory_must_be_preserved(self):
         output = self.oracle.BUFFERS[-1][0]
@@ -250,11 +254,12 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
                 'first_key_dropped': ({'start_offset': 1}, ['page_edge_peaks']),
                 # Drops the newest key only on sequences longer than 1024 positions.
                 'last_key_dropped_past_1024': ({'end_offset': -1, 'offset_above': 1024}, ['newest_key_dominates']),
+                'last_page_slot_ignored': ({'slots': -1}, ['length_extremes']),
                 'whole_last_page': ({'whole_pages': True}, ['random', 'length_extremes']),
                 'pages_assumed_contiguous': ({'contiguous_pages': True}, ['random']),
                 'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales'])}
 
-    def kernel(self, *, start_offset=0, end_offset=0, offset_above=0, whole_pages=False, contiguous_pages=False,
+    def kernel(self, *, start_offset=0, end_offset=0, offset_above=0, slots=None, whole_pages=False, contiguous_pages=False,
                head_map='group', scale=None, **options):
         o = self.oracle
 
@@ -270,6 +275,8 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
                 k = state['K_CACHE'][pages].reshape(-1, o.HKV, o.D).astype(F32)
                 v = state['V_CACHE'][pages].reshape(-1, o.HKV, o.D).astype(F32)
                 end = count * o.PAGE if whole_pages else n + (end_offset if n > offset_above else 0)
+                if slots is not None:
+                    end = min(end, (o.MAXP + slots) * o.PAGE)
                 for h in range(o.HQ):
                     g = h // o.GROUP if head_map == 'group' else h % o.HKV
                     out[b, h] = flash_numpy(q[b, h:h + 1], k[:, g], v[:, g], [start_offset], [end],
@@ -480,10 +487,11 @@ class MlaDecodeTests(AttentionContract, unittest.TestCase):
                 'first_key_dropped': ({'start_offset': 1}, ['positional_key_dominates']),
                 # Drops the newest key only on sequences longer than 1024 positions.
                 'last_key_dropped_past_1024': ({'end_offset': -1, 'offset_above': 1024}, ['newest_key_dominates']),
+                'last_page_slot_ignored': ({'slots': -1}, ['length_extremes']),
                 'whole_last_page': ({'whole_pages': True}, ['random', 'length_extremes']),
                 'pages_assumed_contiguous': ({'contiguous_pages': True}, ['random'])}
 
-    def kernel(self, *, positional='kpe', start_offset=0, end_offset=0, offset_above=0, whole_pages=False,
+    def kernel(self, *, positional='kpe', start_offset=0, end_offset=0, offset_above=0, slots=None, whole_pages=False,
                contiguous_pages=False, scale=None, **options):
         o = self.oracle
 
@@ -505,6 +513,8 @@ class MlaDecodeTests(AttentionContract, unittest.TestCase):
                 elif positional == 'short':
                     pe[:, -1] = 0
                 end = count * o.PAGE if whole_pages else n + (end_offset if n > offset_above else 0)
+                if slots is not None:
+                    end = min(end, (o.MAXP + slots) * o.PAGE)
                 out[b] = flash_numpy(q[b], np.concatenate([v, pe], axis=-1), v, np.full(o.H, start_offset),
                                      np.full(o.H, end), o.SCALE if scale is None else scale, **options)
             return {**state, 'O': out.astype(BF16)}
