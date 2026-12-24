@@ -483,7 +483,7 @@ def task_mounts(name, size=None, options=None):
 # with them, so a contract message changes with a re-promotion too. The checkout's copies differ
 # from image v10's only in the DSL-call rule (exploration_contract.dsl_name): a method of a txl/T
 # call's result is no longer accepted as a DSL call. public_case.py is harness_check.py's numsim case and
-# report; the gate itself never imports it.
+# report, and the control inputs of its synccheck and racecheck, the gate's included.
 GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'factory_contract.py',
               'exploration_contract.py', 'public_case.py')
 
