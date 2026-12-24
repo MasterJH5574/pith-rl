@@ -418,6 +418,18 @@ tirx_kernels have no such kernel, so PyTorch is the only other baseline.
 - Only OFFSETS steers the control (16 rows per CTA). With the public ones, synccheck takes 13 s and racecheck 15 s with 8
   CPUs of a GPU node. It passes NumSim on every case.
 
+Attention-residual mixing (`attention_residual`, `attention_residual_bf16_b200_1024_8_7168_v1`, cpu_only): Kimi K3's
+AttnRes as in FlashInfer main's `kimi_k3_attn_res`, with the residual increment and the output norm. 1024 tokens of 7168
+BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and tirx_kernels have no such kernel.
+- The new residual and the mix share OUT, since a kernel writes one buffer. The residual is compared bit for bit, and
+  its rounded value is the ninth candidate.
+- Tolerance of the mix: one BF16 rounding plus 2^-19 of a forward error bound. Seven correct FP32 kernels (order of the
+  sums, rsqrt or division, softmax at once or block by block) use at most 14% of the 2^-19 part. A softmax that does not
+  subtract the largest score, a forgotten epsilon and a residual that is not rounded are among the 25 kernels that fail
+  the visible case.
+- No input steers the control (one CTA per token). Synccheck takes 41 s and racecheck 51 s with 8 CPUs of a GPU node. It
+  passes NumSim on every case.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

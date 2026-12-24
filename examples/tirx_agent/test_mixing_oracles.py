@@ -1,4 +1,4 @@
-"""CPU oracle of the causal convolution with a history state.
+"""CPU oracles of the causal convolution with a history state and of attention-residual mixing.
 
 As in test_task_oracles, each "kernel" is a NumPy stand-in run through task_worker.check_cases."""
 import unittest
@@ -172,6 +172,163 @@ class CausalConvSiluTests(MixingContract, unittest.TestCase):
         expected = o.reference({**inputs, 'OFFSETS': np.zeros_like(inputs['OFFSETS'])})
         self.assertEqual(expected['output'].shape, (0, o.C))
         np.testing.assert_array_equal(expected['state'], inputs['STATE'].reshape(-1, o.C))
+
+
+class AttentionResidualTests(MixingContract, unittest.TestCase):
+    TASK = 'attention_residual'
+    # Correct FP32 kernels: the order of the sums, how the norm is taken, and the softmax over all scores at once or
+    # block by block.
+    CORRECT = {'pairwise': {}, 'one_channel_after_the_other': {'order': 'sequential'},
+               'sums_of_32_lanes': {'order': 'lanes'}, 'division_and_sqrt': {'norm': 'division'},
+               'approximate_rsqrt_and_exp': {'norm': 'approximate'}, 'running_softmax': {'softmax': 'running'},
+               'running_softmax_sequential_approximate': {'softmax': 'running', 'order': 'sequential', 'norm': 'approximate'}}
+    REJECTED = {
+        'softmax_without_the_maximum': ({'softmax': 'plain'}, ['large_scores', 'negative_scores']),
+        'softmax_of_the_blocks_only': ({'candidates': 'blocks'}, ['random', 'rounded_prefix']),
+        'last_block_skipped': ({'candidates': 'last_skipped'}, ['random', 'large_scores']),
+        'uniform_mix': ({'softmax': 'uniform'}, ['random']),
+        'no_epsilon': ({'eps': 0}, ['small_rows']),
+        'no_epsilon_in_the_scores': ({'eps': 0, 'out_eps': 1e-5}, ['small_rows']),
+        'no_epsilon_in_the_output': ({'out_eps': 0}, ['small_rows']),
+        'epsilon_of_1e-6': ({'eps': 1e-6}, ['small_rows']),
+        'epsilon_after_the_root': ({'norm': 'epsilon_outside'}, ['small_rows']),
+        'unrounded_residual_in_the_mix': ({'residual': 'fp32'}, ['rounded_prefix']),
+        'old_residual_in_the_mix': ({'residual': 'old'}, ['rounded_prefix', 'random']),
+        'sum_in_place_of_mean': ({'mean': False}, ['random']),
+        'scores_without_norm': ({'norm': 'none'}, ['random', 'wide_range']),
+        'norm_weight_ignored': ({'norm_w': False}, ['random']),
+        'weights_of_the_next_channel': ({'weights': 1}, ['random', 'large_scores']),
+        'last_channels_not_scored': ({'scored': -64}, ['random', 'large_scores']),
+        'scores_of_the_next_token': ({'tokens': 1}, ['random']),
+        'scores_in_bf16': ({'score_type': BF16}, ['random', 'large_scores']),
+        'products_in_bf16': ({'product_type': BF16}, ['random']),
+        'mix_in_bf16': ({'mix_type': BF16}, ['random']),
+        'output_not_normalized': ({'output': 'mix'}, ['random']),
+        'output_weight_ignored': ({'output': 'unweighted'}, ['random']),
+        'output_weight_plus_one': ({'output': 'plus_one'}, ['random']),
+        'halves_swapped': ({'halves': (1, 0)}, ['random']),
+        'truncated_to_bf16': ({'rounding': 'down'}, ['random'])}
+
+    def kernel(self, **options):
+        fp32 = self.mixed(**options)
+        halves, down = options.get('halves', (0, 1)), options.get('rounding') == 'down'
+
+        def run(state):
+            p, y = fp32(state)
+            out = np.empty_like(state['OUT'])
+            out[halves[0]], out[halves[1]] = p.astype(BF16), truncated(y) if down else y.astype(BF16)
+            return {**state, 'OUT': out}
+        return run
+
+    def mixed(self, *, order='pairwise', norm='rsqrt', softmax='all', candidates='all', eps=None, out_eps=None,
+              residual='rounded', mean=True, norm_w=True, weights=0, scored=None, tokens=0, score_type=F32,
+              product_type=F32, mix_type=F32, output='normalized', halves=None, rounding=None):
+        """state -> FP32 (new residual, mix before its rounding to BF16)."""
+        o = self.oracle
+        eps = o.EPS if eps is None else eps
+        out_eps = eps if out_eps is None else out_eps
+
+        def total(x):
+            if order == 'sequential':
+                return np.add.accumulate(x, axis=-1, dtype=F32)[..., -1]
+            if order == 'lanes':
+                return np.add.accumulate(x.reshape(*x.shape[:-1], -1, 32), axis=-2, dtype=F32)[..., -1, :].sum(-1, dtype=F32)
+            return x.sum(axis=-1, dtype=F32)
+
+        def inverse_rms(x, eps, norm):
+            square = total(x * x) * F32(1 / o.H if mean else 1)
+            if norm == 'none':
+                return np.ones_like(square)
+            if norm == 'epsilon_outside':
+                return 1 / (np.sqrt(square) + F32(eps))
+            r = 1 / np.sqrt(square + F32(eps))
+            return r * F32(1 + 2.0**-22) if norm == 'approximate' else r
+
+        def exp(x):
+            return np.exp(x) * F32(1 - 2.0**-22) if norm == 'approximate' else np.exp(x)
+
+        def rows(state, at):
+            delta, prefix = (state[n][at].astype(F32) for n in ('DELTA', 'PREFIX'))
+            p = prefix + delta
+            last = {'fp32': p, 'old': prefix}.get(residual, p.astype(BF16).astype(F32))
+            c = np.concatenate([state['BLOCKS'][at].astype(F32), last[:, None]], axis=1)
+            weight = state['QK_W'].astype(F32) * (state['NORM_W'].astype(F32) if norm_w else F32(1))
+            weight = np.roll(weight, -weights).astype(product_type).astype(F32)
+            r = inverse_rms(c, eps, norm)
+            if norm == 'division':
+                s = total(c / (1 / r)[..., None] * weight)
+            else:
+                s = total((c * weight)[..., :scored]) * r
+            s = np.roll(s, -tokens, axis=0).astype(score_type).astype(F32)
+            used = {'blocks': slice(0, o.K), 'last_skipped': [*range(o.K - 1), o.K]}.get(candidates, slice(None))
+            s, c = s[:, used], c[:, used]
+            if softmax == 'running':
+                top, share, m = s[:, 0], np.ones(len(s), F32), c[:, 0].copy()
+                for i in range(1, s.shape[1]):
+                    new = np.maximum(top, s[:, i])
+                    before, scale = exp(top - new), exp(s[:, i] - new)
+                    m = m * before[:, None] + c[:, i] * scale[:, None]
+                    share, top = share * before + scale, new
+                m = m / share[:, None]
+            else:
+                e = exp({'plain': s, 'uniform': s * 0}.get(softmax, s - s.max(axis=1, keepdims=True)))
+                q, m = e / e.sum(axis=1, keepdims=True), np.zeros_like(c[:, 0])
+                for i in range(s.shape[1]):
+                    m = m + q[:, i, None] * c[:, i]
+            m, w = m.astype(mix_type).astype(F32), state['OUT_W'].astype(F32)
+            if output == 'mix':
+                return p, m * w
+            y = m * inverse_rms(m, out_eps, 'rsqrt' if norm == 'none' else norm)[:, None]
+            return p, y if output == 'unweighted' else y * (1 + w if output == 'plus_one' else w)
+
+        def run(state):
+            with np.errstate(all='ignore'):
+                parts = [rows(state, slice(t, t + 32)) for t in range(0, o.M, 32)]
+            return tuple(np.concatenate(x) for x in zip(*parts))
+        return run
+
+    def forward_error(self, options, name):
+        """The error of a kernel before its last rounding, over the part of the bound that allows for it."""
+        state, expected = self.prepared[name]
+        _, y = self.mixed(**options)(state)
+        spacing = np.exp2(np.floor(np.log2(np.maximum(np.abs(expected['exact']), 2.0**-126))) - 7)
+        allowed = expected['bound'].astype('float64') - spacing / 2
+        return float((np.abs(y - expected['exact']) / allowed).max())
+
+    def test_correct_fp32_kernels_use_little_of_the_bound(self):
+        for kernel, options in self.CORRECT.items():
+            self.assertTrue(self.numsim_check(self.kernel(**options))['ok'], kernel)
+            for name, (state, expected) in self.prepared.items():
+                with self.subTest(kernel=kernel, case=name):
+                    self.assertTrue(self.oracle.assess(state, self.kernel(**options)(state), expected)['ok'])
+                    self.assertLess(self.forward_error(options, name), 0.25)
+
+    def test_reference_matches_a_plain_loop(self):
+        """The rule written out for single tokens, block by block."""
+        o = self.oracle
+        for name, (inputs, expected) in self.prepared.items():
+            nw, qk, ow = (inputs[n].astype('float64') for n in ('NORM_W', 'QK_W', 'OUT_W'))
+            for t in (0, 1, 31, 32, o.M - 1):
+                p = (inputs['PREFIX'][t].astype(F32) + inputs['DELTA'][t].astype(F32)).astype(BF16)
+                c = [*(inputs['BLOCKS'][t, k].astype('float64') for k in range(o.K)), p.astype('float64')]
+                s = [float(np.sum(x / np.sqrt(np.mean(x**2) + 1e-5) * nw * qk)) for x in c]
+                q = [np.exp(x - max(s)) for x in s]
+                m = sum(a * x for a, x in zip(q, c)) / sum(q)
+                exact = m / np.sqrt(np.mean(m**2) + 1e-5) * ow
+                with self.subTest(case=name, token=t):
+                    np.testing.assert_allclose(expected['exact'][t], exact, rtol=1e-9, atol=1e-12)
+                    self.assertEqual(expected['prefix'][t].tobytes(), p.tobytes())
+
+    def test_cases_hold_what_they_are_made_for(self):
+        scores = {name: np.sort(expected['scores'], axis=1) for name, (_, expected) in self.prepared.items()}
+        self.assertGreater(scores['large_scores'][:, -2].min(), 89)  # FP32's exp overflows
+        self.assertLess(scores['negative_scores'].max(), -104)       # and is zero
+        state, expected = self.prepared['rounded_prefix']
+        self.assertGreater((expected['scores'].argmax(axis=1) == self.oracle.K).mean(), 0.9)
+        self.assertGreater((state['PREFIX'] != expected['prefix']).mean(), 0.1)
+        square = (self.prepared['small_rows'][0]['BLOCKS'].astype(F32)**2).mean(axis=2)
+        self.assertTrue((square == 0).any(axis=1).all())
+        self.assertGreater(((square > 1e-6) & (square < 1e-4))[square > 0].mean(), 0.5)
 
 
 if __name__ == '__main__':

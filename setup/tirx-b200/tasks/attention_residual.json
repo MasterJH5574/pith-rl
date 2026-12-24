@@ -1,0 +1,31 @@
+{
+  "name": "attention_residual",
+  "status": "cpu_only",
+  "summary": "Attention-residual mixing (Kimi K3's AttnRes) of 1024 tokens of 7168 BF16 channels: add the increment to the residual, score it and the outputs of 8 earlier blocks by their RMS-normalized dot product with a weight, and mix the nine by the softmax of the scores, with an output RMSNorm.",
+  "entry": "attention_residual",
+  "parameters": ["PREFIX", "DELTA", "BLOCKS", "NORM_W", "QK_W", "OUT_W", "OUT"],
+  "prompt": "attention-residual.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "attention_residual", "docs": "ATTENTION_RESIDUAL.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "attention_residual_reference.numsim_case (mixed), assessed by attention_residual_reference.assess"
+  },
+  "oracle": {
+    "module": "attention_residual_reference.py",
+    "cases": ["small_rows", "large_scores", "negative_scores", "rounded_prefix", "wide_range", "random"],
+    "tolerance": "new residual bit-identical to bf16(fp32(PREFIX + DELTA)); mix: half the bfloat16 spacing + 2^-19 x a forward error bound of the scores, softmax, mix and norm + 2^-126; inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_residual_reference.py"],
+  "default_shape": "m1024_k8_h7168",
+  "shapes": {
+    "m1024_k8_h7168": {
+      "task_id": "attention_residual_bf16_b200_1024_8_7168_v1",
+      "prompt_fields": {},
+      "worker": "attention_residual_worker.py",
+      "reference": "attention_residual_reference.py",
+      "generated_files": {"attention_residual_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('attention_residual_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

@@ -153,6 +153,13 @@
       "parameters": [["X", [8192, 4096], "bfloat16"], ["W", [4096, 4], "float32"], ["BIAS", [4096], "float32"],
                      ["OFFSETS", [33], "int32"], ["STATE", [32, 3, 4096], "bfloat16"],
                      ["OUT", [8288, 4096], "bfloat16"]]
+    },
+    "attention_residual": {
+      "task_id": "attention_residual_bf16_b200_1024_8_7168_v1",
+      "parameters": [["PREFIX", [1024, 7168], "bfloat16"], ["DELTA", [1024, 7168], "bfloat16"],
+                     ["BLOCKS", [1024, 8, 7168], "bfloat16"], ["NORM_W", [7168], "bfloat16"],
+                     ["QK_W", [7168], "bfloat16"], ["OUT_W", [7168], "bfloat16"],
+                     ["OUT", [2, 1024, 7168], "bfloat16"]]
     }
   }
 }
