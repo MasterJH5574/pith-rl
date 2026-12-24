@@ -2037,7 +2037,8 @@ DATA_RANDOM = 'random values'
 ZEROS_ONLY = 'Checked with zeros in every buffer.'
 DATA_RUN = 'Checked with {data} in {names}{given}{rest}.'
 GIVEN = ' and {values}'
-ZEROS_TOO = ' With zeros in place of {names} the check found no defect.'
+ZEROS_GIVEN = ', and with {values},'
+ZEROS_TOO = ' With zeros in place of {names}{given} the check found no defect.'
 NO_DATA = ('The check did not finish. It found no defect with zeros in every buffer{given}, but which code the kernel runs, or '
            'which addresses it uses, may depend on its data, and the check has no other data for its parameters.')
 
@@ -2101,17 +2102,18 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     names = ', '.join(name for name in zeros if name in values)
     rest = [name for name in zeros if name not in values and name not in given]
 
-    def said(integers):
-        return (DATA_RUN.format(data=data, names=names, given=GIVEN.format(values=integers) if integers else '',
-                                rest=f"; {', '.join(rest)}: zeros" if rest else '') + ZEROS_TOO.format(names=names))
+    def said(on):  # the zeros ran on `run`'s integer inputs, which are not this run's if the kernel left those since
+        beside = lambda text, values: text.format(values=values) if values else ''
+        return (DATA_RUN.format(data=data, names=names, given=beside(GIVEN, on[1]), rest=f"; {', '.join(rest)}: zeros" if rest else '')
+                + ZEROS_TOO.format(names=names, given='' if on is run else beside(ZEROS_GIVEN, run[1])))
     onward = runs[-1:] if run is runs[-1] else runs  # at most two runs: short values, then the case's
     try:
-        second, (_, integers) = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=True)
+        second, settled = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=True)
     except Exception as exc:  # from the last run: checked_on goes on after any other
-        exc.checked_inputs = said(runs[-1][1])
+        exc.checked_inputs = said(runs[-1])
         raise
     # Both passed: the report with findings (review level) says more.
-    return {**(report if report.get('findings') and passes(second) else second), 'inputs': said(integers)}
+    return {**(report if report.get('findings') and passes(second) else second), 'inputs': said(settled)}
 
 
 def with_checked_inputs(result, exc):

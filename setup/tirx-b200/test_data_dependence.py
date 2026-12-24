@@ -252,7 +252,10 @@ class DataDependenceTests(unittest.TestCase):
                   mock.patch.object(tirx_harness, 'racecheck', racecheck)):
                 result = harness_check.check(self.path, 'racecheck')
                 self.assertEqual((result.get('failure_kind'), ran[-1] == short), (kind, on_short), result)
-                self.assertEqual('CU_SEQLENS = [0, 104, 104, 384]' in result['report']['inputs'], on_short)
+                # The zeros ran on the short lengths only, whichever the random data ran on.
+                data, zeros = result['report']['inputs'].split(' With zeros in place of ')
+                self.assertIn(' and CU_SEQLENS = [0, 104, 104, 384]' if on_short else " and the numsim case's CU_SEQLENS", data)
+                self.assertEqual(', and with CU_SEQLENS = [0, 104, 104, 384], the check found no defect.' in zeros, not on_short)
 
     def test_a_kernel_there_is_no_data_for_has_no_verdict(self):
         with (mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}),
