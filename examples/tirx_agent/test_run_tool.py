@@ -1,7 +1,9 @@
+import argparse
 import asyncio
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -241,7 +243,38 @@ class GpuRunTest(unittest.TestCase):
                                   '/workspace/a'),
                          ['/workspace/a/k.py', '--fill', '-1', '--inputs', '/workspace/a/x.npz',
                           '--save=/workspace/a/o.npz', '--set', 'X=1'])
-        self.assertEqual(absolute(['k.py'], '/workspace'), ['k.py'])
+        self.assertEqual(absolute(['k.py'], '/workspace'), ['/workspace/k.py'])
+        self.assertEqual(absolute(['--ben', '--inp=x.npz', '--', 'k.py'], '/workspace/a'),
+                         ['--bench', '--inputs=/workspace/a/x.npz', '/workspace/a/k.py'])
+        self.assertEqual(absolute(['--s', 'k.py', '--entry'], '/workspace'), ['--s', '/workspace/k.py', '--entry'])
+
+    def test_every_run_kernel_option_before_and_after_file(self):
+        gpu_run, shim = self.gpu_run, self.gpu_run._shim()
+        run_kernel = _module('run_kernel')
+        given = {'--inputs': 'x.npz', '--save': 'o.npz', '--atol': '-1', '--rtol': '1e-3', '--reps': '5', '--fill': '-1',
+                 '--stage': 'run'}
+        actions = [action for action in run_kernel.command_line()._actions
+                   if action.option_strings and action.option_strings[-1] != '--help']
+        self.assertEqual(shim.RUN_KERNEL_VALUED, {action.option_strings[0] for action in actions
+                                                  if action.nargs != 0 and action.help != argparse.SUPPRESS
+                                                  or action.dest == 'reps'})
+        for action in actions:
+            option = action.option_strings[0]
+            value = given.get(option, 'word')
+            for words in ([option],) if action.nargs == 0 else ([option, value], [f'{option}={value}']):
+                read = []
+                for argv in ([*words, 'k.py'], ['k.py', *words]):
+                    with self.subTest(argv=argv):
+                        full = gpu_run.absolute_arguments(argv, '/workspace/a')
+                        read.append(vars(gpu_run._options(full)))
+                        self.assertEqual(read[-1]['file'], '/workspace/a/k.py')
+                        self.assertEqual(vars(run_kernel.command_line().parse_args(full)), read[-1])
+                        path = '/workspace/a/' + value if option in ('--inputs', '--save') else None
+                        if path:
+                            self.assertEqual(read[-1][action.dest], path)
+                self.assertEqual(read[0], read[1])
+        with self.assertRaisesRegex(ValueError, 'the following arguments are required: file'):
+            gpu_run._options(['--entry', 'k'])
 
     def test_commands_before_the_tool_run_in_the_sandbox_first(self):
         gpu_run = self.gpu_run
@@ -720,6 +753,17 @@ class ChannelTest(unittest.TestCase):
         self.gpu_run.WORKSPACE = self.saved_workspace
         self.scratch.cleanup()
 
+    def test_file_after_the_options_of_a_run(self):
+        (self.root / 'a').mkdir()
+        (self.root / 'a/k.py').write_text('kernel = 1\n')
+        runner = self.runner()
+        for words in (['--entry', 'k', '--sho', '1 + 1', '--save', 'o.npz', 'k.py'],
+                      ['--profile', '--save=o.npz', 'k.py']):
+            result = self.run_command('cd a && python3 ../.tirx/run_kernel.py ' + shlex.join(words), runner)
+            self.assertIn('ran k once', result['output'])
+            self.assertEqual(self.requests[-1]['files'], ['a/k.py'])
+        self.assertEqual(runner.used, 1 + 2)
+
     def runner(self, limit=40, delay=0.0):
         gpu_run = self.gpu_run
         test = self
@@ -826,7 +870,7 @@ class ChannelTest(unittest.TestCase):
                     raise OSError('refused')
                 return dict(answer[0]), completed
             return mock.patch.object(runner, 'request', request)
-        with mock.patch.object(self.gpu_run, 'DEFAULT_SAVE', str(output)):
+        with mock.patch.object(self.gpu_run.RUN_KERNEL, 'DEFAULT_SAVE', str(output)):
             for name, answer, flags, limit, files in (
                     ('saves', {**ran, 'arrays': base64.b64encode(b'new').decode()}, '', 4, (b'new', b'last')),
                     ('saves nothing', ran, '', 4, (None, b'last')), ('does not compile', failed, '', 4, (None, b'last')),

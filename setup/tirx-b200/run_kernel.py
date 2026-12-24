@@ -763,29 +763,35 @@ def launch(executable, args, limit):
 
 
 CHANNEL_FILE_LIMIT = 32 * 1024**2
-VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
-          '--save-only', '--reps', '--ctas'}
-
-
-def workspace_arguments(argv, cwd):
-    """argv with FILE, --inputs and --save as absolute paths seen from `cwd`."""
+def full_arguments(argv, cwd):
+    """argv as run_kernel.py's own parser (command_line) reads it: options under their full names, and FILE, --inputs
+    and --save as absolute paths seen from `cwd`. The controller uses it too, so that both read a command the same way.
+    What the parser refuses stays as it is."""
     import posixpath
-    out, expect, positional = [], None, False
-    for arg in argv:
-        if expect is not None:
-            out.append(posixpath.normpath(posixpath.join(cwd, arg)) if expect in ('--inputs', '--save') else arg)
-            expect = None
-        elif arg in VALUED:
-            out.append(arg)
-            expect = arg
-        elif '=' in arg and arg.split('=', 1)[0] in ('--inputs', '--save'):
-            option, value = arg.split('=', 1)
-            out.append(f'{option}={posixpath.normpath(posixpath.join(cwd, value))}')
-        elif not arg.startswith('-') and not positional:
-            out.append(posixpath.normpath(posixpath.join(cwd, arg)))
+    options = command_line()._option_string_actions
+    path = lambda text: posixpath.normpath(posixpath.join(cwd, text))
+    out, rest, positional, only = [], iter(argv), False, False
+    for arg in rest:
+        name, equals, value = arg.partition('=')
+        if only or not arg.startswith('-') or arg == '-':
+            out.append(arg if positional else path(arg))
             positional = True
-        else:
-            out.append(arg)
+            continue
+        if arg == '--':  # left out: FILE is an absolute path now, and options may be added after it
+            only = True
+            continue
+        if name.startswith('--') and name not in options:
+            begun = [option for option in options if option.startswith(name)]
+            name = begun[0] if len(begun) == 1 else name
+        action = options.get(name)
+        if action is None or action.nargs == 0:
+            out.append(name + equals + value)
+            continue
+        if not equals:
+            value = next(rest, None)
+        if value is not None and name in ('--inputs', '--save'):
+            value = path(value)
+        out += [f'{name}={value}'] if equals else [name] if value is None else [name, value]
     return out
 
 
@@ -803,7 +809,7 @@ def channel_run(argv, options):
     channel = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(channel)
     cwd, root = os.getcwd(), channel.WORKSPACE
-    argv = workspace_arguments(argv, cwd)
+    argv = full_arguments(argv, cwd)
     file = Path(os.path.normpath(os.path.join(cwd, options.file)))
     wanted = [file] + sorted(p for p in file.parent.glob('*.py') if p != file)
     if options.inputs:
