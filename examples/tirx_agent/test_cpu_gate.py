@@ -703,8 +703,9 @@ PANIC = {'status': 'error', 'kind': 'warp_panicked', 'message': 'warp 3 panicked
 
 
 class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
-    """A check whose findings are all unproven passes as a clean one does; a checker failure beside them
-    leaves the kernel ungraded, and a proven defect beside them fails it."""
+    """A check that ran to its end with only unproven findings passes as a clean one does; one that stopped on an
+    error (an error verdict) never does. A checker failure beside them leaves the kernel ungraded, and a proven
+    defect beside them fails it."""
 
     async def evaluate(self, race_findings, sync_findings=(), race_verdict='error', sync_verdict='clean'):
         from .checked_evaluator import CheckedEvaluator
@@ -762,11 +763,10 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unproven_findings_alone_pass_to_the_gpu(self):
         from .core import tool_result
-        for race, sync in (([UNINIT], ()), ([SHARED_MISS, UNINIT], [UNINIT]), ([UNINIT], [SHARED_MISS])):
+        for race, sync in (([UNINIT], ()), ([UNINIT], [UNINIT])):
             with self.subTest(race=race, sync=sync):
                 report, gpu, credit, shown, calls = await self.evaluate(
-                    race, sync, race_verdict='error' if SHARED_MISS in race else 'review',
-                    sync_verdict='error' if SHARED_MISS in sync else ('review' if sync else 'clean'))
+                    race, sync, race_verdict='review', sync_verdict='review' if sync else 'clean')
                 self.assertEqual((report['correct'], gpu, credit), (True, 1, None))
                 self.assertEqual(sorted(calls), ['racecheck', 'synccheck'])
                 # As for a clean check: the pass shows its timing, nothing about the checks.
@@ -774,6 +774,22 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(shown['status'], 'passed')
                 # The checks are kept as the checker reported them.
                 self.assertNotEqual(report['cpu_checks']['racecheck']['report']['verdict'], 'clean')
+
+    async def test_a_check_that_stopped_on_an_error_never_passes(self):
+        # Whatever the error is, and in either check: the GPU tests run, and their pass is not scored.
+        umbrella = {'status': 'error', 'kind': 'completion_source_operation_failed', 'message': 'operation failed: x'}
+        for error in (SHARED_MISS, umbrella, {**UNINIT, 'status': 'error'}):
+            for race, sync, stage in (([error, UNINIT], (), 'racecheck'), ([UNINIT], [error], 'synccheck'),
+                                      ([error], [error], 'synccheck')):
+                with self.subTest(error=error['kind'], stopped=stage):
+                    report, gpu, credit, shown, calls = await self.evaluate(
+                        race, sync, race_verdict='error' if error in race else 'review',
+                        sync_verdict='error' if error in sync else 'clean')
+                    self.assertEqual((report['failure_kind'], report['stage'], report['correct'], gpu, credit, shown['status']),
+                                     ('checker_execution', stage, False, 1, None, 'not_graded'))
+                    self.assertTrue(report['gpu_unchecked_pass']['correct'])
+                    self.assertEqual(sorted(calls), ['racecheck', 'synccheck'])
+                    self.assertIn('is not scored', shown['message'])
 
     async def test_a_gpu_failure_after_unproven_findings_is_shown_as_any_gpu_failure(self):
         from .core import tool_result

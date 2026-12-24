@@ -9,11 +9,13 @@ import copy
 import hashlib
 import importlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -311,6 +313,55 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                         self.assertIn(f"the public numsim case's values in {', '.join(data)}", said)
                     if (verdicts[0] == unproven) or (verdicts[-1] == unproven):
                         self.assertEqual(result['report']['verdict'], 'review')
+
+    def test_a_check_that_stopped_on_zeros_still_looks_for_a_proven_defect(self):
+        stopped = 'error', [{'kind': 'uninitialized_read', 'status': 'error'}]
+        race = 'error', [{'kind': 'data_race', 'status': 'error'}]
+        with tempfile.TemporaryDirectory() as directory, self.tool('gemm', self.untouched) as tool:
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text('kernel source')
+            limits = []
+
+            def in_time(run, seconds):
+                limits.append(seconds)
+                try:
+                    return run()
+                except Exception:
+                    return None
+            with mock.patch.object(tool, 'in_time', in_time):
+                for second, kind in ((race, 'checker_findings'), ('clean', 'checker_execution'), (stopped, 'checker_execution'),
+                                     ('incomplete', 'checker_execution'), (RuntimeError('engine'), 'checker_execution')):
+                    with self.subTest(second=second):
+                        self.independent = False
+                        self.verdicts[:] = [stopped, second]
+                        self.checked.clear()
+                        result = tool.check(kernel, 'racecheck')
+                        self.assertEqual((len(self.checked), result['status'], result['failure_kind']), (2, 'failed', kind), result)
+                        self.assertEqual(result['report']['findings'][0]['kind'], race[1][0]['kind'] if second is race else 'uninitialized_read')
+                        self.assertEqual(result['report']['inputs'] == tool.ZEROS_ONLY, second is not race)
+                        self.assertNotIn('found no defect', result['report']['inputs'])
+                for first in (race, ('error', []), ('error', [*stopped[1], {'kind': 'scope_mismatch', 'status': 'incomplete'}])):
+                    self.verdicts[:] = [first]  # a proven defect, or a check that did not finish: one run
+                    self.checked.clear()
+                    tool.check(kernel, 'racecheck')
+                    self.assertEqual(len(self.checked), 1)
+                self.independent = True  # the second run would be the first again
+                self.verdicts[:] = [stopped]
+                self.checked.clear()
+                self.assertEqual((tool.check(kernel, 'racecheck')['failure_kind'], len(self.checked)), ('checker_execution', 1))
+            self.assertTrue(all(0 < limit <= tool.STOPPED_RUN_SECONDS for limit in limits), limits)
+
+    def test_the_extra_run_ends_in_time_and_leaves_no_process(self):
+        with self.tool('gemm', self.untouched) as tool:
+            self.assertEqual(tool.in_time(lambda: {'verdict': 'clean'}, 20), {'verdict': 'clean'})
+            for run in (lambda: 1 / 0, lambda: os.kill(os.getpid(), 9), lambda: time.sleep(60)):
+                began = time.monotonic()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertIsNone(tool.in_time(run, 0.5))
+                self.assertLess(time.monotonic() - began, 10)
+            self.assertIsNone(tool.in_time(lambda: {}, 0))
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(-1, os.WNOHANG)
 
     def test_a_prefill_kernel_its_data_may_steer_gets_the_same_lengths_twice(self):
         short = importlib.import_module('gdn_prefill_reference').CHECK_INPUTS['CU_SEQLENS']

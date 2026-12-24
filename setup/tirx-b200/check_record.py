@@ -300,8 +300,8 @@ ACCESS_SEEN = ("Lane {lane} of {op} accessed shared-memory address {address}. Th
 ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
 # An error verdict without a finding that proves a defect or names a stop above (harness_check.stopped_unproven): a
 # blockwise FP8 episode read it as "synccheck passed".
-ERROR_STOP = ('{tool} gives no verdict: the checker stopped on an error that does not prove a defect. {seen} Later operations '
-              'were not checked. The cause may be the kernel or the checker.')
+ERROR_STOP = ('{tool} gives no verdict: the checker stopped on an error that does not prove a defect. {seen} Operations '
+              'after that point, if any, were not checked. The cause may be the kernel or the checker.')
 LATE_ARRIVAL = re.compile(
     r'waiter for completion action PhysicalCompletionAction \{.*?byte_offset: (\d+), target_global_cta_id: (\d+) \}, '
     r'generation: (\d+), kind: Arrival \{ warp_id: (\d+), arrival_count: \d+ \} \} did not register generation \3: '

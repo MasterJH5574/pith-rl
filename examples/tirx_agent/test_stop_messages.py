@@ -70,7 +70,7 @@ class ErrorStopTests(Checks):
         self.assertEqual(printed['reason'], 'no verdict: ' + self.SEEN)
         self.assertEqual(printed['next_step'], (
             'synccheck gives no verdict: the checker stopped on an error that does not prove a defect. '
-            f'{self.SEEN} Later operations were not checked. The cause may be the kernel or the checker.'))
+            f'{self.SEEN} Operations after that point, if any, were not checked. The cause may be the kernel or the checker.'))
         self.assertIn('there is no verdict (see next_step)', printed['report']['summary'])
         self.assertRegex(lines[-1], '^synccheck finished: no verdict;')
 
@@ -151,11 +151,11 @@ class ErrorStopTests(Checks):
             printed = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': report})[1]
             self.assertEqual((printed['failure_kind'], list(printed['report']['steps'])), (failure, ['dump', 'synccheck']))
 
-    def test_the_gate_treats_it_as_before(self):
+    def test_the_gate_passes_only_the_check_that_ran_to_its_end(self):
         with self.tool() as tool:
-            for verdict in ('error', 'review'):
+            for verdict, status, kind in (('error', 'failed', 'checker_execution'), ('review', 'passed', None)):
                 result = {'tool': 'synccheck', 'report': {**copy.deepcopy(self.REPORT), 'verdict': verdict}}
-                self.assertEqual(tool.diagnostic(result), {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None})
+                self.assertEqual(tool.diagnostic(result), {'status': status, 'stage': 'synccheck', 'failure_kind': kind})
             tool.WARNINGS = []
             self.assertEqual(tool.diagnostic(result)['status'], 'passed')  # a review verdict: the check ran to its end
 

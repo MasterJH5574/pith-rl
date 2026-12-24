@@ -76,6 +76,7 @@ import json
 import re
 from pathlib import Path
 import signal
+import tempfile
 import threading
 import time
 import traceback
@@ -157,7 +158,8 @@ CHECKER_SIDE_KINDS = frozenset({
 # tmem_lifetime_review asks for review of a TMEM lifetime. 2026-12-18 false-reject audit
 # (pith-rl/false-reject-audit). schedule_dependent_atomic_value (numsim value_analysis.py) says an atomic's
 # returned value or accumulated result may depend on the schedule, as split accumulations with atomics do
-# by design; it proves no defect, and the GPU tests settle the result.
+# by design; it proves no defect, and the GPU tests settle the result. No check reports it today; if one did at error
+# level, every such check would end without a verdict (diagnostic).
 REVIEW_KINDS = frozenset({'uninitialized_read', 'alias_stale_read', 'tmem_lifetime_review',
                           'schedule_dependent_atomic_value'})
 # Umbrella kinds whose finding wraps another error as text, so the kind does not say which side it is on:
@@ -299,12 +301,16 @@ def finding_class(finding):
     return 'proven' if kind in PROVEN_KINDS else 'unclassified'
 
 
+def stopped_on_unproven(report):
+    """Whether a check stopped on an error of which no finding proves a defect or is about the check itself."""
+    return report.get('verdict') == 'error' and bool(report.get('findings')) and all(
+        finding_class(f) == 'unproven' for f in report['findings'] if isinstance(f, dict))
+
+
 def stopped_unproven(result):
     """Whether a check without a verdict stopped on an error of which no finding is about the check itself: each is a
     possible issue that proves nothing (diagnostic). A probe runs its next step after such a check."""
-    report = result.get('report') or {}
-    return (result.get('failure_kind') == 'checker_execution' and report.get('verdict') == 'error' and bool(report.get('findings'))
-            and all(finding_class(f) == 'unproven' for f in report['findings'] if isinstance(f, dict)))
+    return result.get('failure_kind') == 'checker_execution' and stopped_on_unproven(result.get('report') or {})
 
 
 def proven_defect(finding):
@@ -322,20 +328,16 @@ def diagnostic(result):
     elif verdict == 'incomplete':
         kind = 'checker_unsupported'
     elif verdict in ('error', 'review'):
-        # A check fails the kernel only on a finding that proves a defect. Without one, it did not finish
-        # (checker_execution) when a finding is unfinished or unclassified, an error verdict's findings were
-        # cut short, or an error verdict has no finding; otherwise its findings are all unproven and it
-        # passes as a clean check does. The proven findings are moved first and marked proven, so the gate's
-        # bounded output and the model's feedback keep them; the verdict is the checker's.
+        # A check fails the kernel only on a finding that proves a defect. Without one, an error verdict means that the
+        # checker stopped before the end, so the check has no verdict (checker_execution): it never passes. A review
+        # verdict's check ran to its end and passes as a clean one does, unless a finding is unfinished or unclassified.
+        # The proven findings are moved first and marked proven, so the gate's bounded output and the model's feedback
+        # keep them; the verdict is the checker's.
         findings = [f for f in report.get('findings', []) if isinstance(f, dict)]
         classes = [finding_class(f) for f in findings]
         unclassified = sorted({str(f.get('kind')) for f, c in zip(findings, classes) if c == 'unclassified'})
         if unclassified:
             extra['unclassified_finding_kinds'] = unclassified
-        # Findings cut short under an error verdict: a dropped one may be the error. Under a review verdict
-        # every finding is review level, so the ones dropped prove nothing either.
-        cut = verdict == 'error' and (bool(report.get('findings_truncated')) or (
-            isinstance(report.get('findings_total'), int) and report['findings_total'] > len(findings)))
         if 'proven' in classes:
             kind = 'checker_findings'
             extra['proven_findings_total'] = classes.count('proven')
@@ -345,13 +347,10 @@ def diagnostic(result):
             if isinstance(report.get('findings'), list):
                 report['findings'] = ([f for f, c in zip(findings, classes) if c == 'proven']
                                       + [f for f, c in zip(findings, classes) if c != 'proven'])
-        elif cut or (verdict == 'error' and not findings) or any(c in ('unfinished', 'unclassified') for c in classes):
+        elif verdict == 'error' or any(c in ('unfinished', 'unclassified') for c in classes):
             kind = 'checker_execution'
         else:
-            # Only unproven findings. Under a review verdict the check ran to its end. An error verdict means that the
-            # checker stopped on an error, so the model's own check says that it has no verdict (stopped_unproven); the
-            # CPU gate passes the kernel on to the GPU tests, as before.
-            kind = 'checker_execution' if verdict == 'error' and WARNINGS is not None else None
+            kind = None
     elif verdict not in (None, 'clean'):
         kind = 'checker_execution'
     elif report.get('ok') is False:
@@ -388,8 +387,7 @@ MISALIGNED_TENSOR = re.compile(r'\bmisaligned tensor: |\bbyte offset \d+ is not 
 MISALIGNED_TENSOR_STEP = ('The check did not run the kernel: a tensor starts at a byte offset that is not a multiple of '
                           'its element size. An access to such an element faults on the GPU.')
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
-# A check that passed with findings (a review verdict, or error-level findings none of which proves a
-# defect: diagnostic) says what they are.
+# A check that passed with findings (a review verdict: diagnostic) says what they are.
 PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker does not count as proof, such as a '
                              'read of bytes nothing wrote before it (uninitialized_read); by themselves they fail '
                              'neither this check nor evaluate, whose GPU tests decide. Such an access can be '
@@ -441,7 +439,7 @@ def with_next_steps(result, entry=None, source=''):
         report['steps'] = {name: with_next_steps(step, entry, source) for name, step in report['steps'].items()}
     if 'failure_kind' in result:
         found = (result['failure_kind'] is None and isinstance(report, dict)
-                 and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
+                 and report.get('verdict') == 'review' and bool(report.get('findings')))
         stop = stop_record(result, source)
         result['next_step'] = (
             say(stop, 'stop') or race_next_step(result, source) or (MISALIGNED_TENSOR_STEP if misaligned_tensor(result) else None)
@@ -2058,6 +2056,7 @@ DATA_RUN = 'Checked with {data} in {names}{given}{rest}.'
 GIVEN = ' and {values}'
 ZEROS_GIVEN = ', and with {values},'
 ZEROS_TOO = ' With zeros in place of {names}{given} the check found no defect.'
+ZEROS_STOPPED = ' With zeros in place of {names} the check stopped on an error that does not prove a defect.'
 NO_DATA = ('The check did not finish. It found no defect with zeros in every buffer{given}, but which code the kernel runs, or '
            'which addresses it uses, may depend on its data, and the check has no other data for its parameters.')
 
@@ -2091,7 +2090,8 @@ def data_inputs(func, spec, zeros, given):
 
 
 # racecheck lets unordered writes of equal bytes pass and lists them (native.same_value_writes). On zeros, values that
-# differ on the task's data are equal too, so such writes pass only when a second run proves them (settle).
+# differ on the task's data are equal too, so such writes pass only when a second run proves them (settle). Without such a
+# proof nothing shows either that the values differ, so the check then ends without a verdict.
 SAME_VALUE_KEPT = ('{first} There, unordered writes stored equal values. {why}')
 NO_TELLING_DATA = 'No other data could show whether the values are always equal.'
 NOT_PROVEN = 'With {data} in {names} the check did not show that they are always equal.'
@@ -2112,18 +2112,59 @@ def write_site(write):
             operations[0]['global_warp_id'] == operations[1]['global_warp_id'])
 
 
-def with_races(report, writes, first, why):
-    """The report with these same-value writes as the races they are unless their values are always equal."""
-    races = [{'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': {
-        **write, 'status': 'error', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
+def without_verdict(report, writes, first, why):
+    """The report as incomplete, with these same-value writes: races unless their values are always equal, which is open."""
+    races = [{'status': 'incomplete', 'kind': 'data_race', 'message': write['message'], 'details': {
+        **write, 'status': 'incomplete', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
     findings = [*races, *(report.get('findings') or [])]
     counts, total = {}, len(findings)
     if isinstance(report.get('findings_total'), int):
         counts['findings_total'] = total = report['findings_total'] + len(races)
     # The summary in the checker's own words (checker_report.to_dict): the first run's said that it was clean.
-    return {**report, 'verdict': 'error', 'findings': findings, **counts,
-            'summary': f"racecheck ERROR ({total} findings, native execution)",
+    return {**report, 'verdict': 'incomplete', 'findings': findings, **counts,
+            'summary': f"racecheck INCOMPLETE ({total} findings, native execution)",
             'inputs': SAME_VALUE_KEPT.format(first=first, why=why)}
+
+
+# A check that stopped on zeros has no verdict yet. Its run on random data may only add a proven defect, so it ends early
+# rather than cost the check a time limit: after STOPPED_RUN_SECONDS, and at the latest STOPPED_RUN_END seconds after the
+# process began, half of the CPU gate's first limit (task_registry.CPU_GATE_SECONDS), whose longer retry it must not start.
+STOPPED_RUN_SECONDS = 120
+STOPPED_RUN_END = 300
+BEGAN = time.monotonic()
+
+
+def in_time(run, seconds):
+    """run()'s report from a forked child, or None if it raises, is killed or takes longer."""
+    if seconds <= 0:
+        return None
+    parent = os.getpid()
+    with tempfile.TemporaryFile() as answer:
+        child = os.fork()
+        if child == 0:
+            code = 1
+            try:
+                import ctypes
+                ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+                if os.getppid() == parent:
+                    answer.write(json.dumps(run(), default=str).encode())
+                    answer.flush()
+                    code = 0
+            finally:
+                os._exit(code)
+        end, status = time.monotonic() + seconds, None
+        try:
+            while status is None and time.monotonic() < end:
+                done, ended = os.waitpid(child, os.WNOHANG)
+                status = ended if done else time.sleep(0.05)
+        finally:
+            if status is None:
+                os.kill(child, signal.SIGKILL)
+                os.waitpid(child, 0)
+        if status != 0:
+            return None
+        answer.seek(0)
+        return json.loads(answer.read())
 
 
 def settle(mode, func, spec, normalized, zeros, normalization):
@@ -2134,11 +2175,16 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     pass because they stored the same value (unproven_writes): zeros are equal whatever the kernel computes. Any other
     kernel that passes is checked once more, on every CTA, on random data beside the integer inputs it passed with
     (and the ones that follow, after an error there that proves no defect, or after any error there if the first run
-    left same-value writes unproven). It passes only if both runs do. A run that does not finish leaves the
-    kernel without a verdict, whatever the other found, and so does a kernel there is no data for.
+    left same-value writes unproven). It passes only if both runs do. A second run that does not finish leaves the
+    kernel without a verdict, also one with same-value writes, and so does a kernel there is no data for.
 
-    The second run proves a same-value write only if it ends clean or for review, holds data in every input, and made
-    the same pair of writes, as it does when no data steers the kernel. Any other stays the race it is by the rules."""
+    A run on zeros that stopped on an error of which no finding proves a defect (stopped_on_unproven) gives no verdict,
+    but the kernel may still have a defect that random data shows. Such a kernel gets its second run too, for a limited
+    time (STOPPED_RUN_SECONDS). Only a proven defect there counts; otherwise the first report stands.
+
+    The second run proves a same-value write only if it passes, holds data in every input, and made the same pair of
+    writes, as it does when no data steers the kernel. A write that is not proven, or that no data could tell, leaves the
+    kernel without a verdict: it is a race by the rules only if the values can differ, which nothing shows then."""
     import tirx_harness
 
     def full(inputs):  # on copies: the simulator writes into the arrays it is given
@@ -2157,13 +2203,27 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     writes = unproven_writes(mode, report)
     if independent and not (writes and passes(report)):
         return {**report, **({'inputs': checked(run)} if run[1] else {})}
-    if not passes(report):
+    stopped = stopped_on_unproven(report)
+    if not passes(report) and not stopped:
         return {**report, 'inputs': checked(run)}
-    values, data = data_inputs(func, spec, zeros, given)
+    try:
+        values, data = data_inputs(func, spec, zeros, given)
+    except Exception:
+        if stopped:
+            return {**report, 'inputs': checked(run)}
+        raise
     names = ', '.join(name for name in zeros if name in values)
     rest = [name for name in zeros if name not in values and name not in given]
+    if stopped:
+        left = min(STOPPED_RUN_SECONDS, BEGAN + STOPPED_RUN_END - time.monotonic())
+        second = in_time(lambda: full({**run[0], **values}), left) if values else None
+        if second is None or not any(proven_defect(f) for f in second.get('findings') or []):
+            return {**report, 'inputs': checked(run)}
+        given = GIVEN.format(values=run[1]) if run[1] else ''
+        return {**second, 'inputs': DATA_RUN.format(data=data, names=names, given=given, rest=f"; {', '.join(rest)}: zeros" if rest else '')
+                + ZEROS_STOPPED.format(names=names)}
     if writes and (rest or not values):  # an input left at zeros says nothing of its values
-        return with_races(report, writes, checked(run), NO_TELLING_DATA)
+        return without_verdict(report, writes, checked(run), NO_TELLING_DATA)
     if not values:
         raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
 
@@ -2185,22 +2245,18 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         if not passes(report):
             return {**report, 'inputs': checked(run)}
     said = said(settled)
-    # An error of which no finding proves a defect: the check stopped, so its equal writes prove nothing either.
-    stopped = second.get('verdict') == 'error' and second.get('findings') and all(
-        finding_class(finding) == 'unproven' for finding in second['findings'])
-    if not passes(second) and not (writes and stopped):
+    # A second run that stopped shows neither that the writes of the first are always equal nor that they differ: no verdict.
+    if not passes(second):
         return {**second, 'inputs': said}
-    if second.get('verdict') not in ('clean', 'review'):
-        left = writes
-    elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
+    if independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
         left = []
     else:
         made = {write_site(write) for write in unproven_writes(mode, second)}
         left = [write for write in writes if write_site(write) not in made]
     if left:
-        return with_races(report, left, checked(run), NOT_PROVEN.format(data=data, names=names))
+        return without_verdict(report, left, checked(run), NOT_PROVEN.format(data=data, names=names))
     # Both passed: the report with findings (review level) says more. Its same-value writes are the second run's.
-    if report.get('findings') and passes(second):
+    if report.get('findings'):
         native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}
         if 'same_value_writes' in (second.get('native') or {}):
             native['same_value_writes'] = second['native']['same_value_writes']
