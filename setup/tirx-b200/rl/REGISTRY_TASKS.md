@@ -362,6 +362,8 @@ training rows (`training_hold`) until synccheck and racecheck run on data. Ids a
   inputs, and found on the public case. A full launch of the control on that case takes 129 s in racecheck and
   112 s in synccheck with 4 CPUs (job 5491484); its production gate, on zeros, takes 28 s (job 5493350).
 - Oracle CPU per judge request: about 10 s with Torch on the CPU.
+- Its starting kernel, `moe_routing__start_median_ef371d5b`, is from its first 20 episodes: 89.4 µs, 1.14x the reference,
+  one thread per token. The other correct episode's kernel, 4898 µs, ran out of 24 GB in racecheck after 13 minutes.
 
 Top-k and top-p sampling (`top_k_top_p`, `top_k_top_p_fp32_b200_64_32000_v1`, active December 24): 64 rows of
 Llama 2's vocabulary with their own top-k, top-p and random number; the drawn token and the number of kept tokens.
