@@ -17,6 +17,7 @@ export PATH="$HOME/.local/bin:$PATH"
 : "${CUDA_VISIBLE_DEVICES:?Slurm must assign eight GPUs}"
 label=${1:?Provide a label}; shift
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+python3 setup/tirx-b200/rl/check_prompt_data.py "$@"
 RL_REPO=$PWD
 # The venv may be a symlink to another checkout's (a scratch copy of the repo): mount its real path.
 VENV=$(readlink -f "$RL_REPO/.venv-pithtrain")

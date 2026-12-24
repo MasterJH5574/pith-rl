@@ -121,8 +121,14 @@ class TimeKernelsTests(unittest.TestCase):
                 for job in jobs:
                     for n, latency in enumerate((.3, .1, .2)):
                         (output / 'requests' / f'{job.name}-{n}.json').write_text(json.dumps(self.report(job, latency)))
+                before = json.loads(variants.read_text())['variants']
+                script.record_starts(output, [jobs[0].name])
+                one = json.loads(variants.read_text())['variants']
+                self.assertEqual([name for name in one if one[name] != before[name]], [jobs[0].name])
+                self.assertEqual(one[jobs[0].name]['latency_timer'], HARNESS_CALIBRATION['timer_id'])
                 script.record_starts(output)
             after = json.loads(variants.read_text())['variants']
+        self.assertEqual({entry['latency_timer'] for entry in after.values()}, {HARNESS_CALIBRATION['timer_id']})
         self.assertEqual({entry['latency_ms'] for entry in after.values() if entry['rung'] != 'control'}, {.2})
         self.assertEqual({entry['latency_ms'] for entry in after.values() if entry['rung'] == 'control'}, {.5})
 

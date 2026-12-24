@@ -226,12 +226,21 @@ def write_references(jobs, found, output):
             'entry': entry(reports, worker, files, reference, 'control')}, indent=1))
 
 
-def record_starts(output):
-    """The start kernels' new latency_ms, in start-kernels/variants.json. A `control` start is the task's control
+def selected(jobs, only):
+    """The jobs that --only names, by job or by task; all without it."""
+    unknown = set(only) - {name for job in jobs for name in (job.name, job.task)}
+    if unknown:
+        raise SystemExit(f'unknown: {sorted(unknown)}')
+    return [job for job in jobs if not only or {job.name, job.task} & set(only)]
+
+
+def record_starts(output, only=()):
+    """The start kernels' new latency_ms, in start-kernels/variants.json; with `only`, of those alone: the others stay
+    refused at launch while their time is another timer's (start_kernel.require_timed). A `control` start is the task's control
     kernel, whose time is the task's reference time: record that first."""
     path = start_kernel.VARIANTS
     data = json.loads(path.read_text())
-    jobs = [replace(job, requests=MORE_REQUESTS.get(job.task, REQUESTS)) for job in starts()]
+    jobs = [replace(job, requests=MORE_REQUESTS.get(job.task, REQUESTS)) for job in selected(starts(), only)]
     found, missing = collected(jobs, output)
     bad = failed(jobs, found)
     if missing or bad:
@@ -245,6 +254,7 @@ def record_starts(output):
         else:
             entry.update(latency_ms=median(times), latency_source=f'time_kernels.py --starts: median of {len(times)} judge '
                          f'requests of this file, timer {HARNESS_CALIBRATION["timer_id"]}')
+        entry.update(latency_timer=HARNESS_CALIBRATION['timer_id'])
         print(f"{job.name}: {old} -> {entry['latency_ms']} (measured {min(times)} to {max(times)})")
     path.write_text(json.dumps(data, indent=2) + '\n')
 
@@ -261,12 +271,8 @@ async def main():
     parser.add_argument('--dry', action='store_true', help='build every request and send nothing')
     args = parser.parse_args()
     if args.record_starts:
-        return record_starts(args.output)
-    jobs = references() if args.references else starts()
-    unknown = set(args.only) - {name for job in jobs for name in (job.name, job.task)}
-    if unknown:
-        raise SystemExit(f'unknown: {sorted(unknown)}')
-    jobs = [job for job in jobs if not args.only or {job.name, job.task} & set(args.only)]
+        return record_starts(args.output, args.only)
+    jobs = selected(references() if args.references else starts(), args.only)
     if args.requests:
         jobs = [replace(job, requests=args.requests) for job in jobs]
     await send_all(jobs, args.output, args.dry)

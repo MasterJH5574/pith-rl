@@ -40,6 +40,10 @@ export TIRX_CONTEXT_REPLAY_RESULT=${1:?Supply a passed PithTrain broad-replay re
 export TIRX_PITHTRAIN_LOAD=$(readlink -f "${2:?Supply the step-0 DCP root (holding torch-dcp/)}")
 node=${SLURM_NODEID:?}
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+# The data of the script node 0 runs: only the asynchronous run reads TIRX_PROMPT_DATA.
+prompt_data=setup/tirx-b200/rl/gemm.jsonl
+[[ ${TIRX_RUN_SCRIPT:-} != run_async_pithtrain.sh ]] || prompt_data=${TIRX_PROMPT_DATA:-$prompt_data}
+python3 setup/tirx-b200/rl/check_prompt_data.py --prompt-data "$prompt_data"
 RL_REPO=$PWD
 # The venv may be a symlink to another checkout's (a scratch copy of the repo): mount its real path.
 VENV=$(readlink -f "$RL_REPO/.venv-pithtrain")
