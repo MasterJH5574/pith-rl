@@ -28,7 +28,8 @@ SLOW_MEDIAN = {'gqa_varlen_prefill', 'gemm_mlp', 'gqa_prefill_d256', 'gqa_window
 WITH_BEST = {'gqa_prefill_d256', 'gqa_window_attention', 'gdn_verify'}
 # Tasks with one start too, less far from the reference (LOW_PRECISION's are over 5x): the least start / reference time.
 ONE_START = {'top_k_top_p': ('top_k_top_p__start_slow_22103e2e', 2.5),
-             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5)}
+             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5),
+             'moe_routing': ('moe_routing__start_median_ef371d5b', 1.1)}
 # Tasks whose starts are successive versions of one design, slowest first: each is at least 1.2x faster than the one before.
 SUCCESSIVE = {'gdn_prefill': ['gdn_prefill__start_slow_f7006360', 'gdn_prefill__start_median_72030209']}
 # The exact model-facing prompt of one variant at the v12q long-context budget.
@@ -105,7 +106,7 @@ class VariantRegistrationTests(unittest.TestCase):
         for task, (variant_id, factor) in ONE_START.items():
             with self.subTest(task=task):
                 [variant] = [v for v in start_kernel.variants().values() if v.task == task]
-                self.assertEqual((variant.id, variant.rung), (variant_id, 'slow'))
+                self.assertEqual(variant.id, variant_id)
                 task_id = task_registry.get_task(task).shape().task_id
                 self.assertGreater(variant.latency_ms, factor * task_registry.calibration(task_id)['reference_ms'])
                 control = (ROOT / f'setup/tirx-b200/rl/controls/{task}.py').read_text()
