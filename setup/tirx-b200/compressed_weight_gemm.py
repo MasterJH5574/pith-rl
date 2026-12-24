@@ -18,6 +18,7 @@ of the output plus twice the worst case of an FP32 accumulation of the K product
 FP32 roundings for the scale (an approximate reciprocal of 1 ULP counts as two).
 """
 import functools
+import os
 
 import numpy as np
 
@@ -65,10 +66,12 @@ def _one_weight(rng, b, codes):
     return b
 
 
-def _oracle(m, n, k, task_id, entry, weights, layout, decode, factor, cases, numsim_case, torch_weights):
+def _oracle(m, n, k, task_id, entry, weights, layout, decode, factor, cases, numsim_case, torch_weights,
+            torch_table=lambda device: None):
     """The attributes of an oracle module (task_worker.py). weights: the buffers between A and D; decode(inputs, rows):
     float64 [rows, K] of W without its scale; factor(inputs): (that scale as a factor, or its divisor: one of the
-    two is 1); torch_weights(buffers): (W in BF16 without its scale, the scale's factor)."""
+    two is 1); torch_weights(buffers, table): (W in BF16 without its scale, the scale's factor);
+    torch_table(device): that table, or None."""
     buffers = (('A', (m, k), 'bfloat16', 'input'), *weights, ('D', (m, n), 'bfloat16', 'output'))
     names = [name for name, *_, role in buffers if role == 'input']
 
@@ -94,18 +97,33 @@ def _oracle(m, n, k, task_id, entry, weights, layout, decode, factor, cases, num
     def assess(before, after, expected):
         return common.assess(before, after, expected['D'], allowed_error(expected), names)
 
-    def torch_reference(*tensors):
-        """The timing baseline and a cross-check: Torch decodes the weights, exactly, to BF16 (part of the time, since
-        reading compressed weights is the task), then a BF16 matmul with an FP32 result, the scale and the
-        rounding. A user who keeps the BF16 weights in memory saves the decoding."""
+    def multiply(table, *tensors):
+        """Torch decodes the weights, exactly, to BF16 (part of the time, since reading compressed weights is the task),
+        then a BF16 matmul with an FP32 result, the scale and the rounding. A user who keeps the BF16 weights in memory
+        saves the decoding."""
         import torch
         given = dict(zip([name for name, *_ in buffers], tensors))
-        w, times = torch_weights(given)
+        w, times = torch_weights(given, table)
         if w.is_cuda:
             d = torch.mm(given['A'], w.T, out_dtype=torch.float32)
         else:
             d = given['A'].float() @ w.float().T
-        return {'D': (d * times).to(torch.bfloat16)}
+        return (d * times).to(torch.bfloat16)
+
+    compiled = []  # multiply under torch.compile, from the second call on a GPU on
+
+    def torch_reference(*tensors):
+        """The timing baseline and a cross-check. The first call on a GPU runs without the compiler, so the cross-check
+        of a wrong kernel does not wait for it; the timer's untimed launches make the second, which compiles."""
+        import torch
+        run = multiply
+        if tensors[0].is_cuda:
+            if compiled:
+                run = compiled[0]
+            else:
+                os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', '/tmp/torchinductor')
+                compiled.append(torch.compile(multiply))
+        return {'D': run(torch_table(tensors[0].device), *tensors)}
 
     return {'M': m, 'N': n, 'K': k, 'TASK_ID': task_id, 'ENTRY': entry, 'BUFFERS': buffers,
             'SHAPE': {'M': m, 'N': n, 'K': k, 'operation': 'D = A @ W.T', **layout},
@@ -118,10 +136,10 @@ def _oracle(m, n, k, task_id, entry, weights, layout, decode, factor, cases, num
 # ---- NVFP4 weights ---------------------------------------------------------------------------
 
 @functools.lru_cache
-def _torch_pairs(device):
-    """[256] int32 on the device: the bits of the two BF16 values of each byte of E2M1 codes."""
+def _torch_e2m1(device):
+    """[16] BF16 on the device: the value of each E2M1 code."""
     import torch
-    return torch.from_numpy(PAIRS.astype(BF16).view('int32').reshape(256).copy()).to(device)
+    return torch.tensor(e2m1_decode(np.arange(16)), dtype=torch.bfloat16, device=device)
 
 
 def nvfp4(m, n, k, task_id):
@@ -202,13 +220,14 @@ def nvfp4(m, n, k, task_id):
         inputs['A'][1::4] = np.abs(inputs['A'][1::4])
         return 'mixed', inputs
 
-    def torch_weights(given):
+    def torch_weights(given, table):
         import torch
-        pairs = _torch_pairs(given['B'].device)[given['B'].int()].view(torch.bfloat16)
+        values = table[torch.stack([given['B'] & 0xF, given['B'] >> 4], -1).int()]
         blocks = given['SFB'].view(torch.float8_e4m3fn).to(torch.bfloat16)
-        return (pairs.view(n, k // BLOCK, BLOCK) * blocks[..., None]).view(n, k), 1 / given['GB']
+        return (values.view(n, k // BLOCK, BLOCK) * blocks[..., None]).view(n, k), 1 / given['GB']
 
-    return _oracle(m, n, k, task_id, 'gemm_bf16_nvfp4', weights, layout, decode, factor, cases, numsim_case, torch_weights)
+    return _oracle(m, n, k, task_id, 'gemm_bf16_nvfp4', weights, layout, decode, factor, cases, numsim_case, torch_weights,
+                   _torch_e2m1)
 
 
 # ---- FP8 weights with one scale --------------------------------------------------------------
@@ -276,7 +295,7 @@ def fp8(m, n, k, task_id):
         inputs['A'][1::4] = np.abs(inputs['A'][1::4])
         return 'mixed', inputs
 
-    def torch_weights(given):
+    def torch_weights(given, table):
         import torch
         return given['B'].view(torch.float8_e4m3fn).to(torch.bfloat16), given['SB']
 
