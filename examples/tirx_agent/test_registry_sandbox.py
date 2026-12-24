@@ -894,11 +894,15 @@ class ClusterScriptTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIsNotNone(calibrate.check_report({**good, **change}, task_id, files, worker, reference))
         reports = [{**good, 'latency_ms': t, 'baseline_ms': 2 * t} for t in (0.03, 0.01, 0.02)]
-        control = calibrate.entry(reports, worker, files, reference, 'control')
-        self.assertEqual((control['reference_ms'], control['worker']), (0.02, 'silu_and_mul_worker.py'))
-        self.assertEqual(calibrate.entry(reports, worker, files, reference, 'baseline')['reference_ms'], 0.04)
+        entry = calibrate.entry(reports, worker, files, reference)
+        self.assertEqual((entry['reference_ms'], entry['reference_from'], entry['worker']), (0.02, 'control', 'silu_and_mul_worker.py'))
+        self.assertEqual((entry['control_ms'], entry['pytorch_ms'], entry['pytorch_range_ms'], entry['requests']), (.02, .04, [.02, .06], 3))
+        faster = calibrate.entry([{**r, 'baseline_ms': r['latency_ms'] / 2} for r in reports], worker, files, reference)
+        self.assertEqual((faster['reference_ms'], faster['reference_from'], faster['control_ms']), (.01, 'pytorch', .02))
+        with self.assertRaisesRegex(RuntimeError, 'PyTorch'):
+            calibrate.entry([{k: v for k, v in r.items() if k != 'baseline_ms'} for r in reports], worker, files, reference)
         with self.assertRaises(RuntimeError):
-            calibrate.entry([*reports[:2], {**good, 'timing_backends': ['cuda_event']}], worker, files, reference, 'control')
+            calibrate.entry([*reports[:2], {**good, 'timing_backends': ['cuda_event']}], worker, files, reference)
 
     def test_crosscheck_program_uploads_the_module_and_oracles(self):
         driver = load(BASE / 'rl/crosscheck_quant_oracles.py', 'crosscheck_quant_oracles_under_test')

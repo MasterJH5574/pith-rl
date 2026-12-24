@@ -76,8 +76,8 @@ for task in ('gemm',):
     backends = [r['timing_backends'] for r in data['reports']]
     assert all(b == calibration['timing_backends'] for b in backends), backends
     summary['calibration'][task] = {
-        'task_id': task_id, 'frozen_reference_ms': calibration['reference_ms'], 'median_baseline_ms': median(baselines),
-        'baseline_relative_to_frozen': median(baselines) / calibration['reference_ms'] - 1,
+        'task_id': task_id, 'frozen_pytorch_ms': calibration['pytorch_ms'], 'median_baseline_ms': median(baselines),
+        'baseline_relative_to_frozen': median(baselines) / calibration['pytorch_ms'] - 1,
         'latencies_ms': [r['latency_ms'] for r in data['reports']], 'rewards': [s['reward'] for s in scores],
         'lease_ms': [r.get('service_lease_ms') for r in data['reports']]}
     print(task, 'nine evaluations admitted;', summary['calibration'][task])

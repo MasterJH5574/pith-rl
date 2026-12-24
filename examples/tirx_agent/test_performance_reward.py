@@ -237,10 +237,6 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(shapes-set(stored['tasks']),set())
         script=self.baseline_script()
         self.assertEqual(stored['source'],script.SOURCE)
-        self.assertEqual({task:entry['baseline_ms'] for task,entry in stored['tasks'].items()
-                          if entry['baseline_from']=='calibration'},
-                         {'gdn_decode_fp32_b200_32_16_128_v2':.42086,'gdn_verify_fp32_b200_16_4_16_128_v2':.75774,
-                          'gdn_prefill_fp32_b200_3_4096_16_128_v2':276.56,'kda_decode_fp32_b200_32_16_128_v2':.42158})
         for task,entry in stored['tasks'].items():
             self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['p90_ms']<=entry['max_ms'])
             if task in script.FROM_CALIBRATION:  # may be below p10: most requests ran on a loaded host

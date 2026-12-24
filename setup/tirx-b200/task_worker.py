@@ -356,7 +356,7 @@ def measure(oracle_name):
     import tvm_tirx as tvm
     import tvm_tirx.tirx
     from tvm_tirx.codegen import Executable
-    from gpu_timing import samples_ms, TIMER_ID, BACKENDS
+    from gpu_timing import samples_ms, Copies, TIMER_ID, BACKENDS
     if os.getuid() != 65534:
         raise RuntimeError('Expected isolated unprivileged worker')
     oracle = importlib.import_module(oracle_name)
@@ -406,10 +406,13 @@ def measure(oracle_name):
     if failure is not None:
         return {**report, 'numerically_correct': False, 'failure_kind': 'correctness', 'case': failure['case'],
                 'error': str(failure), 'correctness_cases': reports, 'input_seed': seed}
+    phase('trusted_setup')  # ours: the copies that do not fit are not the kernel's failure
+    copies = Copies(args, number=50)
     phase('candidate_timing')
-    measured = samples_ms(executable, args, number=50)
+    measured = samples_ms(executable, copies, number=50)
     # Ours from here on, timed or not: a crash or a limit reached after the kernel is not the kernel's.
     phase('trusted_timing')
+    del copies
     baseline = time_baseline(samples_ms, oracle.torch_reference, tensors)
     return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
             'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,

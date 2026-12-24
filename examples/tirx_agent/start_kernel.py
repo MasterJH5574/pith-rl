@@ -22,7 +22,8 @@ the unchanged start kernel, not -1, unless it leaves no kernel.py. With "start_k
 Variants live in setup/tirx-b200/start-kernels/variants.json, keyed by id
 ``<task>__start_<rung>_<sha256[:8]>``; each kernel's source is start-kernels/kernels/<sha256>.py. The
 recorded start latency (``latency_ms``) is the kernel's median rollout latency on the judge it was
-measured on (``latency_source``). The model is shown no latency of it; the result of a passing evaluate
+measured on (``latency_source``), with the timer ``latency_timer``: a run of a variant timed with another
+timer than the calibration's is refused (require_timed). The model is shown no latency of it; the result of a passing evaluate
 states that kernel's speedup over it (start_grade.shown_reference, core.START_SPEEDUP) and none over PyTorch.
 
 The kernels are stored without comments or docstrings (strip_comments) to keep the start neutral: a
@@ -41,7 +42,7 @@ import shlex
 import tokenize
 
 from . import kernel_stub
-from .task_registry import BASE, get_task, task_prompt
+from .task_registry import BASE, HARNESS_CALIBRATION, UncalibratedTask, get_task, require_runnable, task_prompt
 
 DIRECTORY = BASE / 'start-kernels'
 VARIANTS = DIRECTORY / 'variants.json'
@@ -61,6 +62,7 @@ class Variant:
     sha256: str
     latency_ms: float
     latency_source: str
+    latency_timer: str
 
     @property
     def path(self):
@@ -138,7 +140,8 @@ def variants():
     _check(data.get('schema') == 1, 'schema')
     out = {}
     for key, entry in data['variants'].items():
-        _check(set(entry) == {'task', 'rung', 'sha256', 'latency_ms', 'latency_source'}, f'{key}: fields {sorted(entry)}')
+        _check(set(entry) == {'task', 'rung', 'sha256', 'latency_ms', 'latency_source', 'latency_timer'},
+               f'{key}: fields {sorted(entry)}')
         _check(get_task(entry['task'], status='active') is not None, f'{key}: task')
         _check(entry['rung'] in RUNGS, f'{key}: rung {entry["rung"]!r}')
         _check(re.fullmatch(r'[0-9a-f]{64}', entry['sha256']) is not None, f'{key}: sha256')
@@ -146,7 +149,8 @@ def variants():
         latency = entry['latency_ms']
         _check(isinstance(latency, (int, float)) and not isinstance(latency, bool) and math.isfinite(latency)
                and latency > 0, f'{key}: latency_ms')
-        variant = Variant(key, entry['task'], entry['rung'], entry['sha256'], float(latency), entry['latency_source'])
+        variant = Variant(key, entry['task'], entry['rung'], entry['sha256'], float(latency), entry['latency_source'],
+                          entry['latency_timer'])
         _check(variant.path.is_file(), f'{key}: missing kernels/{variant.sha256}.py')
         _check(hashlib.sha256(variant.path.read_bytes()).hexdigest() == variant.sha256, f'{key}: kernel bytes')
         out[key] = variant
@@ -191,6 +195,25 @@ def for_row(metadata):
     if metadata.get('task') != variant.task or metadata.get('shape') is not None:
         raise ValueError(f'Start-kernel variant {variant_id} is of {variant.task} at its default shape')
     return variant
+
+
+def require_timed(variant):
+    """Refuses a variant whose latency_ms, its episodes' reference, was measured with another timer than the
+    calibration's."""
+    timer = json.loads(HARNESS_CALIBRATION.read_text())['timer_id']
+    if variant.latency_timer != timer:
+        raise UncalibratedTask(f'start kernel {variant.id} was timed with {variant.latency_timer}, not {timer}: time it '
+                               f'with rl/time_kernels.py --starts --only {variant.id}, then --record-starts')
+
+
+def require_row_timed(metadata):
+    """Refuses a dataset row that a scored run cannot use: its task has no reference time, or its start kernel
+    has none of this timer."""
+    if metadata['task_id'] != require_runnable(metadata['task'], metadata.get('shape')).task_id:
+        raise ValueError(f"The row of {metadata['task']} names another task_id: {metadata['task_id']}")
+    variant = for_row(metadata)
+    if variant is not None:
+        require_timed(variant)
 
 
 def row(variant_id, max_turns, max_context):

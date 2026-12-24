@@ -26,7 +26,7 @@ async def main():
     try:
         for i in range(9):
             r=await evaluator(source,{'task_id':evaluator.task_id}); result['reports'].append(r)
-            assert r.get('correct') and r.get('eligible') and r['timer_id']=='tirx-harness-0.1.3-time-fn-v1',r
+            assert r.get('correct') and r.get('eligible') and r['timer_id']=='tirx-harness-0.1.3-time-fn-copies-v2',r
             if (i+1)%3==0:
                 times=sorted(x['latency_ms'] for x in result['reports'][-3:])
                 result['triples'].append({'latencies_ms':times,'median_ms':median(times),'within_5_percent':min(times[1]/times[0],times[2]/times[1])<=1.05})

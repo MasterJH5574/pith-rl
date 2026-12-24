@@ -223,6 +223,22 @@ class RegistryRefusalTests(unittest.TestCase):
             score = performance_reward.score_evaluation(task_id, 'x', report)
             self.assertAlmostEqual(score['reward'], math.log(2))
 
+    def test_the_reference_is_the_faster_of_control_and_pytorch(self):
+        self.assertEqual(task_registry.reference_time(.03, .05), {'reference_ms': .03, 'reference_from': 'control'})
+        self.assertEqual(task_registry.reference_time(.6, .03), {'reference_ms': .03, 'reference_from': 'pytorch'})
+        for times in ((.03, None), (None, .03), (.03, 0), (.03, float('nan')), (True, .03)):
+            with self.assertRaises(ValueError):
+                task_registry.reference_time(*times)
+        task_id, check = generate.TASK_IDS['gemv_decode'], task_registry.checked_reference
+        both = {'control_ms': .6, 'pytorch_ms': .03}
+        self.assertEqual(check(task_id, {**both, 'reference_ms': .03, 'reference_from': 'pytorch'}), .03)
+        for entry in ({'reference_ms': .6}, {'reference_ms': .6, 'reference_from': 'control', 'control_ms': .6},
+                      {'reference_ms': .03, 'reference_from': 'pytorch', 'pytorch_ms': .03},
+                      {**both, 'reference_ms': .6, 'reference_from': 'control'}, {**both, 'reference_ms': .03}):
+            with self.subTest(entry=entry), self.assertRaisesRegex(UncalibratedTask, task_id):
+                check(task_id, entry)
+        self.assertEqual(check('a_retired_id_v1', {'reference_ms': .6}), .6)
+
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
         task_id = 'example_task_v1'

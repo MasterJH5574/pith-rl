@@ -34,7 +34,7 @@ class RecordCalibrationTests(unittest.TestCase):
         (self.directory / 'evaluations/gpu/trusted' / self.reference).write_text(oracle)
         report = {'device_uuid': DEVICE, 'timer_id': HARNESS_CALIBRATION['timer_id'],
                   'trusted_source_hashes': copy.deepcopy(HARNESS_CALIBRATION['timing_sha256']), **changes}
-        entry = {'reference_ms': 1.0, 'worker': self.worker, 'timing_backends': {},
+        entry = {'reference_ms': 1.0, 'reference_from': 'control', 'control_ms': 1.0, 'pytorch_ms': 2.0, 'worker': self.worker, 'timing_backends': {},
                  'worker_sha256': self.tool.digest(self.files[self.worker]), 'reference_sha256': self.tool.digest(oracle)}
         (self.directory / 'result.json').write_text(json.dumps(
             {'status': 'completed', 'task_id': self.task_id, 'entry': entry, 'reports': [report] * 9}))

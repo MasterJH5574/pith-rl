@@ -157,9 +157,6 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
   import ast, inspect, tempfile
   from . import explore_b200
   from .core import compute_reward
-  from .performance_reward import CALIBRATION
-  from .task_registry import get_task
-  self.assertNotIn(get_task('gemm').shape(1024).task_id,CALIBRATION)
   with self.assertRaises(KeyError): compute_reward({'correct':True,'latency_ms':1.})
   self.assertEqual(compute_reward({'correct':True,'latency_ms':1.,'baseline_ms':2.}),2.)
   calls=[n for n in ast.walk(ast.parse(inspect.getsource(explore_b200))) if isinstance(n,ast.Call)

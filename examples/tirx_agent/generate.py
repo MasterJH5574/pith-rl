@@ -420,6 +420,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # variant's prompt and its correct kernel written to /workspace/kernel.py before the first turn.
     start = start_kernel.for_row(sample.metadata)
     if start is not None:
+        start_kernel.require_timed(start)
         expected_prompt = start_kernel.prompt(start.id, config['episode_turns'], context)
         if kernel_stub.enabled(config) is not None:
             raise ValueError('A start-kernel variant cannot also seed the kernel stub')

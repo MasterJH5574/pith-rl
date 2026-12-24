@@ -46,7 +46,8 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
   Timing and profiling:
   --bench              after the checked launch, time the kernel: the median time per launch over
-                       repeated launches on the same buffers (they keep the values the launches leave).
+                       repeated launches on copies of the parameters, used in turn (each keeps the
+                       values its launches leave).
                        With none of --inputs, --set, --raw and --fill, a kernel that has the task's
                        parameters runs as with --task-case; so it does with --profile and as the
                        application of kcoral_ncu.py, kcoral_nsys.py or kcoral_iket.py.
@@ -1128,9 +1129,13 @@ def kept_outputs(directory, params, values):
 
 def bench(printer, executable, args, reps, note=''):
     """note: filled()'s sentences."""
-    from gpu_timing import samples_ms, BACKENDS
+    from gpu_timing import samples_ms, BACKENDS, TimingCopiesError
     np = _numpy()
-    samples = samples_ms(executable, args, number=reps)
+    try:
+        samples = samples_ms(executable, args, number=reps)
+    except TimingCopiesError as error:
+        printer.add(f'bench: not timed, which is no failure of the kernel: {error}')
+        return
     printer.add(f'bench: {np.median(samples) * 1000:.2f} us per launch (median of {len(samples)} samples, '
                 f'each the median of {reps} launches after 3 warm-up launches; timer: {", ".join(sorted(set(BACKENDS)))})'
                 + (f'.{note}' if note else ''))

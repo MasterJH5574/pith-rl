@@ -74,7 +74,7 @@ class VariantRegistrationTests(unittest.TestCase):
                 self.assertEqual(variant.rung, 'slow')
                 # Far slower than the task's reference, so an episode has room to improve it.
                 task_id = task_registry.get_task(task).shape().task_id
-                self.assertGreater(variant.latency_ms, 5 * task_registry.calibration(task_id)['reference_ms'])
+                self.assertGreater(variant.latency_ms, 5 * task_registry.calibration(task_id)['control_ms'])
                 # A model's kernel, not the operator's: that one must never reach the model.
                 control = (ROOT / f'setup/tirx-b200/rl/controls/{task}.py').read_text()
                 self.assertNotEqual(ast.dump(ast.parse(start_kernel.strip_comments(control))),
@@ -91,7 +91,7 @@ class VariantRegistrationTests(unittest.TestCase):
         for word in ('reference', 'control', 'operator', 'never exposed', 'ported', 'FlashAttention'):
             self.assertNotIn(word.lower(), variant.source.lower())
         task_id = task_registry.get_task('gqa_causal_prefill').shape().task_id
-        self.assertEqual(variant.latency_ms, task_registry.calibration(task_id)['reference_ms'])
+        self.assertEqual(variant.latency_ms, task_registry.calibration(task_id)['control_ms'])
 
     def test_variant_ids_name_task_rung_and_kernel(self):
         for variant_id, variant in start_kernel.variants().items():
