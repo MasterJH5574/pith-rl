@@ -76,6 +76,60 @@ class RecordTests(unittest.TestCase):
             self.assertEqual((record['outcome'], record['scored']), (outcome, scored), report)
         self.assertEqual(cr.candidate_record(unchecked, None)['unscored_pass'], {'correct': True})
 
+    def test_every_group_of_blocked_warps_is_named(self):
+        """The groups of a checker that reports them (blocked_groups), and the first waits of one that does not."""
+        kernel = cr.Kernel('\n'.join(f'line_{n}' for n in range(1, 60)), mbarriers={72: ['kernel.py:3 `init`']})
+
+        def operation(op, line):
+            return {'kernel_index': 0, 'source_op_id': op, 'source_span': {'source_name': 'kernel.py', 'line': line}}
+
+        def mbarrier(warp, phase, arrived, generation, op=7, expected=1):
+            return {'warp_id': warp, 'awaited_operation': 'mbarrier.try_wait', 'phase': phase, 'operation': operation(op, 20),
+                    'barrier_byte_offset': 72, 'barrier_generation': generation, 'description':
+                    f'warp {warp} awaits mbarrier.try_wait key mbarrier[allocation#0+72][op=0]@cta[0]#path=[72] phase {phase}; '
+                    f'arrived=[], missing=[], expected=[], arrival_count={arrived}/{expected}, transactions=0/64'}
+
+        def loop(warp, **more):
+            return {'warp_id': warp, 'awaited_operation': cr.LOOP, 'phase': None, 'description':
+                    f'warp {warp} awaits {cr.LOOP} key engine.park[op=1]@warp[{warp}]#path=[]; arrived=[], missing=[], expected=[]', **more}
+        named = {'warp_id': 1, 'awaited_operation': 'bar.sync', 'phase': None, 'operation': operation(8, 30), 'description':
+                 'warp 1 awaits bar.sync key named_barrier[0][op=0]@cta[0]#path=[6]; arrived=[1], missing=[], expected=[], arrival_count=224/256'}
+        cluster = {'warp_id': 5, 'awaited_operation': 'barrier.cluster.wait', 'phase': 10, 'latest_operation': operation(9, 40), 'description':
+                   'warp 5 awaits barrier.cluster.wait key barrier.cluster[op=1]@cluster[0]#path=[10] phase 10; arrived=[0, 1], '
+                   'missing=[2], expected=[0, 1, 2]'}
+
+        def said(**details):
+            finding = {'kind': 'deadlock', 'message': 'executor deadlock after 9 polls; 2048 blocked warps and 2048 synchronization waits',
+                       'details': details}
+            return cr.say(cr.finding_record(finding, kernel, cr.operation_lines([finding], kernel)), 'deadlock')
+        start = "No thread can continue in the simulation: 2048 warps were blocked in the kernel's own waits. "
+        bar = 'at kernel.py:30 `line_30` {} at named barrier 0 of {} ({}: 224 of 256 threads arrived).'
+        one = ('waits', 'CTA 0', 'recorded')
+        self.assertEqual(said(blocked_group_count=2, blocked_groups=[
+            loop(0, warp_count=256, polled=[mbarrier(0, 0, 0, 4)]), {**named, 'warp_count': 1792}]), start +
+            'All of them, by wait: 256 warps (the first: warp 0) at kernel.py:20 `line_20` are each in a loop that tests phase value 0 of the '
+            'mbarrier at shared-memory byte 72 of its CTA (initialized at kernel.py:3 `init`) (recorded for warp 0, CTA 0: 0 of 1 arrivals, 0 of 64 '
+            'transaction bytes; the barrier is in phase 5 since its initialization, which has value 0). '
+            '1792 warps (the first: warp 1) ' + bar.format('each wait', 'its CTA', 'recorded for warp 1, CTA 0'))
+        many = said(blocked_group_count=12, blocked_groups=[
+            {**mbarrier(3, 1, 0, 1), 'warp_count': 1}, loop(4, warp_count=2, latest_operation=operation(9, 40)), {**cluster, 'warp_count': 8},
+            loop(6, warp_count=1)] + [{**named, 'warp_count': 2}] * 5)
+        for text in ('warp 3 at kernel.py:20 `line_20` waits for phase value 1 on the mbarrier',
+                     '; the barrier is in phase 2 since its initialization, which has value 1). 2 warps (the first: warp 4) are each in a '
+                     'loop whose repetitions change nothing; the last operation recorded of warp 4 is at kernel.py:40 `line_40`. '
+                     '8 warps (the first: warp 5) each wait at a barrier of its cluster (recorded for warp 5, cluster 0: 2 of 3 warps arrived)',
+                     'Warp 6 is in a loop whose repetitions change nothing; no kernel.py line recorded. ', ' 4 more groups of waits are not listed.'):
+            self.assertIn(text, many)
+        self.assertIn(start + 'By wait: warp 3 at', many)  # the listed groups do not hold all 2048 warps
+        self.assertEqual(said(blocked_operations=[loop(0), named, {**named, 'warp_id': 2}, loop(8)]), start +
+                         'For example, warp 0 is in a loop whose repetitions change nothing; no kernel.py line recorded. Warp 1 '
+                         + bar.format(*one))
+        done = loop(0, warp_count=1, polled=[mbarrier(0, 1, 1, 0)])
+        done['polled'][0]['description'] = done['polled'][0]['description'].replace('0/64', '64/64')
+        self.assertIn('tests phase value 1 of the mbarrier at shared-memory byte 72 of CTA 0 (initialized at kernel.py:3 `init`) '
+                      '(recorded: the last completed phase has value 0, with 1 of 1 arrivals and 64 of 64 transaction bytes; no arrive '
+                      'since then for the next phase, which has value 1).', said(blocked_group_count=1, blocked_groups=[done]))
+
     def test_one_is_singular(self):
         def blocked(warps):
             message = f'executor deadlock after 2 polls; blocked warps: {warps}; no more'

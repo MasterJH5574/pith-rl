@@ -212,7 +212,7 @@ UNDECIDED = ('The tool did not crash. It does not know whether the kernel uses t
              'cannot follow a correct use, so this is neither a proven defect nor a clean result.')
 BARRIER_ID = r'PhysicalBarrierId \{ allocation_id: \d+, byte_offset: \d+, target_global_cta_id: \d+ \}'
 BARRIER_PLACE = re.compile(r'byte_offset: (\d+), target_global_cta_id: (\d+)')
-BARRIER_NAME = 'the mbarrier at shared-memory byte {} of CTA {}'
+BARRIER_NAME = 'the mbarrier at shared-memory byte {} of {}'
 BARRIER_OPERATION = r'kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\]'
 # {event: (the checker's message, the same in plain words)}. {barrier} is the message's barrier; {op1} and {op2} are
 # its operations in order, else the finding's own: the warp, and the kernel.py line if the report records it.
@@ -272,17 +272,39 @@ DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
 MBARRIER_AWAITED = re.compile(r'key mbarrier\[allocation#\d+\+(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S* phase (\d+);.*?'
                               r'arrival_count=(\d+)/(\d+), transactions=(\d+)/(\d+)')
 NAMED_AWAITED = re.compile(r'key named_barrier\[(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S*;.*?arrival_count=(\d+)/(\d+)')
-MBARRIER_HAS = (' for phase value {phase} on {barrier} (recorded: {arrived} of {expected} arrivals, {bytes} of '
-                '{bytes_expected} transaction bytes)')
+MBARRIER_HAS = (' for phase value {phase} on {barrier} ({recorded}: {arrived} of {expected} arrivals, {bytes} of '
+                '{bytes_expected} transaction bytes{now})')
 # The checker's counts are those of the phase the barrier is in, which stays the completed one until an arrive or an
 # expect_tx starts the next (engine-rs hardware_barriers.rs: CountedPhase, begin_next_generation). A wait that is blocked at
 # complete counts names the other phase value; whether an arrive is missing or the value is wrong, the checker does not
 # know. The same episode read "waits for phase value 1 (recorded: 1 of 1 arrivals)" as a fault of the checker.
-MBARRIER_LAST = (' for phase value {phase} on {barrier} (recorded: the last completed phase has value {other}, with {arrived} of '
+MBARRIER_LAST = (' for phase value {phase} on {barrier} ({recorded}: the last completed phase has value {other}, with {arrived} of '
                  '{expected} arrivals and {bytes} of {bytes_expected} transaction bytes; no arrive since then for the next '
                  'phase, which has value {phase})')
-NAMED_HAS = ' at named barrier {named_barrier} of CTA {cta} (recorded: {arrived} of {expected} threads arrived)'
-BLOCKED_WAITS_SHOWN = 2
+NAMED_HAS = ' at named barrier {named_barrier} of {owner} ({recorded}: {arrived} of {expected} threads arrived)'
+CLUSTER_AWAITED = re.compile(r'key barrier\.cluster\[op=\d+\]@cluster\[(\d+)\]\S*.*?arrived=\[([\d, ]*)\], missing=\[([\d, ]*)\]')
+CLUSTER_HAS = ' at a barrier of {owner} ({recorded}: {arrived} of {expected} warps arrived)'
+AWAITED = re.compile(r'\bawaits (\S+) key ')
+OTHER_AWAITED = ' for what the checker calls {awaited}'
+# A warp in a loop that makes no progress waits for no barrier itself: the checker stops it until something changes.
+# NVFP4 episode 16 read only of the warps at a barrier behind such a loop, and searched for the fault there.
+LOOP = 'engine.semantic_progress'
+LOOP_POLLS = ' in a loop that tests{tests}'
+LOOP_BARRIER = (' phase value {phase} of {barrier} ({recorded}: {arrived} of {expected} arrivals, {bytes} of {bytes_expected} '
+                'transaction bytes{now})')
+LOOP_LAST = (' phase value {phase} of {barrier} ({recorded}: the last completed phase has value {other}, with {arrived} of {expected} '
+             'arrivals and {bytes} of {bytes_expected} transaction bytes; no arrive since then for the next phase, which has value {phase})')
+LOOP_REPEATS = ' in a loop whose repetitions change nothing{last}'
+LOOP_LATEST = '; the last operation recorded of {it} is at {place}'
+LOOP_NO_LINE = '; no kernel.py line recorded'
+# The phases of a barrier count from 1 at its initialization, their values alternate from 0.
+PHASE_NOW = '; the barrier is in phase {number} since its initialization, which has value {value}'
+GROUPS_SEEN = ' {all}: {groups}.'  # all: GROUPS_ALL where the listed groups hold every blocked warp, else GROUPS_SOME
+GROUPS_ALL, GROUPS_SOME = 'All of them, by wait', 'By wait'
+GROUPS_MORE = '. {more} more group{s} of waits {are} not listed'
+GROUP_WARPS = '{count} warps (the first: warp {warp})'
+BLOCKED_WAITS_SHOWN = 3  # without the checker's groups: of the first waits that it kept
+BLOCKED_GROUPS_SHOWN = 8
 MESSAGE_KEPT = 400
 # The same for an access past the end of the CTA's shared memory (harness_check.UNSETTLED_OOB in the form that
 # says so): the checker names the address, the memory's size and the nearest view, and leaves open what the GPU
@@ -589,7 +611,7 @@ def finding_record(finding, kernel, operations=None, loops_known=False):
             record['unknown'].append('loop iterations')
     elif kind == 'deadlock':
         note('deadlock', _deadlock(finding, warp, barrier))
-        if not record['evidence']['deadlock']['waits']:
+        if all('awaited' in one and 'tests' not in one for one in record['evidence']['deadlock']['waits']):
             record['unknown'].append('blocked waits')
     elif kind == 'analysis_incomplete':
         note('limit', _limit(finding), guessed=False)
@@ -613,23 +635,52 @@ def _deadlock(finding, warp, barrier):
     """How many warps are blocked, and their different waits: the first warp of each, its barrier and what had arrived."""
     message, waits = str(finding.get('message') or ''), {}
     count, warps = DEADLOCK_COUNT.search(message), DEADLOCK_WARPS.search(message)
-    blocked = _dict(finding.get('details')).get('blocked_operations')
+    details = _dict(finding.get('details'))
+    groups = details.get('blocked_groups') if isinstance(details.get('blocked_groups'), list) else None
+    blocked = groups if groups is not None else details.get('blocked_operations')
     if not isinstance(blocked, list):  # an executor's error, which lists the waits as text
         blocked = [{'warp_id': part.split(' ', 1)[0], 'description': part} for part in message.split('; warp ')[1:]]
-    for item in blocked:
-        described, operation = str(_dict(item).get('description') or ''), _dict(_dict(item).get('operation'))
-        mbarrier, named = MBARRIER_AWAITED.search(described), NAMED_AWAITED.search(described)
-        if not (mbarrier or named):
+    for item in map(_dict, blocked):
+        polled = item.get('polled') if isinstance(item.get('polled'), list) else []
+        facts = [_wait(one, warp, barrier) for one in map(_dict, polled or [item])]
+        key = tuple(one.pop('key') for one in facts)
+        if any(one.get('awaited', '') is None for one in facts):  # a text in no known form
             continue
-        # The same wait in another warp or CTA is listed once.
-        key = (operation.get('source_op_id'), *(mbarrier.group(1, 3, 4, 5, 6, 7) if mbarrier else named.group(1, 3, 4)))
-        if key in waits:
+        if groups is None and key in waits:  # the same wait in another warp or CTA is listed once
             continue
-        waits[key] = {**warp(operation.get('kernel_index'), item.get('warp_id'), operation.get('source_op_id')), **(
-            {'barrier': barrier(mbarrier[1], mbarrier[2]), 'phase': int(mbarrier[3]), 'arrived': int(mbarrier[4]),
-             'expected': int(mbarrier[5]), 'bytes': int(mbarrier[6]), 'bytes_expected': int(mbarrier[7])} if mbarrier else
-            {'named_barrier': int(named[1]), 'cta': int(named[2]), 'arrived': int(named[3]), 'expected': int(named[4])})}
-    return {'warps': int(count[1]) if count else len(warps[1].split(',')) if warps else None, 'waits': list(waits.values())}
+        latest = _dict(item.get('latest_operation'))
+        waits[len(waits) if groups is not None else key] = {
+            **facts[0], 'count': _int(item.get('warp_count')), **({'tests': facts} if polled else {}),
+            **({'latest': warp(latest.get('kernel_index'), None, latest.get('source_op_id'))['place']} if latest else {})}
+    total = _int(details.get('blocked_group_count')) if groups is not None else None
+    return {'warps': int(count[1]) if count else len(warps[1].split(',')) if warps else None, 'waits': list(waits.values()),
+            'groups': total}
+
+
+def _wait(item, warp, barrier):
+    """One blocked wait, or one test of a loop, by the checker's description of it; key: what makes it another wait."""
+    described, operation = str(item.get('description') or ''), _dict(item.get('operation'))
+    mbarrier, named, cluster = (form.search(described) for form in (MBARRIER_AWAITED, NAMED_AWAITED, CLUSTER_AWAITED))
+    awaited = AWAITED.search(described)
+    wait = warp(operation.get('kernel_index'), item.get('warp_id'), operation.get('source_op_id'))
+    if mbarrier:
+        numbers = mbarrier.group(1, 3, 4, 5, 6, 7)
+        wait.update(barrier=barrier(mbarrier[1], mbarrier[2]), **dict(zip(('phase', 'arrived', 'expected', 'bytes', 'bytes_expected'),
+                                                                          map(int, numbers[1:]))))
+        if _int(item.get('barrier_generation')) is not None:
+            wait['generation'] = item['barrier_generation']
+    elif named:
+        numbers = named.group(1, 3, 4)
+        wait.update(named_barrier=int(named[1]), cta=int(named[2]), arrived=int(named[3]), expected=int(named[4]))
+    elif cluster:
+        arrived, missing = (len(part.split(',')) if part.strip() else 0 for part in cluster.group(2, 3))
+        numbers = ('cluster', arrived, missing)
+        wait.update(cluster=int(cluster[1]), arrived=arrived, expected=arrived + missing)
+    else:
+        name = item.get('awaited_operation') or (awaited[1] if awaited else None)
+        numbers = (name,)
+        wait.update(awaited=name)
+    return {**wait, 'key': (operation.get('source_op_id'), *numbers)}
 
 
 def _barrier(finding, warp, barrier):
@@ -715,9 +766,9 @@ def late_allocation(kernel):
 
 
 # ---- Sentences about a barrier, an access or an error ----------------------------------------------
-def _barrier_name(barrier, named):
+def _barrier_name(barrier, named, owner=None):
     """The barrier, the first time with the statements that initialize it; named: the bytes named so far."""
-    sites, name = barrier['initialized'], BARRIER_NAME.format(barrier['byte'], barrier['cta'])
+    sites, name = barrier['initialized'], BARRIER_NAME.format(barrier['byte'], owner or f'CTA {barrier["cta"]}')
     if not sites or barrier['byte'] in named:
         return name
     named.add(barrier['byte'])
@@ -744,17 +795,65 @@ def _completed(wait):
     return 0 < wait['expected'] == wait['arrived'] and wait['bytes'] == wait['bytes_expected']
 
 
+def _now(one):
+    """The phase an mbarrier is in, where the checker gives it."""
+    return PHASE_NOW.format(number=one['generation'] + 1, value=one['generation'] % 2) if 'generation' in one else ''
+
+
+def _recorded(group, unit, number):
+    """Whose barrier it is and whose counts: those of the one warp, or for a group's warps, which can be of several CTAs,
+    each its own, with the counts at the first warp's."""
+    if group is None:
+        return {'owner': f'{unit} {number}', 'recorded': 'recorded'}
+    return {'owner': f'its {unit}', 'recorded': f'recorded for warp {group}, {unit} {number}'}
+
+
+def _mbarrier_wait(one, named, last, has, group):
+    facts = {k: v for k, v in one.items() if k != 'barrier'}
+    whose = _recorded(group, 'CTA', one['barrier']['cta'])
+    return (last if _completed(one) else has).format(barrier=_barrier_name(one['barrier'], named, whose['owner']), other=1 - one['phase'],
+                                                     now=_now(one), recorded=whose['recorded'], **facts)
+
+
+def _blocked(one, named):
+    """'warp 1 at kernel.py:134 `...` waits at named barrier 0 ...'; a group of the checker starts with its count."""
+    count = one['count']
+    group = None if count in (None, 1) else one['warp']
+    who = _warp(one) if group is None else GROUP_WARPS.format(count=count, warp=one['warp']) + (
+        f' at {statement(one["place"])}' if one['place'] else '')
+    verb, be = (' waits', ' is') if group is None else (' each wait', ' are each')
+    if 'tests' in one:
+        return who + be + LOOP_POLLS.format(tests=' and'.join(
+            _mbarrier_wait(test, named, LOOP_LAST, LOOP_BARRIER, group) if 'barrier' in test else OTHER_AWAITED.format(**test)
+            for test in one['tests']))
+    if one.get('awaited') == LOOP:
+        latest = one.get('latest')
+        return who + be + LOOP_REPEATS.format(last=LOOP_LATEST.format(
+            it='it' if group is None else f'warp {group}', place=statement(latest)) if latest else LOOP_NO_LINE)
+    if 'barrier' in one:
+        return who + verb + _mbarrier_wait(one, named, MBARRIER_LAST, MBARRIER_HAS, group)
+    if 'named_barrier' in one:
+        return who + verb + NAMED_HAS.format(**one, **_recorded(group, 'CTA', one['cta']))
+    if 'cluster' in one:
+        return who + verb + CLUSTER_HAS.format(**one, **_recorded(group, 'cluster', one['cluster']))
+    return who + verb + OTHER_AWAITED.format(**one)
+
+
 def _deadlock_seen(record):
     facts, named = record['evidence']['deadlock'], set()
-    warps = facts['warps']
+    warps, groups = facts['warps'], facts['groups']
     seen = DEADLOCK_SEEN.format(warps=f'{warps} {"warp was" if warps == 1 else "warps were"}' if warps else 'the warps were')
-    waits = []
-    for one in facts['waits'][:BLOCKED_WAITS_SHOWN]:
-        waits.append(f'{_warp(one)} waits' + (
-            (MBARRIER_LAST if _completed(one) else MBARRIER_HAS).format(
-                barrier=_barrier_name(one['barrier'], named), other=1 - one['phase'], **{k: v for k, v in one.items() if k != 'barrier'})
-            if 'barrier' in one else NAMED_HAS.format(**one)))
-    return seen + (f' For example, {". ".join([waits[0], *(w[0].upper() + w[1:] for w in waits[1:])])}.' if waits else f' Where: {_where(record)}.')
+    waits = [_blocked(one, named) for one in facts['waits'][:BLOCKED_WAITS_SHOWN if groups is None else BLOCKED_GROUPS_SHOWN]]
+    if not waits:
+        return f'{seen} Where: {_where(record)}.'
+    listed = '. '.join([waits[0], *(w[0].upper() + w[1:] for w in waits[1:])])
+    if groups is None:
+        return f'{seen} For example, {listed}.'
+    if groups > len(waits):
+        more = groups - len(waits)
+        listed += GROUPS_MORE.format(more=more, s='s' if more > 1 else '', are='are' if more > 1 else 'is')
+    counts = [one['count'] or 0 for one in facts['waits'][:BLOCKED_GROUPS_SHOWN]]
+    return seen + GROUPS_SEEN.format(all=GROUPS_ALL if sum(counts) == warps else GROUPS_SOME, groups=listed)
 
 
 def _barrier_seen(record):
