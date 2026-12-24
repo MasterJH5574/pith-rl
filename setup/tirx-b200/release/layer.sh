@@ -3,7 +3,7 @@
 # "layer.sh SITE.sh TREE clean" removes the prebuilt simulator; the extraction belongs to the allocation (an arm may use it) and is named, not removed.
 set -uo pipefail
 layer_folder() {  # IMAGE: the folder of this allocation, image and way of building; run in the tree
-  echo "/tmp/pith-rl-relcheck-layer-$SLURM_JOB_ID-${1:0:12}-$(cat setup/tirx-b200/rl/prebuild_numsim* setup/tirx-b200/rl/prepare_local_rootfs.sh | sha256sum | cut -c1-12)"; }
+  echo "/tmp/pith-rl-relcheck-layer-$SLURM_JOB_ID-${1:0:12}-$(cat setup/tirx-b200/rl/prebuild_numsim* setup/tirx-b200/rl/prepare_local_rootfs.sh setup/tirx-b200/rl/controls/gemm.py setup/tirx-b200/*.py examples/tirx_agent/{enroot_worker,enroot_environment,task_registry}.py | sha256sum | cut -c1-12)"; }
 [[ $1 != name ]] || return 0   # part.sh takes only the name
 source "$1"; cd "$(readlink -f "$2")" || exit 1
 read -r image path < <("$PYTHON" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["image_sha256"], s["image_path"])' "$SITE")

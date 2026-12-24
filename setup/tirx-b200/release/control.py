@@ -5,6 +5,7 @@ control.py faults: the kernels with planted faults of the same script, each refu
 import asyncio, json, os, sys, time
 from runtime import HERE, OUT, ROOTFS, finish, runtime
 import validate_tirx_runtime as v
+from examples.tirx_agent.environment import SandboxInfrastructureError
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.task_registry import BASE, CPU_GATE_SECONDS
 
@@ -64,4 +65,5 @@ async def main():
 
 
 try: asyncio.run(main())
+except SandboxInfrastructureError as error: finish(False, f'no answer: {error}', broke=True)
 except Exception as error: finish(False, f'{type(error).__name__}: {error}')  # validate_tirx_runtime.py raises what it refuses

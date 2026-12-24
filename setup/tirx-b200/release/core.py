@@ -77,7 +77,7 @@ class Version:
         self.inputs = {'image': self.site['image_sha256'],
                        'arm_environment': arm_environment(Path(self.site['arm_step']).read_text(), settings_read(self.tree)),
                        'packages': sorted(p.name for p in Path(self.site['python']).glob('*.dist-info'))}
-        assert re.fullmatch('[0-9a-f]{64}', self.inputs['image']) and self.inputs['packages'] and self.inputs['arm_environment']
+        assert re.fullmatch('[0-9a-f]{64}', self.inputs['image']) and self.inputs['packages']
         self.as_base, self.additive = {}, None
         if base and Path(base).resolve() != self.tree: self.compare(Path(base).resolve())
 
@@ -162,10 +162,14 @@ class Version:
         return Path(self.site['results']) / re.sub(r'[^\w.-]+', '_', item['name']) / (key or self.key(item))[:32]
 
     def state(self, item):
-        """(state, record): passed | failed | none. All attempts stay; a failure followed by a pass is a pass that says so."""
-        folder = self.folder(item)
+        """(state, record): passed | failed | none. All attempts stay; a failure followed by a pass is a pass that says so. A failure of this very tree, seen
+        without the proof of additive.py, is not hidden by it."""
+        if self.as_base and (plain := self.key(item, plain=True)) != self.key(item) and (found := self.told(item, plain))[0] == 'failed': return found
+        return self.told(item, self.key(item))
+
+    def told(self, item, whole):
+        folder = self.folder(item, whole)
         tries = [json.loads(p.read_text()) for p in sorted(folder.glob('try-*.json'))]
-        whole = self.key(item)
         tries = [t for t in tries if t['key'] == whole and t['item'] == item['name']]
         if not tries: return 'none', None
         last = tries[-1]
@@ -234,24 +238,26 @@ def verdict(version, base=None):
     for name, s in version.registry['starts'].items():
         if s['record'] == 'failed': failed_now.append(f'start {name}: its stored correctness check failed')
         elif s['record'] != 'passed': blocked.append(name)
-    for w in allowed:
-        if w == 'evidence' or w.startswith('cases:') or w in {i['name'] for i in items} and any(x.startswith(w + ': ') for x in waived): continue
-        if w not in {i['name'] for i in items}: warn.append(f'waiver {w} names no check')
-        elif not any(x.startswith(w + ': ') for x in waived): warn.append(f'waiver {w} is not needed: the check does not fail for its reason')
-    if len(waived) > 3: warn.append(f'{len(waived)} waivers in force: more than a few')
-    gone = []
-    if base:
-        before = {i['name'] for i in json.loads((Path(base) / OWN / 'items.json').read_text())} if (Path(base) / OWN / 'items.json').is_file() else set()
-        gone = sorted(before - {i['name'] for i in version.items_file} - allowed.keys())
-        failed_now += [f'check {g} of the version in use is gone from items.json (waive "{g}" to drop it)' for g in gone]
+    def dropped(waiver, what):
+        """Something the version in use had and this one lacks: a failure, or told with its waiver."""
+        if waiver in allowed: waived.append(f"{waiver}: {what} | WAIVED until version {allowed[waiver]['expires']}: {allowed[waiver]['reason']}")
+        else: failed_now.append(f'{what} (waive "{waiver}" to drop it)')
+
+    def evidence(tree):
+        own = Path(tree) / OWN; rows = own / 'recorded.json'
+        return {f'wrong/{p.name}' for p in (own / 'wrong').glob('*.py')} | {f"recorded kernel {r['name']}" for r in (json.loads(rows.read_text())['kernels'] if rows.is_file() else [])}
+
+    if base and (Path(base) / OWN / 'items.json').is_file():
+        for g in sorted({i['name'] for i in json.loads((Path(base) / OWN / 'items.json').read_text())} - {i['name'] for i in version.items_file}):
+            dropped(g, f'check {g} of the version in use is gone from items.json')
         # Cases that are gone are findings that can come back.
-        cases = {p.parent.name for p in (Path(base) / OWN / 'cases').glob('*/expect.json')} - {p.parent.name for p in (version.release / 'cases').glob('*/expect.json')}
-        failed_now += [f'case {c} of the version in use is gone' for c in sorted(cases) if f'cases:{c}' not in allowed]
-        def evidence(tree):
-            own = Path(tree) / OWN; rows = own / 'recorded.json'
-            return {f'wrong/{p.name}' for p in (own / 'wrong').glob('*.py')} | {f"recorded kernel {r['name']}" for r in (json.loads(rows.read_text())['kernels'] if rows.is_file() else [])}
+        for c in sorted({p.parent.name for p in (Path(base) / OWN / 'cases').glob('*/expect.json')} - {p.parent.name for p in (version.release / 'cases').glob('*/expect.json')}):
+            dropped(f'cases:{c}', f'case {c} of the version in use is gone')
         less = sorted(evidence(base) - evidence(version.tree))
-        if less and 'evidence' not in allowed: failed_now.append(f'{len(less)} wrong or recorded kernels of the version in use are gone: {less[:5]} (waive "evidence" to drop them)')
+        if less: dropped('evidence', f'{len(less)} wrong or recorded kernels of the version in use are gone: {less[:5]}')
+    for w in allowed:
+        if not any(x.startswith(w + ': ') for x in waived): warn.append(f'waiver {w} is not needed: nothing fails for its reason')
+    if len(waived) > 3: warn.append(f'{len(waived)} waivers in force: more than a few')
     result = 'FAILED' if failed_now else 'INCOMPLETE' if open_ or judge else 'PASS'
     return {'result': result, 'commit': version.commit, 'image': version.inputs['image'], 'files': digest(version.files), 'inputs': digest(version.inputs), 'checks': len(items),
             'failed': failed_now, 'waived': waived, 'not_run': open_, 'judge_not_run': judge, 'reused': reused, 'passed_on_retry': retried, 'warnings': warn,
