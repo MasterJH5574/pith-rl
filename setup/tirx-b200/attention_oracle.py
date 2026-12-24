@@ -118,6 +118,24 @@ def unchanged(before, after, names):
     return all(same_bits(after[name], before[name]) for name in names)
 
 
+def mixed_queries(q):
+    """Q [.., heads, D] from a standard normal one, for a case that must fail the usual mistakes alone. With keys
+    offset by rising_keys, the query heads take turns in four kinds of scores: rising with the key's position,
+    falling, peaked (deviation 16), and plain."""
+    q, kind = np.array(q, dtype='float32'), np.arange(q.shape[-2]) % 4
+    q[..., kind == 0, :] = 4 + q[..., kind == 0, :] / 2
+    q[..., kind == 1, :] = -4 - q[..., kind == 1, :] / 2
+    q[..., kind == 2, :] *= 16
+    return q
+
+
+def rising_keys(k, position):
+    """K [T, .., D] plus an offset from -8 to 8 that grows with the logarithm of the key's position in its sequence:
+    fast enough that the first keys' scores differ by more than exp's FP32 range (88) within 6 positions."""
+    offset = 16 * np.log2(1.0 + position) / np.log2(1.0 + position.max()) - 8
+    return k + offset.reshape(-1, *[1] * (k.ndim - 1))
+
+
 # ---- prefill tasks: Q, O [S, HQ, D] and K, V [S, HKV, D] (NHD), query head h reads KV head
 # h // (HQ / HKV), row i attends max(0, i - W + 1) <= j <= i (W = S: plain causal attention).
 
@@ -218,6 +236,14 @@ def key_spikes(rng, shape, kind):
             q[i, h, base + c] = step / SPIKE_KEY
             k[f, g, base + c] = SPIKE_KEY * need
     return q, k, v
+
+
+def prefill_mixed_case(shape):
+    """The NumSim case of a prefill task: mixed_queries over rising_keys."""
+    S, HQ, HKV, D, W = shape
+    rng = np.random.default_rng(0)
+    q, k = mixed_queries(rng.normal(size=(S, HQ, D))), rising_keys(rng.normal(size=(S, HKV, D)), np.arange(S))
+    return dict(zip(('Q', 'K', 'V'), bf16_inputs(q, k, rng.normal(size=(S, HKV, D)))))
 
 
 def prefill_cases(seed, shape, period):

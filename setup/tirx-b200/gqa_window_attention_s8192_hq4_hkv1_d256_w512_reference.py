@@ -53,8 +53,9 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the first (random) case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected)."""
+    return 'mixed', ao.prefill_mixed_case(PREFILL)
 
 
 def assess(before, after, expected):

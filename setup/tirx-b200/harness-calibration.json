@@ -417,7 +417,7 @@
       "reference_ms": 0.0168645,
       "worker": "gdn_decode_worker.py",
       "worker_sha256": "d4b9063cf62c4f171b4da8c7262f3488b651088a634f24e570760a20c5b43f41",
-      "reference_sha256": "0ac5da6d9a84db8cf1e153a258d2fb808f3327e45c54bd05bab96a5e4d111780",
+      "reference_sha256": "42c86bd688e432a18d5db39d81b26d9671620f3277a1111fa818bc9506ce90af",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -431,7 +431,7 @@
       "reference_ms": 0.010688,
       "worker": "add_rmsnorm_worker.py",
       "worker_sha256": "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
-      "reference_sha256": "07f78606f8c6cea204ef3aec0e049731ce89bd150d292751e1dafabfc567ad93",
+      "reference_sha256": "4f9d47db63c559f7e602952fc71fc6c29f4ef046b36c181c9dbace875701befa",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -473,7 +473,7 @@
       "reference_ms": 0.006752,
       "worker": "mxfp8_quantize_worker.py",
       "worker_sha256": "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
-      "reference_sha256": "e30e1d07c2cb9cd2674aac16965de94011009dbf10c03d6870c0b8ead15ac2be",
+      "reference_sha256": "1b72aa8ea831c952deffd5ed3cc708c912322c5a5b1c3e1343c58313166a95a8",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -487,7 +487,7 @@
       "reference_ms": 0.009711500000000001,
       "worker": "silu_and_mul_worker.py",
       "worker_sha256": "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
-      "reference_sha256": "185a20cf3b0f53d8564250ec36ef12dc0ca3e666eb0e5dcbe878a35dcdafc115",
+      "reference_sha256": "f5c5422f6f904a10dea0b25e1e93559388c0553d910f7a1ebaec6ab1fb810585",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -501,7 +501,7 @@
       "reference_ms": 0.026016,
       "worker": "grouped_fp8_gemm_worker.py",
       "worker_sha256": "8f79650b1011d5e51af8bdd1623fcf778b78a745b2e00ac06db0b30047b278fb",
-      "reference_sha256": "96654aa39698eede4a7bd1ba2c59695d3dcceaf2181234f8884a57947b736a21",
+      "reference_sha256": "8569fec19d58f38baecb3c4eda1fe832780247c5dd971a0e5ede8b5b6dc0d01d",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -529,7 +529,7 @@
       "reference_ms": 0.033696,
       "worker": "fp8_blockwise_gemm_worker.py",
       "worker_sha256": "4c35b083c214606cd2e0862d8a03e4383d1f686452f6298217692b5e731344bc",
-      "reference_sha256": "1365248c2da3eba20b2757645c725079dc825e66f198b54358a1fde17b7894bc",
+      "reference_sha256": "8e5bde643f321da45c8a5836594309800e206928e9cb03b87e783b52f9180914",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -543,7 +543,7 @@
       "reference_ms": 0.032656000000000004,
       "worker": "gemm_mlp_worker.py",
       "worker_sha256": "1c65904b8efe01978faa48f24235a9b6f0ab3837cb746cc0fb69fdf870901b68",
-      "reference_sha256": "a1acf76bb1fe82cc5affc7d16a18c36cfe59a3e991687c6308af7e9dde53f793",
+      "reference_sha256": "8d872f21bb9320de1f27ba67ef568080e8465da0fd87afae6ddbb84a2166b2af",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -557,7 +557,7 @@
       "reference_ms": 0.031072,
       "worker": "gemm_swiglu_worker.py",
       "worker_sha256": "3908c94b9b25ba0f5909429029fd605f0d9484aa16bf4a5320b07a56b6a0cc8a",
-      "reference_sha256": "58ac74255df57ad8810a52cc8c57a4a6b8873f15b72f7d3a15091e1a99077693",
+      "reference_sha256": "2138575f9619de564f9da1554eaeafa3a8c2ab7d2b232a56aa0ece1728abce3f",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -571,7 +571,7 @@
       "reference_ms": 3.0728635,
       "worker": "gdn_prefill_worker.py",
       "worker_sha256": "71a760b3064b87ef75602e033d10ebc822561bcb4263132ec9b1d814eaf6e044",
-      "reference_sha256": "3c64824d627826274b836cc49ff565c9a3f4b244d5c96033ad4133db3bc37776",
+      "reference_sha256": "d7f3697d209c71d1eb885c2501522bf866ce356c19fb56c907766497dca03102",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -585,7 +585,7 @@
       "reference_ms": 0.02096,
       "worker": "gdn_verify_worker.py",
       "worker_sha256": "355b550dca6778687131e947c7c5084136458cd7bd8875d7edd514660380a64d",
-      "reference_sha256": "0f4f0299aa410676d469fc9bfa13c3daffec3a57de2d9b1137a51ff3367ed333",
+      "reference_sha256": "30f6e696a413bc1149eef9511b6821545ae2d52c0313e3b396b6c636725c8575",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -599,7 +599,7 @@
       "reference_ms": 0.0187525,
       "worker": "kda_decode_worker.py",
       "worker_sha256": "5e2bfa98b47c7926f22d44e74c80a9d73f964a866f8040f54b01525caa8a8256",
-      "reference_sha256": "66c183bd01ac95319415aaedea971b249461e727b7bec23c423685dfc6237912",
+      "reference_sha256": "0fe97e52d3169ba11367ca1ed0ab6749792b0d1f2e5c1f2c0a3c0c97332f318c",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -613,7 +613,7 @@
       "reference_ms": 2.368434,
       "worker": "kda_prefill_worker.py",
       "worker_sha256": "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
-      "reference_sha256": "6f5ddcb768bf1be3929386e1179955b195c1bf5a2002ce598b6b335128f514e3",
+      "reference_sha256": "74594b5739ad76cd31668c3d8586026e91921cf2fa359a383b0d899431795192",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -627,7 +627,7 @@
       "reference_ms": 0.044832,
       "worker": "gqa_causal_prefill_worker.py",
       "worker_sha256": "191085e3ec3a9ae0953e6143fe063295c040bc28bf0ff8a51f1a20f0e9512a9c",
-      "reference_sha256": "24e92eb783ed27c8ed0a618dadbab52951d8f482a2a4ee5a58e66ca7ae89dda3",
+      "reference_sha256": "b2a402d8ff5d4dfa558327b488e25f16df9f8cf855cab1eb1a2b793487489459",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -641,7 +641,7 @@
       "reference_ms": 0.058144,
       "worker": "gqa_prefill_d256_worker.py",
       "worker_sha256": "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
-      "reference_sha256": "548f82ebe8a0b73b63be45f58ca8714d8eb67859da0b050259cee40c30f8ae5f",
+      "reference_sha256": "6fc9f6d18f3dcadff7e09c8ce9b9084e7d983cef9fe0a6445d9e4df554af9091",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -655,7 +655,7 @@
       "reference_ms": 0.055296,
       "worker": "gqa_window_attention_worker.py",
       "worker_sha256": "4a68b72f9abbf6e04fba92ada3631f81c400abecad140b3278aa439900aa6662",
-      "reference_sha256": "4896c07ed367e51022dca007cf34d72ddb0ee914106bc2fc6f019f7b28cad893",
+      "reference_sha256": "34d7408e880ddc3b94902298fa54b65b5e70c61416dcd5f7398ffaddfa7d18f7",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -669,7 +669,7 @@
       "reference_ms": 0.15560000000000002,
       "worker": "gemv_decode_worker.py",
       "worker_sha256": "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
-      "reference_sha256": "e0c9b182891e58cb621b5630bdeba99c2edad21fea064d3510f42d1e5267dd39",
+      "reference_sha256": "6adf625db013f28adc46bd1ae2aa432aa54e74f946d522cd9feb16946d9f865a",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -683,7 +683,7 @@
       "reference_ms": 0.057184,
       "worker": "grouped_gemm_worker.py",
       "worker_sha256": "bddf3c83446126a8dfef18aea6f103a0c374b9b3f8ff86cf48c834c16513c2b0",
-      "reference_sha256": "485c03a5f437d2c92695b435d0d07b86270bafead1e3f694ce895320ca5b5a6d",
+      "reference_sha256": "1cfef9aeba7f20dda695c611b16611cc1da61a869770eb43901a7166465378c5",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -697,7 +697,7 @@
       "reference_ms": 0.036432,
       "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
       "worker_sha256": "e3f6fa1c4231058a651b41c9f3c79921daeebbf5db4f912f3090e3a21a880b86",
-      "reference_sha256": "7acfa72ed94072d2dbd7605e8e623dae6593781ed4490f3ebd70a9717fd8f3ea",
+      "reference_sha256": "18dc190e2e4d0a2e07a1ce5c445a891f004502770a51d525cd218c0f177e78b9",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -711,7 +711,7 @@
       "reference_ms": 0.608384,
       "worker": "gemv_decode_m16_n4096_k14336_worker.py",
       "worker_sha256": "fa8cd136150bf41e8f757c3c39a47b76c168c99b4f4ca6ec8be8a62b694f2be7",
-      "reference_sha256": "f97ed65c35be03cc7577a7482ea1c18c7a78df16a841ddb7c812e6826dab2a1e",
+      "reference_sha256": "2c847b4aed75ad5e50da5f769f4a1e5eb144dcd9410787f1511879065f3ed6a5",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -725,7 +725,7 @@
       "reference_ms": 0.01104,
       "worker": "silu_and_mul_t512_d14336_worker.py",
       "worker_sha256": "409bb32d94c685726a2129296aa2cf407bb7c592376d7137e90e257a6911cd0b",
-      "reference_sha256": "8f1724d47ef0b5258f761c331eadbda4fe9c7cff18cf29389064c64f6f2b668a",
+      "reference_sha256": "741d546bc72dafe07ce455047750df43a8a570912064e9d8467794d4d16382b1",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -739,7 +739,7 @@
       "reference_ms": 0.011056,
       "worker": "add_rmsnorm_t768_d7168_worker.py",
       "worker_sha256": "dbed3ba5f5c362dce65a406d09077168eaabe1eb645ebf8a68b5696d8ceb8c16",
-      "reference_sha256": "487dcac00c105dc4e0865e3c5c4129f408053e0055cc084e8c293ccd3a6c9d94",
+      "reference_sha256": "86f65d6ce07db57fed914915d01f13abf836a193e8fa52570dde489b14bf8743",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -753,7 +753,7 @@
       "reference_ms": 0.006432,
       "worker": "mxfp8_quantize_t512_d14336_worker.py",
       "worker_sha256": "c1d3f6d2a1c38c0fe78f87e983df01c0268f4a5a13242d18156ca133faf5121c",
-      "reference_sha256": "3dfec58c1da55d4b6d841658a870fd2d3bc139fdf2c60c78ade074c54e57c100",
+      "reference_sha256": "1f28abda9cc9db4d350f48753cf2d65d37b0fae5ebf2c54994555dbf2767a255",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -767,7 +767,7 @@
       "reference_ms": 0.037328,
       "worker": "mxfp8_gemm_worker.py",
       "worker_sha256": "416d91f1c2da533eb47a18e7c7dc098491e820c1fc574675d781a4ab12dec591",
-      "reference_sha256": "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac",
+      "reference_sha256": "3c2ef19608c28115ad3deecb067f9a4264f0699fcf699a42c5827d1bc58af632",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -781,7 +781,7 @@
       "reference_ms": 0.057952,
       "worker": "nvfp4_gemm_worker.py",
       "worker_sha256": "a2fcb4f1dc9e9ee8920345642698d6f0c21dad67f54664502869d288906544e9",
-      "reference_sha256": "40161635ce85e3013a8ec7ab3c6093bb738fbc41d7293be13f598c2cfb8a5bbe",
+      "reference_sha256": "506721f1cc5f50e54427567e5def7f39db1238b27ed2821bf04ba22f1f8e326a",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -795,7 +795,7 @@
       "reference_ms": 0.249205,
       "worker": "paged_gqa_decode_worker.py",
       "worker_sha256": "3e49da9af1095499f97f9fad70d38e33cd840901888533d8b97d4014bdf18667",
-      "reference_sha256": "5a5f83b8a0f72873c93e65fc6725df2c9c68dc13eb5b2f7b2c9d14ea0d1cc527",
+      "reference_sha256": "0b19ff5840c0c4fbf2e35e16b21d823b5ebde4fef1b4b1d44ea69f1d7fc89343",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -809,7 +809,7 @@
       "reference_ms": 0.07832,
       "worker": "moe_routing_worker.py",
       "worker_sha256": "6af814b38c7de1931581e50be576331544c57d4eec42e783d7c75874c712d45c",
-      "reference_sha256": "646863568b99292b5eb7968f2f50ac1e22af4ac7bfdd53b4efcfb04a9abfdfa0",
+      "reference_sha256": "30fc749d8a9a36896fc1fa1570b328e08b49b312c0560a2d7b2d37fe3af095be",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -823,7 +823,7 @@
       "reference_ms": 0.062945,
       "worker": "gqa_varlen_prefill_worker.py",
       "worker_sha256": "bdf3aa6ccd4c1702e414d97faf754d1209a4d95533eb3e1495b34c7ff7fbc694",
-      "reference_sha256": "1122d619a091773cc41586adc91af4c799c8f6de3b109e5c8c754f0a0be6e9fe",
+      "reference_sha256": "0066b5ab4e55588ec532c208722d3f2503fa4667f80511b2cffa3f23f8417639",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -837,7 +837,7 @@
       "reference_ms": 0.256864,
       "worker": "mla_decode_worker.py",
       "worker_sha256": "dececbccff175c680b309553098168b5c402fb71b0556c3a7f95ee4dcef6fe84",
-      "reference_sha256": "714ca61e0f7750c40f108a76629e3eb95edf51a33e756c8d8c82e89e9bb4ca50",
+      "reference_sha256": "fbcde046c4f6c4488adb384abebf53e11d995968f71aeb1fbd0315de5ba99587",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -851,7 +851,7 @@
       "reference_ms": 0.041856,
       "worker": "top_k_top_p_worker.py",
       "worker_sha256": "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
-      "reference_sha256": "c364462bccb1bce4f86949d03c976f5129b3bd94bc7f56bca875f090af6b9b0e",
+      "reference_sha256": "8a0f8226ae937e0426caf8a0551d6ac1fdfb4432324cc94f5c6146c4639f1972",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -865,7 +865,7 @@
       "reference_ms": 0.019408,
       "worker": "rope_kv_append_worker.py",
       "worker_sha256": "78110eb66586c94140d9a709f0c19d9d1658c32a6d045a8f40be01296d46e264",
-      "reference_sha256": "7ba894df21b2cdbb5f8c486f19c999bf9f0b8bc3594775bcb03990ee51997f53",
+      "reference_sha256": "b1cba04324ac7bf9380600443d19d782af7f8e200f880e92fdf6156e393181f6",
       "timing_backends": [
         "cupti",
         "cupti",

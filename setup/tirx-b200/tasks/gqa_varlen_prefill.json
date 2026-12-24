@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "gqa_varlen_prefill", "docs": "GQA_VARLEN_PREFILL.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gqa_varlen_prefill_reference.numsim_case (random), assessed by gqa_varlen_prefill_reference.assess"
+    "numsim": "gqa_varlen_prefill_reference.numsim_case (mixed), assessed by gqa_varlen_prefill_reference.assess"
   },
   "oracle": {
     "module": "gqa_varlen_prefill_reference.py",

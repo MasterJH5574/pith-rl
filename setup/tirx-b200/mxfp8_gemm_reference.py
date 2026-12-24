@@ -143,7 +143,10 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The random case with E4M3 subnormal rows and row scales far apart
+    (block_scaled_gemm.mixed_mxfp8)."""
+    return 'mixed', common.mixed_mxfp8(next(cases(0))[1])
 
 
 def torch_reference(A, SFA, B, SFB, D):

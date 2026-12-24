@@ -172,8 +172,21 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the random case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Rows with few distinct probabilities (ties at both bounds), with
+    half of the tokens at 0, without a filter, with U = 0, and rows that draw the last token of the vocabulary."""
+    rng = np.random.default_rng(0)
+    probs = _language_model(rng).astype('float64')
+    probs[::2] = np.exp2(np.floor(2 * np.log2(probs[::2])) / 2)
+    for row in probs[::4]:
+        row[rng.permutation(V)[:V // 2]] = 0
+    probs[3::8, -1] = 4 * probs[3::8].max(axis=1)
+    ks = np.resize([50, 1000, 20, V, 40, V, 100, 1], B)
+    qs = np.resize([0.9, 0.95, 1.0, 0.8, 0.95, 0.9, 0.5, 1.0, 0.7], B)
+    ks[4::16], qs[4::16], qs[1::8], qs[3::8] = V, 1, 1, 1
+    us = rng.random(B)
+    us[2::8], us[3::8] = 0, 0.9995
+    return 'mixed', _case(rng, probs / probs.sum(axis=1, keepdims=True), ks, qs, us)
 
 
 def assess(before, after, expected):

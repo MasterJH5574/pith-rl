@@ -245,8 +245,26 @@ def cases(seed):
 
 
 
+def mixed_fp8(inputs):
+    """The inputs of a block-scaled FP8 GEMM task with a quarter of the rows of A and of B in E4M3 subnormal and in
+    positive codes, an own scale for every block of B, and a quarter of each operand's scale rows 2^-20 smaller."""
+    rng = np.random.default_rng(0)
+    a, sfa, b, sfb = (inputs[name].copy() for name in ('A', 'SFA', 'B', 'SFB'))
+    a[1::4] &= 0x07
+    b[..., 1::4, :] &= 0x7F
+    sfb *= np.ldexp(np.float32(1), rng.integers(-4, 5, size=sfb.shape))
+    sfa[2::4] *= 2.0**-20
+    sfb[..., 2::4, :] *= 2.0**-20
+    return {**inputs, 'A': a, 'SFA': sfa, 'B': b, 'SFB': sfb}
+
+
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random_groups')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Groups out of order with padding blocks between them, subnormal
+    codes and scales far apart (mixed_fp8)."""
+    inputs = mixed_fp8(next(cases(0))[1])
+    inputs['M_INDICES'] = _layout([(2, 5000), (-1, 128), (0, 1500), (3, 2900), (-1, 256), (1, 6000)])
+    return 'mixed', inputs
 
 
 def torch_reference(A, SFA, B, SFB, M_INDICES, D):

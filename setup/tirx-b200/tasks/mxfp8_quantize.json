@@ -16,7 +16,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "mxfp8_reference.numsim_case (block_magnitudes), assessed by mxfp8_reference.assess"
+    "numsim": "mxfp8_reference.numsim_case (mixed), assessed by mxfp8_reference.assess"
   },
   "oracle": {
     "module": "mxfp8_reference.py",
@@ -70,7 +70,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "mxfp8_quantize_t512_d14336_reference.numsim_case (block_magnitudes), assessed by mxfp8_quantize_t512_d14336_reference.assess"
+        "numsim": "mxfp8_quantize_t512_d14336_reference.numsim_case (mixed), assessed by mxfp8_quantize_t512_d14336_reference.assess"
       }
     }
   },

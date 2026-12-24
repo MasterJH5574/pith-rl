@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "moe_routing", "docs": "MOE_ROUTING.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "moe_routing_reference.numsim_case (random), assessed by moe_routing_reference.assess"
+    "numsim": "moe_routing_reference.numsim_case (mixed), assessed by moe_routing_reference.assess"
   },
   "oracle": {
     "module": "moe_routing_reference.py",

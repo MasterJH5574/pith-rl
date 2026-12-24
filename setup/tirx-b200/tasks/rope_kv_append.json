@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "rope_kv_append", "docs": "ROPE_KV_APPEND.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "rope_kv_append_reference.numsim_case (random), assessed by rope_kv_append_reference.assess"
+    "numsim": "rope_kv_append_reference.numsim_case (mixed), assessed by rope_kv_append_reference.assess"
   },
   "oracle": {
     "module": "rope_kv_append_reference.py",

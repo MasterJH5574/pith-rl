@@ -14,7 +14,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "grouped_fp8_gemm_reference.numsim_case (random_groups), assessed by grouped_fp8_gemm_reference.assess"
+    "numsim": "grouped_fp8_gemm_reference.numsim_case (mixed), assessed by grouped_fp8_gemm_reference.assess"
   },
   "oracle": {
     "module": "grouped_fp8_gemm_reference.py",

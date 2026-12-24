@@ -130,7 +130,14 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random_0')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Gates of deviation about 4; a quarter of the rows has positive
+    sums only, in another quarter the deviation is about 100."""
+    rng = np.random.default_rng(0)
+    x, w = rng.normal(size=(M, K)) * 0.5, rng.normal(size=(2 * N, K)) * 2.0**-3.5
+    x[1::4], w[1::4] = np.abs(x[1::4]) / 8, np.abs(w[1::4]) / 32
+    x[2::4] *= 25
+    return 'mixed', _case(x, w)
 
 
 def torch_reference(X, W, Y):

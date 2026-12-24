@@ -36,19 +36,40 @@ from examples.tirx_agent.performance_reward import COMPILER, DEVICE, HARNESS_CAL
 from examples.tirx_agent.task_registry import find_task_id  # noqa: E402
 
 # Oracles (reference_sha256) before cases other than the timed one were added, before more kernels were accepted
-# (mxfp8_quantize), or before the NumSim case changed (nvfp4_quantize): torch_reference is the same, and
+# (mxfp8_quantize), or before the NumSim case changed (all others): torch_reference is the same, and
 # test_oracle_timed_case.py holds the timed case to the same bytes.
 EARLIER = {
-    'grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2': '35e938da',
-    'gemm_mlp_bf16_b200_256_8192_4096_v2': 'c98a5b25',
-    'gemm_mlp_bf16_b200_128_14336_4096_v1': '3670c52b',
-    'gemv_decode_bf16_b200_16_4096_14336_v1': 'bba871d0',
-    'gdn_prefill_fp32_b200_3_4096_16_128_v2': 'b6b983a4',
-    'gdn_verify_fp32_b200_16_4_16_128_v2': '5769dc4a',
-    'kda_prefill_fp32_b200_3_4096_16_128_v2': 'eeb1b6f8',
-    'mxfp8_quantize_bf16_b200_2048_4096_v3': '7a5ef7d7',
-    'mxfp8_quantize_bf16_b200_512_14336_v1': '7fe6cde5',
+    'grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2': ('35e938da', '96654aa3'),
+    'gemm_mlp_bf16_b200_256_8192_4096_v2': ('c98a5b25', 'a1acf76b'),
+    'gemm_mlp_bf16_b200_128_14336_4096_v1': ('3670c52b', '7acfa72e'),
+    'gemv_decode_bf16_b200_16_4096_14336_v1': ('bba871d0', 'f97ed65c'),
+    'gdn_prefill_fp32_b200_3_4096_16_128_v2': ('b6b983a4', '3c64824d'),
+    'gdn_verify_fp32_b200_16_4_16_128_v2': ('5769dc4a', '0f4f0299'),
+    'kda_prefill_fp32_b200_3_4096_16_128_v2': ('eeb1b6f8', '6f5ddcb7'),
+    'mxfp8_quantize_bf16_b200_2048_4096_v3': ('7a5ef7d7', 'e30e1d07'),
+    'mxfp8_quantize_bf16_b200_512_14336_v1': ('7fe6cde5', '3dfec58c'),
     'nvfp4_quantize_bf16_b200_512_4096_v2': '3469d79d',
+    'gdn_decode_fp32_b200_32_16_128_v2': '0ac5da6d',
+    'gemma_add_rmsnorm_bf16_b200_1536_4096_v3': '07f78606',
+    'silu_and_mul_bf16_b200_768_8192_v4': '185a20cf',
+    'fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2': '1365248c',
+    'gemm_swiglu_bf16_b200_4096_1024_2048_v2': '58ac7425',
+    'kda_decode_fp32_b200_32_16_128_v2': '66c183bd',
+    'gqa_causal_prefill_bf16_b200_1024_32_8_128_v2': '24e92eb7',
+    'gqa_prefill_d256_bf16_b200_1024_32_8_256_v2': '548f82eb',
+    'gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2': '4896c07e',
+    'gemv_decode_bf16_b200_16_16384_4096_v2': 'e0c9b182',
+    'grouped_gemm_bf16_b200_4_4096_2048_2048_v2': '485c03a5',
+    'silu_and_mul_bf16_b200_512_14336_v1': '8f1724d4',
+    'gemma_add_rmsnorm_bf16_b200_768_7168_v1': '487dcac0',
+    'mxfp8_gemm_e4m3_b200_2048_4096_2048_v1': '7f5d5539',
+    'nvfp4_gemm_e2m1_b200_2048_4096_4096_v1': '40161635',
+    'paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1': '5a5f83b8',
+    'moe_routing_fp32_b200_32768_256_g8_4_k8_v1': '64686356',
+    'gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1': '1122d619',
+    'mla_decode_bf16_b200_16_128_512_64_p64_v1': '714ca61e',
+    'top_k_top_p_fp32_b200_64_32000_v1': 'c364462b',
+    'rope_kv_append_bf16_b200_32_8192_8_128_p64_v1': '7ba894df',
 }
 # Shown at their calibration time: the CPUs of the judge's host were saturated during most of their recorded requests,
 # which slows PyTorch on these tasks, while the calibration ran on an unloaded host.

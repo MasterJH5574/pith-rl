@@ -78,8 +78,12 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: one deterministic, asymmetric case."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'distinct_halves')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Gates over the whole range against an unrelated pattern of up
+    values large enough for products beyond FP16's range."""
+    gate = np.linspace(-GATE_LIMIT, GATE_LIMIT, T * D).reshape(T, D)
+    up = ((np.arange(T * D).reshape(T, D) % 37) - 18) * 256.0
+    return 'mixed', {'X': _bf16(np.concatenate([gate, up], axis=1))}
 
 
 def assess(before, after, expected):

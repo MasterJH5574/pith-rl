@@ -22,7 +22,7 @@ u = 2^-24 (grouped_fp8_gemm's rule at K = 2048).
 """
 import numpy as np
 
-from grouped_fp8_gemm_reference import (BLOCK, PRODUCT_EXPONENT, SCALE_EXPONENT, _check_scales,
+from grouped_fp8_gemm_reference import (BLOCK, PRODUCT_EXPONENT, SCALE_EXPONENT, _check_scales, mixed_fp8,
                                         _quantize, _random_codes)
 from oracle_common import bf16_nan, bf16_ulp, same_bits
 from quant_formats import e4m3_decode
@@ -141,7 +141,10 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The random case with subnormal codes and scales far apart
+    (grouped_fp8_gemm_reference.mixed_fp8)."""
+    return 'mixed', mixed_fp8(next(cases(0))[1])
 
 
 def torch_reference(A, SFA, B, SFB, D):

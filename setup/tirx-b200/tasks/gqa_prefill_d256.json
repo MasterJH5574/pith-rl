@@ -12,7 +12,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gqa_prefill_d256_reference.numsim_case (random), assessed by gqa_prefill_d256_reference.assess"
+    "numsim": "gqa_prefill_d256_reference.numsim_case (mixed), assessed by gqa_prefill_d256_reference.assess"
   },
   "oracle": {
     "module": "gqa_prefill_d256_reference.py",
