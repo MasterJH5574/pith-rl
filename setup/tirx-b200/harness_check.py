@@ -2146,7 +2146,13 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         return getattr(tirx_harness, mode)(normalized, copies).to_dict()
 
     def first(inputs):
-        return (independent and representative_check(mode, normalized, inputs, normalization)) or full(inputs)
+        counts = {}
+        report = representative_check(mode, normalized, inputs, counts)
+        # Its same-value writes have no ids, which a kernel that data steers needs for the comparison with the second run.
+        if report is None or (unproven_writes(mode, report) and not independent):
+            return full(inputs)
+        normalization.update(counts)
+        return report
 
     passes = lambda report: diagnostic({'tool': mode, 'report': report})['failure_kind'] is None
     checked = lambda run: INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY
