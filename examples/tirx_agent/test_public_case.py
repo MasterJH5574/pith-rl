@@ -664,6 +664,21 @@ class RequestTests(unittest.TestCase):
         for lost in ({}, {'case': {'exit_code': None, 'timed_out': True}}, {'case_error': 'x'}):
             self.assertEqual(describe(task_case=True, **lost), (head + '\n' + self.gpu_run.NOT_COMPARED, 0))
 
+    def test_a_lost_comparison_names_the_options_it_left_unevaluated(self):
+        import asyncio
+        async def attempts(call, record):
+            return {'exit_code': 0, 'stdout': 'ran k once\n', 'stderr': '', 'step': 'run', 'task_case': True}, {'status': 'COMPLETED'}
+        for options, said in (([], ''), (['--expect', 'Y=X'], ' --expect was not evaluated.'),
+                              (['--show=Y', '--expect', 'Y=X'], ' --expect and --show were not evaluated.'),
+                              (['--save-only', 'Y', '--show', 'Y', '--expect=Y=X'],
+                               ' --expect, --show and --save-only were not evaluated.')):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
+                runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=5, task='silu_and_mul')
+                with mock.patch.object(runner, '_attempts', attempts):
+                    result = asyncio.run(runner._run(['k.py', '--task-case', *options], {}, None, None, 'x'))[0]
+                self.assertTrue(result['output'].endswith(self.gpu_run.NOT_COMPARED + said), result['output'])
+                self.assertEqual(result['exit_code'], 0)
+
 
 class RemoteRunnerTests(unittest.TestCase):
     def setUp(self):

@@ -131,6 +131,17 @@ COMPILE_CUDA_WARNING = re.compile(
 NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
                 'says nothing about the kernel.')
 
+
+def not_compared(argv):
+    """NOT_COMPARED, naming the options of the run that the comparison's step would have evaluated."""
+    given = [flag for flag in ('--expect', '--show', '--save-only')
+             if any(arg == flag or arg.startswith(flag + '=') for arg in argv)]
+    if not given:
+        return NOT_COMPARED
+    return f'{NOT_COMPARED} {" and ".join(filter(None, [", ".join(given[:-1]), given[-1]]))} ' \
+           f'{"were" if given[1:] else "was"} not evaluated.'
+
+
 # The task case's values could not be made (remote_runner._make_case): ours too, so the run is not counted.
 NO_CASE = ('{tool}: making the task case {how}. This says nothing about the kernel, which was compiled and not launched; the '
            'run was not counted. A run with inputs of its own (--set, --inputs or --fill) needs no task case.')
@@ -565,7 +576,7 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {envelope.get("stderr")}', flush=True)
             return self.refused(no_case('run_kernel', envelope), code=1), []
-        text, code = self.describe(envelope, service, number)
+        text, code = self.describe(envelope, service, number, argv)
         # API feedback (api_hints): a trace or load that failed on a T/txl name that does not exist names the
         # closest existing ones, right after the header, so the output's cut keeps it.
         source = files.get(file) if file and file.endswith('.py') else files.get(WORKSPACE + '/kernel.py')
@@ -779,8 +790,8 @@ class GpuRunner:
             outcome, service = await asyncio.to_thread(call)
         return outcome, service
 
-    def describe(self, envelope, service, number):
-        """(tool output, exit code) of a finished request."""
+    def describe(self, envelope, service, number, argv=()):
+        """(tool output, exit code) of a finished request for the run with these arguments."""
         left = self.limit - number
         header = f'[GPU runs used: {number} of {self.limit}; {left} left]'
         if service.get('status') != 'COMPLETED':
@@ -811,7 +822,7 @@ class GpuRunner:
             lines.append(case.get('stdout', '').rstrip())
             code, stderr = case['exit_code'], case.get('stderr', '')
         elif envelope.get('task_case'):
-            lines.append(NOT_COMPARED)  # the exit code stays the launch's: ours failed, not the run
+            lines.append(not_compared(argv))  # the exit code stays the launch's: ours failed, not the run
         if envelope.get('step') == 'compile':
             stderr = COMPILE_CUDA_WARNING.sub('', stderr)
         if code not in (0, 2) and stderr.strip():
