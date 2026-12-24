@@ -579,6 +579,16 @@ def evaluate(expression, values, what):
         sys.path[:] = path
 
 
+def after_launch(expression, shown, what, use):
+    """use() of what a --show or --save-only expression gives on the outputs of the run. An error says that they are the
+    run's: the check before the run leaves to it whatever can depend on them."""
+    try:
+        return use(evaluate(expression, shown, what))
+    except Exception as error:
+        text = str(error) if isinstance(error, RunError) else f'{what} {expression!r}: {type(error).__name__}: {error}'
+        raise RunError(f'after the launch, on the outputs of this run: {text}') from None
+
+
 def syntax_text(expression, what, error):
     if what == '--show' and re.match(r'\s*[A-Za-z_]\w*\s*=(?!=)', expression):
         return f'--show takes EXPR, without NAME=, got {expression!r}'
@@ -797,7 +807,7 @@ def full_arguments(argv, cwd):
             continue
         if not equals:
             value = next(rest, None)
-        if value is not None and name in ('--inputs', '--save'):
+        if value is not None and name in ('--inputs', '--save') and (equals or not value.startswith('-')):
             value = path(value)
         out += [f'{name}={value}'] if equals else [name] if value is None else [name, value]
     return out
@@ -1335,7 +1345,7 @@ def canary_stage(stdout):
 # raises, a parameter name or shape that does not match, an option the GPU run refuses) is answered
 # here with the message the GPU run would print, and nothing goes to the GPU. The check follows the GPU
 # stages' own steps in their order, on CPU arrays of the declared shapes, and refuses only at a step
-# that fails whatever the kernel computes. At anything it cannot decide (an expression that may read
+# that fails whatever the kernel computes (_fails_for_any_output for --show and --save-only). At anything it cannot decide (an expression that may read
 # files, the environment or the clock; a helper file or a kernel file that does not load here for a reason that may
 # differ on the GPU machine, _certain_load_failure; a step whose outcome depends on the values the kernel writes) it stops, and the run goes to the GPU.
 
@@ -1417,28 +1427,81 @@ def _check_expression(expression, values, what):
         raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
 
 
-def _output_variants(params, host):
-    """Outputs as the GPU run may leave them, for the steps that read outputs: the values copied in
-    (the kernel wrote nothing), all ones, and random values, each in the parameter's declared dtype."""
-    np = _numpy()
-    rng = np.random.default_rng(0)
-    variants = []
-    for kind in ('unchanged', 'ones', 'random'):
-        outputs = {}
-        for name, shape, dtype in params:
-            if shape is None:
-                continue
-            storage, logical = storage_dtype(dtype), logical_dtype(dtype)
-            if kind == 'unchanged':
-                data = np.ascontiguousarray(host[name]).view(storage)
-            elif logical is not None and logical.kind in 'fciubV':
-                source = np.ones(shape) if kind == 'ones' else rng.standard_normal(shape) * 4
-                data = np.ascontiguousarray(source.astype(logical)).view(storage)
-            else:
-                data = (np.ones(shape) if kind == 'ones' else rng.integers(0, 255, size=shape)).astype(storage)
-            outputs[name] = from_storage(shape, dtype, data)
-        variants.append(outputs)
-    return variants
+# Methods of an array that can fail only through its shape or dtype, with arguments that name no parameter.
+SHAPE_METHODS = {'reshape', 'transpose', 'swapaxes', 'ravel', 'flatten', 'squeeze', 'astype', 'view', 'copy'}
+
+
+def _fails_for_any_output(expression, values, what, use):
+    """RunError when an expression that sees the kernel's outputs fails whatever the kernel writes: a name that does not
+    exist, an attribute that an array or NumPy does not have, an index or a shape that does not fit a parameter. Only parts
+    that are always evaluated count, and only they are evaluated, on `values`, whose shapes are the run's. Everything
+    else, a helper file's functions too, may fail on these values and not on the kernel's: the run decides."""
+    import ast
+    import builtins
+    if OUTSIDE.search(expression):
+        return
+    try:
+        tree = ast.parse(expression.strip(), mode='eval').body
+    except (SyntaxError, ValueError, RecursionError):
+        return
+    if any(isinstance(node, ast.NamedExpr) for node in ast.walk(tree)):
+        return  # a name may stand for something else
+    known = {'np', 'ml_dtypes', *values, *helpers(expression, values)}
+    libraries = lambda node: (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                              and node.value.id in ('np', 'ml_dtypes') and node.value.id not in values)
+
+    def fixed(node):
+        """Whether a node's value involves no parameter and no call."""
+        return all(isinstance(n, (ast.Constant, ast.Slice, ast.Tuple, ast.List, ast.UnaryOp, ast.unaryop, ast.expr_context))
+                   or libraries(n) or isinstance(n, ast.Name) and n.id in ('np', 'ml_dtypes', 'int', 'float', 'bool')
+                   and n.id not in values for n in ast.walk(node))
+
+    def shaped(node):
+        """Whether only shapes and dtypes decide if a node can be evaluated."""
+        if isinstance(node, ast.Name):
+            return node.id in values
+        if isinstance(node, ast.Subscript):
+            return shaped(node.value) and fixed(node.slice)
+        if isinstance(node, ast.Attribute):
+            return node.attr == 'T' and shaped(node.value)
+        if isinstance(node, ast.Call):
+            return (isinstance(node.func, ast.Attribute) and node.func.attr in SHAPE_METHODS and shaped(node.func.value)
+                    and all(map(fixed, node.args)) and all(k.arg and fixed(k.value) for k in node.keywords))
+        if isinstance(node, ast.BinOp):
+            return isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)) and any(map(shaped, (node.left, node.right))) \
+                and all(shaped(side) or isinstance(side, ast.Constant) for side in (node.left, node.right))
+        return False
+
+    def tried(node, then=lambda value: None):
+        _numpy()
+        import warnings
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                then(eval(compile(ast.Expression(node), '<string>', 'eval'), {**namespace(values), '__builtins__': __builtins__}))
+        except (MemoryError, RecursionError):
+            raise _Undecided('memory or recursion') from None
+        except Exception as error:
+            raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
+
+    def visit(node):
+        if isinstance(node, ast.Name):
+            if node.id not in known and not hasattr(builtins, node.id):
+                tried(node)
+            return
+        if shaped(node) or libraries(node):
+            return tried(node)
+        if isinstance(node, ast.Attribute) and shaped(node.value):
+            return tried(node)
+        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return  # may never run, and has names of its own
+        parts = ([node.test] if isinstance(node, ast.IfExp) else node.values[:1] if isinstance(node, ast.BoolOp)
+                 else [node.left, node.comparators[0]] if isinstance(node, ast.Compare) else ast.iter_child_nodes(node))
+        for part in parts:
+            visit(part)
+    visit(tree)
+    if shaped(tree) or isinstance(tree, (ast.Tuple, ast.List)) and tree.elts and all(map(shaped, tree.elts)):
+        tried(tree, use)  # a ragged tuple cannot be printed
 
 
 def _check_signature(options, signature):
@@ -1553,36 +1616,14 @@ def _check_steps(options, signature=None):
             raise _Undecided('memory or recursion') from None
         except Exception as error:
             raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
-    # After the launch the outputs hold what the kernel wrote: a step that reads them fails for certain
-    # only when it fails for every filling tried here, with the same message.
-    variants = _output_variants(params, host)
-    outputs = variants[0]
-    def output_expression(expression, what, use):
-        failures, works = set(), False
-        for outputs in variants:
-            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
-            try:
-                value = _check_expression(expression, shown, what)
-            except RunError as error:
-                failures.add((RunError, str(error)))
-                continue
-            try:
-                use(value)  # printing or saving the value can fail too (main's generic error)
-                works = True
-            except (MemoryError, RecursionError):
-                raise _Undecided('memory or recursion') from None
-            except Exception as error:
-                failures.add((_Fails, f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS]))
-        if failures and (works or len(failures) > 1):
-            raise _Undecided(f'{what} depends on the values the kernel writes')
-        if failures:
-            kind, text = failures.pop()
-            raise RunError(text) if kind is RunError else _Fails((text, 1))
-
+    # The outputs hold what the kernel wrote only after the launch: here they stand for their shapes and dtypes.
+    outputs = {name: from_storage(shape, dtype, np.ascontiguousarray(host[name]).view(storage_dtype(dtype)))
+               for name, shape, dtype in params if shape is not None}
+    shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
     # One of these that is undecided leaves the others to be checked.
     for text in options.save_only:
         with contextlib.suppress(_Undecided):
-            output_expression(save_only(text)[1], '--save-only', lambda value: widened(np.asarray(value)))
+            _fails_for_any_output(save_only(text)[1], shown, '--save-only', lambda value: widened(np.asarray(value)))
     try:
         before = {**given, **before_launch(options.expect, params, values, fill, options.raw)}
     except RunError:
@@ -1607,7 +1648,7 @@ def _check_steps(options, signature=None):
             raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
     for expression in options.show:
         with contextlib.suppress(_Undecided):
-            output_expression(expression, '--show', formatted)
+            _fails_for_any_output(expression, shown, '--show', formatted)
 
 
 def _check_result(options, signature):
@@ -1902,7 +1943,7 @@ def main(argv=None, stdout=None):
         kept = {}
         for text in options.save_only:
             name, expression = save_only(text)
-            kept[name] = np.asarray(evaluate(expression, shown, '--save-only'))
+            kept[name] = after_launch(expression, shown, '--save-only', lambda value: widened(np.asarray(value)))
         saved(kept or outputs, options.save)
         size = Path(options.save).stat().st_size
         if options.stage is not None and size > SAVE_LIMIT + SAVE_HEADERS:
@@ -1928,7 +1969,7 @@ def main(argv=None, stdout=None):
                     options.atol, options.rtol)
         for expression in options.show:
             printer.add(f'{expression} =')
-            printer.add(formatted(evaluate(expression, shown, '--show')), keep=PREVIEW_LINES * 2)
+            printer.add(after_launch(expression, shown, '--show', formatted), keep=PREVIEW_LINES * 2)
         if not options.show and not options.expect and case is None:
             for name in previews:
                 printer.add(f'{name} =')
