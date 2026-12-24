@@ -87,6 +87,150 @@ def gemm(
 '''
 
 
+# Each of 16 CTAs copies 8 rows through two shared-memory slots: warp 0 fills them with cp.async and arrives on
+# `full`, warp 1 stores them and arrives on `empty`. TMEM adds one tensor-memory allocation of the CTA.
+PIPE = '''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((128, 128), "bfloat16"),
+    B: txl.Tensor((128, 128), "bfloat16"),
+    C: txl.Tensor((128, 128), "bfloat16"),
+):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=16, block=96))
+    tid, warp, lane = txl.thread_id(), txl.warp_id(), txl.lane_id()
+    cta = txl.cast(txl.cta_id(), "int64")
+    pool = txl.smem_pool()
+    buf = pool.alloc((2, 256), "uint16", align=128)
+    full = pool.alloc((2,), "uint64", align=8)
+    empty = pool.alloc((2,), "uint64", align=8)
+    slot = pool.alloc((2,), "uint32", align=4)
+    state = txl.local_scalar("uint64")
+    word = txl.local_scalar("uint16")
+    tmem = txl.local_scalar("uint32")
+    with txl.if_(tid == 0), txl.then_():
+        for s in range(2):
+            txl.ptx.mbarrier.init.shared.b64(full.ptr_to([s]), txl.uint32(COUNT))
+            txl.ptx.mbarrier.init.shared.b64(empty.ptr_to([s]), txl.uint32(32))
+        txl.ptx.fence.mbarrier_init.release.cluster()
+    INIT
+    TMEM
+    with txl.if_(warp == 0), txl.then_():
+        for i in range(4):
+            if i >= 2:
+                WAIT_EMPTY
+            txl.ptx["cp.async.cg.shared.global"](
+                buf.ptr_to([i % 2, 8 * lane]), A.ptr_to([ROW + 2 * i + lane // 16, 8 * (lane % 16)]), 16, 16)
+            txl.ptx["cp.async.mbarrier.arrive.noinc.shared.b64"](full.ptr_to([i % 2]))
+    with txl.if_(warp == 1), txl.then_():
+        for i in range(4):
+            WAIT_FULL
+            for r in range(8):
+                txl.ptx.ld.shared.b16(word, buf.ptr_to([i % 2, 32 * r + lane]))
+                txl.ptx.st.global_.b16(C.ptr_to([OUT + 2 * i + r // 4, 32 * (r % 4) + lane]), word)
+            txl.ptx.mbarrier.arrive.shared.b64(state, empty.ptr_to([i % 2]), txl.uint32(1))
+    EXTRA
+'''
+PIPE_CLEAN = {'COUNT': '32', 'INIT': 'txl.ptx.bar.sync(txl.uint32(0), txl.uint32(96))', 'TMEM': 'pass',
+              'WAIT_EMPTY': 'txl.cuda.mbarrier_wait(empty.ptr_to([i % 2]), i // 2 - 1)', 'ROW': 'cta * 8', 'OUT': 'cta * 8',
+              'WAIT_FULL': 'txl.cuda.mbarrier_wait(full.ptr_to([i % 2]), i // 2)', 'EXTRA': 'pass'}
+_ALLOC = """with txl.if_(warp == {warp}), txl.then_():
+        txl.ptx["tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32"](txl.address_of(slot[{slot}]), txl.uint32(64))
+    """
+_USE = """txl.ptx.bar.sync(txl.uint32(0), txl.uint32(96))
+    txl.ptx.ld.shared.u32(tmem, slot.ptr_to([0]))
+    """
+_FREE = """txl.ptx.bar.sync(txl.uint32(0), txl.uint32(96))
+    with txl.if_(warp == 0), txl.then_():
+        txl.ptx["tcgen05.dealloc.cta_group::1.sync.aligned.b32"](tmem, txl.uint32(64))"""
+TMEM = {'TMEM': _ALLOC.format(warp=0, slot=0) + _USE, 'EXTRA': _FREE}
+
+
+# {name: changes}: a kernel with an mbarrier or tensor memory is never reduced, whether it is right or wrong. What the
+# checks find in it can depend on when its copies land, which follows the steps of the whole launch.
+PIPES = {
+    'correct': {},
+    'correct with tensor memory': TMEM,
+    'the wrong phase': {'WAIT_FULL': PIPE_CLEAN['WAIT_FULL'].replace('i // 2)', '(i // 2) ^ 1)')},
+}
+
+
+def pipe(**changes):
+    source = PIPE
+    for name, value in {**PIPE_CLEAN, **changes}.items():
+        source = source.replace(name, value)
+    return source
+
+
+# Four sequences share 64 rows (CU holds where each starts); a tile is up to 8 rows of one sequence, and each of the
+# 8 heads of a tile has a CTA of its own. A CTA finds its rows from CU. 12 tiles always suffice: the last may be empty.
+VARLEN = '''import tirx_kernels.tirx_lite as txl
+from tvm_tirx.script import tirx as T
+
+
+@txl.kernel()
+def varlen(Q: txl.Tensor((64, 8, 32), "bfloat16"), CU: txl.Tensor((5,), "int32"), O: txl.Tensor((64, 8, 32), "bfloat16")):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=96, block=64))
+    tid, warp, lane = txl.thread_id(), txl.warp_id(), txl.lane_id()
+    cta = txl.cta_id()
+    tile, head = (cta // 8).astype("int32"), (cta % 8).astype("int32")
+    pool = txl.smem_pool()
+    s = pool.alloc((8, 32), "uint16", align=128)
+    word = txl.local_scalar("uint16")
+
+    def at(index):
+        value = txl.local_scalar("int32")
+        txl.ptx.ld.global_.b32(value, CU.ptr_to([index]))
+        return value
+
+    seq, part, seen = (txl.local_scalar("int32", v) for v in (-1, 0, 0))
+    for n in range(4):
+        tiles = (at(n + 1) - at(n) + 7) // 8
+        with txl.if_((seq < 0) & (tile < seen + tiles)), txl.then_():
+            txl.assign(seq, n)
+            txl.assign(part, tile - seen)
+        txl.assign(seen, seen + tiles)
+    with txl.if_(FOUND), txl.then_():
+        first = txl.local_scalar("int32", at(seq) + part * 8)
+        rows = txl.local_scalar("int32", T.min(8, at(seq + 1) - first))
+        with txl.serial(rows) as i:
+            with txl.if_(warp == i % 2), txl.then_():
+                txl.ptx.ld.global_.b16(word, SOURCE)
+                txl.ptx.st.shared.b16(s.ptr_to([i, lane]), word)
+        BARRIER
+        with txl.serial(COUNT) as i:
+            with txl.if_(warp == (i + 1) % 2), txl.then_():
+                txl.ptx.ld.shared.b16(word, s.ptr_to([i, lane]))
+                txl.ptx.st.global_.b16(O.ptr_to([txl.cast(first + i, "int64"), HEAD, lane]), word)
+'''
+VARLEN_CLEAN = {'FOUND': 'seq >= 0', 'SOURCE': 'Q.ptr_to([txl.cast(first + i, "int64"), head, lane])',
+                'BARRIER': 'txl.cuda.cta_sync()', 'COUNT': 'rows', 'HEAD': 'head'}
+_SKIPPED = 'with txl.if_({}), txl.then_():\n            txl.cuda.cta_sync()'
+_LENGTHS = (17, 1, 0, 46)
+# {name: (changes, CTAs checked or None for the full launch)}
+VARLENS = {
+    'correct': ({}, 12),
+    'no barrier for a sequence of one row': ({'BARRIER': _SKIPPED.format('rows > 1')}, 12),
+    'no barrier in the last tile of a sequence': ({'BARRIER': _SKIPPED.format('rows == 8')}, 12),
+    'no barrier in the first tile': ({'BARRIER': _SKIPPED.format('tile != 0')}, 12),
+    'no barrier for one head': ({'BARRIER': _SKIPPED.format('head != 5')}, 24),
+    'the tile past the last sequence writes too': ({'FOUND': 'seq >= -1', 'COUNT': '8'}, 12),
+    'a tile writes a row of the next': ({'COUNT': 'T.min(rows + 1, 8)'}, 12),
+    'two heads write one': ({'HEAD': 'head // 2'}, None),
+    'a head reads what another writes': (
+        {'SOURCE': 'O.ptr_to([txl.cast(first + i, "int64"), (head + 1) % 8, lane])'}, None),
+    'a head of the last index': ({'HEAD': 'head + 1'}, None),
+}
+
+
+def varlen(**changes):
+    source = VARLEN
+    for name, value in {**VARLEN_CLEAN, **changes}.items():
+        source = source.replace(name, value)
+    return source
+
+
 _ROW = 'row = txl.local_scalar("int64", cta * 8)'
 _SKIP = 'with txl.if_({}), txl.then_():\n            txl.cuda.cta_sync()'
 # A local that names a value of the CTA index and only picks global rows: every CTA is in one class.
@@ -183,9 +327,9 @@ class CtaClassTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'kernel.py'
 
-    def normalized(self, source):
+    def normalized(self, source, entry='gemm', parameters=('A', 'B', 'C')):
         self.path.write_text(source)
-        return normalize_for_checks(load_kernel(self.path))[0]
+        return normalize_for_checks(load_kernel(self.path, entry=entry, parameters=parameters))[0]
 
     def full(self, func):
         inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
@@ -310,6 +454,49 @@ class CtaClassTests(unittest.TestCase):
                     gate, full = self.gate(source), self.full(self.normalized(source))
                     self.assertEqual({mode: verdict for mode, (verdict, _) in gate.items()}, full)
                     self.assertEqual({count for _, count in gate.values()}, {classes})
+
+    def test_own_barriers_and_tensor_memory_check_the_full_launch(self):
+        for name, changes in PIPES.items():
+            with self.subTest(name):
+                source = pipe(**changes)
+                with self.assertRaisesRegex(CtaRefuse, 'operation tirx'):
+                    analyze_ctas(self.normalized(source))
+                verdict = 'clean' if name.startswith('correct') else 'error'
+                self.assertEqual(self.gate(source), {'synccheck': (verdict, None), 'racecheck': (verdict, None)})
+
+    def test_one_head_per_tile_keeps_the_full_launchs_verdict(self):
+        inputs = {'Q': np.zeros((64, 8, 32), dtype='uint16'), 'O': np.zeros((64, 8, 32), dtype='uint16'),
+                  'CU': np.concatenate([[0], np.cumsum(_LENGTHS)]).astype('int32')}
+        import tirx_harness
+        copies = lambda: {name: array.copy() for name, array in inputs.items()}
+        for name, (changes, checked) in VARLENS.items():
+            with self.subTest(name):
+                func = self.normalized(varlen(**changes), 'varlen', ('Q', 'CU', 'O'))
+                try:
+                    found = analyze_ctas(func, {'CU': inputs['CU']})['classes']
+                except CtaRefuse as error:
+                    found = None
+                    print(f'{name}: {error}')
+                self.assertEqual(found, checked)
+                for mode in ('synccheck', 'racecheck'):
+                    # On zeros a race may write equal values: the gate then asks for a run on data (settle).
+                    said = lambda report: (report['verdict'], bool((report.get('native') or {}).get('same_value_writes')))
+                    full = said(getattr(tirx_harness, mode)(func, copies()).to_dict())
+                    norm = {}
+                    reduced = representative_check(mode, func, copies(), norm)
+                    if name == 'correct':
+                        self.assertEqual(full, ('clean', False))
+                        self.assertEqual(norm['checked_ctas'], checked)
+                    elif mode == 'racecheck':
+                        self.assertNotEqual(full, ('clean', False))
+                    if reduced is not None:
+                        self.assertEqual(said(reduced), full)
+
+    def test_random_data_is_never_reduced(self):
+        func = self.normalized(varlen(), 'varlen', ('Q', 'CU', 'O'))
+        inputs = {'Q': np.ones((64, 8, 32), dtype='float32'), 'O': np.zeros((64, 8, 32), dtype='uint16'),
+                  'CU': np.concatenate([[0], np.cumsum(_LENGTHS)]).astype('int32')}
+        self.assertIsNone(representative_check('racecheck', func, inputs, {}))
 
     def test_a_prefetch_is_a_bounded_read(self):
         prefetch = 'txl.ptx["cp.async.bulk.prefetch.L2.global"]({}, {})'

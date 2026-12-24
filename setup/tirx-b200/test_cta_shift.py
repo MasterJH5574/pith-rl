@@ -324,7 +324,8 @@ class ShiftTests(unittest.TestCase):
                     try:
                         out.append(analyze_ctas(func)['reps'])
                     except CtaRefuse as error:
-                        out.append(str(error).split(' in [')[0].split(' outside')[0])
+                        # The first of the two reasons: the second is of _by_dimension, which needs _Shift.
+                        out.append(str(error).split('; ')[0].split(' in [')[0].split(' outside')[0])
             self.assertEqual(*out)
 
     def test_seeded_bugs_keep_their_full_launch_verdict(self):
