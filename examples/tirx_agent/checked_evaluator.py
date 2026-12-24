@@ -89,6 +89,8 @@ CHECKER_CRASH_EXITS = frozenset({134, 139})
 # Of 133 such restarts 109 finished, 104 of them within 30 min; of the 38 whose kernel then passed the GPU
 # tests one took longer, at 3% of its reference's speed (2026-12-22).
 ESCALATION_CPUS = 8
+# "one_cpu_gate_run" (generate.py; off by default, an experiment) gives every gate the retry's resources from the
+# start, so a check over the budget goes on instead of starting again. The model's clock is charged as before.
 
 
 def gate_cpus(runtime):
@@ -257,8 +259,9 @@ def needs_large_compile(checks):
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True,
-                 time_baseline=False):
+                 time_baseline=False, one_gate_run=False):
         self.directory = directory
+        self.one_gate_run = one_gate_run
         self.image = image
         self.count = 0
         self.cpu_cache = {}
@@ -359,9 +362,13 @@ class CheckedEvaluator:
             report = {**copy.deepcopy(report), 'cpu_checks_reused_from': original}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
+        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(
+            source, stem, escalated=self.one_gate_run)
         run, escalation = stem, None  # run: the files of the gate run whose result is used
-        if result.returncode == 124:
+        if self.one_gate_run:
+            episode_clock.exclude('cpu_gate_overrun',
+                                  (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
+        elif result.returncode == 124:
             # The bytes exceed the budget: run the same checks again with the resources an
             # overrun needs (ESCALATION_CPUS, ESCALATION_SECONDS). The model's clock is charged what an
             # overrun cost it before, the budget at most: the first attempt leaves it, and so does
@@ -383,16 +390,17 @@ class CheckedEvaluator:
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': 124, 'sha256': source_hash, 'budget_seconds': ESCALATION_SECONDS,
-                      'cpu_check_timeouts': [escalation['first_attempt'],
+                      'cpu_check_timeouts': [*([escalation['first_attempt']] if escalation else []),
                                              {'attempt': run.name, 'exit_code': 124, **_killed(result)}],
-                      'cpu_gate_escalated': escalation, **self._gate_time(result), **_stopped_checks(result),
+                      **({'cpu_gate_escalated': escalation} if escalation else {}),
+                      **self._gate_time(result), **_stopped_checks(result),
                       'error': f'CPU safety analysis exceeded its {ESCALATION_SECONDS} s limit '
                                'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
         if (result.returncode and _out_of_memory(result)) or _checker_crash(result) == 'checker_out_of_memory' or (
-                escalation and _checker_crash(result) and getattr(result, 'oom_kills', None)):
+                (escalation or self.one_gate_run) and _checker_crash(result) and getattr(result, 'oom_kills', None)):
             # The gate, or a check inside it (e.g. rustc building the generated program of a long unrolled
             # kernel), ran out of the sandbox's memory. That is the checker's limit, not a verdict on the
             # kernel: the candidate has no CPU-check result. A crash of the escalated run with an OOM kill in
@@ -415,7 +423,7 @@ class CheckedEvaluator:
                      **self._gate_time(result)}
             with episode_clock.excluded('cpu_gate_crash_retry'):
                 result = await self._run_cpu_gate(source, run.with_name(run.name + '-retry1'),
-                                                  escalated=escalation is not None)
+                                                  escalated=self.one_gate_run or escalation is not None)
             second = _checker_crash(result)
             if result.returncode == 124:
                 return self._ungraded_retry(stem, source_hash, result, crash, 'timed_out')

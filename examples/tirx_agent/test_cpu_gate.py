@@ -976,13 +976,13 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
 
 def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0, cpu_time_limit=None,
-                message='Killed'):
+                message='Killed', clean_seconds=300):
     """An Enroot gate as the 2026-11-24 step-9 episode's: RLIMIT_CPU (enroot_entry.py) killed the
     checker at its budget; the shell exited 128 + SIGKILL and printed "Killed"; the worker's own
     wall-clock limit did not fire (timed_out False). clean: a gate that passed instead. cpu_seconds:
     the CPU time the worker reports for the gate's processes (none: a worker without it).
     oom_kills: the OOM kills the worker counted in its step cgroup (None: a worker without it).
-    message: the gate's own last stderr line."""
+    message: the gate's own last stderr line. clean_seconds: how long the checks of a clean gate took."""
     start = 1_700_000_000.0
     marks = (f'tirx-gate-timing registry_copy_start {start - 0.2}\ntirx-gate-timing registry_copy_done {start - 0.1}\n'
              f'tirx-gate-timing python_start {start}\n')
@@ -1006,7 +1006,7 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=N
                           for n in ('synccheck', 'racecheck')}
                 return {'exit_code': 0, 'timed_out': False, 'truncated': False,
                         'stdout': json.dumps(checks).encode(),
-                        'stderr': marks + f'tirx-gate-timing python_done {start + 300}\n'}
+                        'stderr': marks + f'tirx-gate-timing python_done {start + clean_seconds}\n'}
             used = {} if cpu_seconds is None else {'worker_cpu_seconds': {'user': cpu_seconds - 2., 'system': 2.}}
             if oom_kills is not None:
                 used['oom_kills'] = oom_kills
@@ -1035,11 +1035,11 @@ def check_out_of_memory():
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
 
-    async def evaluate(self, *gates, runtime=None):
+    async def evaluate(self, *gates, runtime=None, **options):
         from .checked_evaluator import CheckedEvaluator
         with tempfile.TemporaryDirectory() as directory:
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused',
-                                         execution_runtime=runtime or {'backend': 'enroot'})
+                                         execution_runtime=runtime or {'backend': 'enroot'}, **options)
             self.assertEqual(evaluator.cpu_gate_seconds, 600)
             evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.0})
             with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=list(gates)) as made:
@@ -1174,6 +1174,45 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await waits(killed_gate(), killed_gate(checks_seconds=1799.)),
                          {'cpu_gate_overrun': 1798.76})
         self.assertEqual(await waits(killed_gate(clean=True)), {})
+
+    async def test_one_gate_run_has_the_retrys_resources_and_costs_the_model_clock_the_same(self):
+        from . import episode_clock
+        from .checked_evaluator import ESCALATION_CPUS, ESCALATION_SECONDS
+        runtime = {'backend': 'enroot', 'sandbox_cpus': 4}
+
+        async def one(*gates):
+            clock = episode_clock.EpisodeClock(5400, cap_seconds=16200)
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                report, count, _, _ = await self.evaluate(*gates, runtime=runtime, one_gate_run=True)
+            finally:
+                episode_clock.CLOCK.reset(token)
+            for call in self.made.call_args_list:
+                self.assertEqual((call.kwargs['command_timeout'], call.kwargs['runtime']['sandbox_cpus']),
+                                 (ESCALATION_SECONDS, ESCALATION_CPUS))
+            return report, count, {kind: round(seconds, 2) for kind, seconds in clock.waits.items()}
+        # Inside the budget, beyond it, and stopped at the one limit: never a second run.
+        report, count, waits = await one(killed_gate(clean=True))
+        self.assertEqual((report['correct'], count, waits), (True, 1, {}))
+        self.assertEqual(report['cpu_gate_time'], {'seconds': 300.0, 'limit_seconds': ESCALATION_SECONDS})
+        report, count, waits = await one(killed_gate(clean=True, clean_seconds=900))
+        self.assertEqual((report['correct'], count, waits), (True, 1, {'cpu_gate_overrun': 300.}))
+        report, count, waits = await one(killed_gate(checks_seconds=1799.))
+        self.assertEqual((report['failure_kind'], count, waits), ('cpu_check_budget_exceeded', 1, {'cpu_gate_overrun': 1199.}))
+        self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']], ['preflight-001'])
+        self.assertNotIn('cpu_gate_escalated', report)
+        # A crash is still repeated once, with the same resources.
+        report, count, _ = await one(killed_gate(exit_code=134, checks_seconds=244.), killed_gate(clean=True))
+        self.assertEqual((report['correct'], count), (True, 2))
+
+    async def test_one_gate_run_and_the_gpu_before_the_retry_exclude_each_other(self):
+        from .generate import one_gate_run_setting
+        self.assertEqual([one_gate_run_setting(c) for c in ({}, {'one_cpu_gate_run': True}, {'gpu_before_cpu_retry': True})],
+                         [False, True, False])
+        with self.assertRaisesRegex(ValueError, 'exclude each other'):
+            one_gate_run_setting({'one_cpu_gate_run': True, 'gpu_before_cpu_retry': True})
+        with self.assertRaisesRegex(ValueError, 'must be true or false'):
+            one_gate_run_setting({'one_cpu_gate_run': 1})
 
     async def test_a_crash_in_the_escalated_run_is_retried_with_the_escalated_resources(self):
         from .checked_evaluator import ESCALATION_SECONDS

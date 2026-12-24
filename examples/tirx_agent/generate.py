@@ -279,6 +279,18 @@ def parallel_instructions(instructions, count):
     return instructions.replace(ONE_CALL, SEVERAL_CALLS.format(count=count))
 
 
+def one_gate_run_setting(config):
+    """"one_cpu_gate_run" (default false; an experiment): the CPU gate runs once with the CPUs and the time limit of the
+    retry, instead of a first run that a check over the budget loses (checked_evaluator.ESCALATION_CPUS). It leaves
+    no retry for "gpu_before_cpu_retry" to come before, so a run has one of the two."""
+    one = config.get('one_cpu_gate_run', False)
+    if not isinstance(one, bool):
+        raise ValueError('one_cpu_gate_run must be true or false')
+    if one and config.get('gpu_before_cpu_retry', False):
+        raise ValueError('one_cpu_gate_run and gpu_before_cpu_retry exclude each other')
+    return one
+
+
 def episode_step_seconds(config, deferred_remeasure):
     """The real seconds the episode's tool sandbox must outlive: the episode's real-time cap
     (episode_clock "model": episode_wait_cap x episode_seconds; else episode_seconds), the deferred
@@ -482,6 +494,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     launch_deadline = config.get('launch_deadline', True)
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')
+    one_gate_run = one_gate_run_setting(config)
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)
@@ -573,7 +586,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         return output
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
-                               execution_runtime=execution_runtime, launch_deadline=launch_deadline)
+                               execution_runtime=execution_runtime, launch_deadline=launch_deadline,
+                               one_gate_run=one_gate_run)
 
     tracker = SandboxTracker()
 
