@@ -44,6 +44,7 @@ from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JU
                                check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import api_hints
 from . import run_tool
+from .judge_build import PREPARE_CPU
 from .kcoral_evaluator import RequestCancelled, precheck_judge
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -111,7 +112,8 @@ SHOWN_ABOVE = ' The output above is what it had printed by then.'
 PRINTED_NOTHING = ' It had printed nothing by then.'
 # run_kernel's compile (remote_runner.compile_user and prepare_profile) has its own limits and precedes any launch.
 COMPILE_STOPPED = ('{tool}: the compile was stopped at its time limit (' + f'{CPU_SECONDS} s of CPU time or 120 s of '
-                   'wall-clock time); the kernel was not launched. ' + NOT_THE_QUEUE)
+                   'wall-clock time); the kernel was not launched. This says nothing about whether the kernel is correct: '
+                   f'evaluate compiles it with a longer limit ({PREPARE_CPU[False][0]} s of CPU time). ' + NOT_THE_QUEUE)
 # run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
 STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
 # What Compute Sanitizer said first about the device (remote_runner._device_errors). Causal prefill episode 4 ran it five

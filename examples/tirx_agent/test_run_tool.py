@@ -1261,7 +1261,8 @@ class LimitTest(unittest.TestCase):
         import types
         from .gpu_run import GpuRunner
         text = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
-                'kernel was not launched. Time in the queue is not counted.')
+                'kernel was not launched. This says nothing about whether the kernel is correct: evaluate compiles it with a '
+                'longer limit (600 s of CPU time). Time in the queue is not counted.')
         for end in ({'exit_code': 152}, {'exit_code': None, 'timed_out': True}):
             shown, code = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
                                              {'status': 'COMPLETED'}, 1)
