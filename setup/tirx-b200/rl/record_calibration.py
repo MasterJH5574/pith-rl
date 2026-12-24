@@ -3,11 +3,14 @@
 Each DIRECTORY is the evidence of one calibrate_registry_task.sh run (result.json). Its entry goes into
 harness-calibration.json "tasks" (out of "pending"), the PyTorch time of its requests into baseline-times.json when
 the task has none yet (baseline_times.py derives it, here from those requests alone), and the golden record of the
-registry (examples/tirx_agent/testdata) follows both. A run that did not complete, or whose oracle or worker is not
-this checkout's, is refused before anything is written.
+registry (examples/tirx_agent/testdata) follows both. A run that did not complete, or whose timer, oracle or worker is
+not this checkout's, is refused before anything is written. An oracle that differs only in its numsim_case(), which the
+judge never calls, is the same one: the run's copy of it (evaluations/gpu/trusted) shows that, and the entry gets this
+checkout's digest.
 
 usage: record_calibration.py DIRECTORY...
 """
+import ast
 import json
 import os
 from pathlib import Path
@@ -16,7 +19,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parent)]
 import baseline_times  # noqa: E402
 from examples.tirx_agent import task_registry  # noqa: E402
-from examples.tirx_agent.performance_reward import DEVICE  # noqa: E402
+from examples.tirx_agent.performance_reward import DEVICE, HARNESS_CALIBRATION  # noqa: E402
 
 BASELINES = task_registry.BASE / 'baseline-times.json'
 GOLDEN = Path(task_registry.__file__).with_name('testdata') / 'task_registry_golden.json'
@@ -33,10 +36,26 @@ def checked(directory):
     _, worker, reference, files = task_registry.trusted_files(task.name, shape.label)
     pins = {'worker': worker, 'worker_sha256': digest(files[worker]),
             'reference_sha256': digest(files[reference])}
+    if entry['reference_sha256'] != pins['reference_sha256']:
+        measured = (Path(directory) / 'evaluations/gpu/trusted' / reference).read_text()
+        if digest(measured) == entry['reference_sha256'] and graded(measured) == graded(files[reference]):
+            entry = {**entry, 'reference_sha256': pins['reference_sha256']}
     changed = [name for name, value in pins.items() if entry[name] != value]
+    timer = HARNESS_CALIBRATION['timing_sha256']
+    for report in result['reports']:
+        hashes = report['trusted_source_hashes']
+        if report['timer_id'] != HARNESS_CALIBRATION['timer_id'] or any(hashes.get(n) != v for n, v in timer.items()):
+            raise SystemExit(f'{directory}: measured with another timer')
     if changed or {r['device_uuid'] for r in result['reports']} != {DEVICE}:
         raise SystemExit(f'{directory}: not measured with this checkout on the judge GPU ({changed or "device"})')
     return task_id, entry, result['reports']
+
+
+def graded(source):
+    """An oracle module without its numsim_case(): all that the judge runs of it."""
+    tree = ast.parse(source)
+    tree.body = [n for n in tree.body if not (isinstance(n, ast.FunctionDef) and n.name == 'numsim_case')]
+    return ast.dump(tree)
 
 
 def digest(text):
