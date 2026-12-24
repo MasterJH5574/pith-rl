@@ -421,6 +421,10 @@ def _failed_where(parts):
             if 'meaning' in kept:  # not in a report stored before 2026-12-24
                 text += f" ({kept['meaning']})"
             text += ''.join(indices(axis, axis['indices_holding']) for axis in kept.get('axes', []))
+        nan = part.get('written_as_nan')
+        if nan:
+            text += f"; {nan['elements']} of the wrong elements were written as NaN"
+            text += ''.join(indices(axis, axis['indices_holding']) for axis in nan.get('axes', []))
         lines.append(_clip(f"{text}; some positions: {', '.join(map(str, part['positions']))}", WHERE_CHARS))
     return lines
 

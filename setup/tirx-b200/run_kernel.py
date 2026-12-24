@@ -677,6 +677,11 @@ def compare_case(printer, case, outputs):
             printer.add(f'    {kept["elements"]} of these {part["failed"]} hold the same bytes as before the launch ({kept["meaning"]})'
                         + ''.join(f'; axis {axis["axis"]}: at {axis["indices_holding"]} of {axis["of"]} indices: '
                                   f'{axis["indices"]}' for axis in kept.get('axes', [])))
+        nan = part.get('written_as_nan')
+        if nan:
+            printer.add(f'    {nan["elements"]} of these {part["failed"]} were written as NaN'
+                        + ''.join(f'; axis {axis["axis"]}: at {axis["indices_holding"]} of {axis["of"]} indices: '
+                                  f'{axis["indices"]}' for axis in nan.get('axes', [])))
         for sample in part['samples']:
             printer.add(f'    {sample["index"]}: actual {sample["actual"]}, expected {sample["expected"]}')
 
