@@ -2114,9 +2114,9 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     which no data value can steer the check (checker_compat.data_independent), unless racecheck let unordered writes
     pass because they stored the same value (unproven_writes): zeros are equal whatever the kernel computes. Any other
     kernel that passes is checked once more, on every CTA, on random data beside the integer inputs it passed with
-    (and, after an error there that proves no defect, the ones that follow). It passes only if both runs do. A run
-    that does not finish leaves the kernel without a verdict, whatever the other found, and so does a kernel there is
-    no data for.
+    (and the ones that follow, after an error there that proves no defect, or after any error there if the first run
+    left same-value writes unproven). It passes only if both runs do. A run that does not finish leaves the
+    kernel without a verdict, whatever the other found, and so does a kernel there is no data for.
 
     The second run proves a same-value write only if it ends clean or for review, holds data in every input, and made
     the same pair of writes, as it does when no data steers the kernel. Any other stays the race it is by the rules."""
@@ -2153,8 +2153,10 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         return (DATA_RUN.format(data=data, names=names, given=beside(GIVEN, on[1]), rest=f"; {', '.join(rest)}: zeros" if rest else '')
                 + ZEROS_TOO.format(names=names, given='' if on is run else beside(ZEROS_GIVEN, run[1])))
     onward = runs[-1:] if run is runs[-1] else runs  # at most two runs: short values, then the case's
+    # Equal writes on the short values may be a race that zeros hide, as when a kernel holds the case's own values as
+    # constants. It has not accepted the short ones then, and a race there says as little as it does on zeros.
     try:
-        second, settled = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=True)
+        second, settled = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=not writes)
     except Exception as exc:  # from the last run: checked_on goes on after any other
         exc.checked_inputs = said(runs[-1])
         raise
