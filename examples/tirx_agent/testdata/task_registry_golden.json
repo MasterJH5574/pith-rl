@@ -378,6 +378,12 @@
    "3e49da9af1095499f97f9fad70d38e33cd840901888533d8b97d4014bdf18667",
    "5a5f83b8a0f72873c93e65fc6725df2c9c68dc13eb5b2f7b2c9d14ea0d1cc527"
   ],
+  "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": [
+   0.019408,
+   "rope_kv_append_worker.py",
+   "78110eb66586c94140d9a709f0c19d9d1658c32a6d045a8f40be01296d46e264",
+   "7ba894df21b2cdbb5f8c486f19c999bf9f0b8bc3594775bcb03990ee51997f53"
+  ],
   "silu_and_mul_bf16_b200_1536_8192_v2": [
    0.0166075,
    "silu_and_mul_worker.py",
@@ -407,6 +413,12 @@
    "silu_and_mul_worker.py",
    "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
    "185a20cf3b0f53d8564250ec36ef12dc0ca3e666eb0e5dcbe878a35dcdafc115"
+  ],
+  "top_k_top_p_fp32_b200_64_32000_v1": [
+   0.041856,
+   "top_k_top_p_worker.py",
+   "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
+   "c364462bccb1bce4f86949d03c976f5129b3bd94bc7f56bca875f090af6b9b0e"
   ]
  },
  "committed_jsonl_sha256": {
@@ -433,8 +445,10 @@
   "nvfp4_gemm": "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b",
   "nvfp4_quantize": "c55f9be3d42ba58bb068a4b4f467b2cd1c210caa461903cf8f2294c23da3dcbe",
   "paged_gqa_decode": "770b2acfb3fc5ea986cd1205ba926b6b5fdfe5af00acada20200c82ef91fc404",
+  "rope_kv_append": "1e18238d1d1f9c80aa1811b5857fd2cf68bbf554cd558ad749528cbe48303a66",
   "silu_and_mul": "ee381ad02a5710eb8be04c3945553533c7541255b72345c74b2ddd60acaffa35",
-  "tasks": "b5c0a0c703b13fa1bb409826579ddc74eccc7b5fac54e1d3b047b11aba443e44"
+  "tasks": "05b24fd11b53d2549423af558eab6d123774a79bec66c743755cce1fcab77533",
+  "top_k_top_p": "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d"
  },
  "default_image": {
   "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
@@ -466,7 +480,9 @@
   "nvfp4_gemm": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
   "nvfp4_quantize": "nvfp4_quantize_bf16_b200_512_4096_v2",
   "paged_gqa_decode": "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1",
-  "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4"
+  "rope_kv_append": "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1",
+  "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4",
+  "top_k_top_p": "top_k_top_p_fp32_b200_64_32000_v1"
  },
  "harness_calibration_tasks": [
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
@@ -524,11 +540,13 @@
   "nvfp4_quantize_bf16_b200_512_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v2",
   "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1",
+  "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1",
   "silu_and_mul_bf16_b200_1536_8192_v2",
   "silu_and_mul_bf16_b200_256_8192_v1",
   "silu_and_mul_bf16_b200_512_14336_v1",
   "silu_and_mul_bf16_b200_768_8192_v3",
-  "silu_and_mul_bf16_b200_768_8192_v4"
+  "silu_and_mul_bf16_b200_768_8192_v4",
+  "top_k_top_p_fp32_b200_64_32000_v1"
  ],
  "kcoral_evaluator": {
   "gemm/1024": {
@@ -675,7 +693,9 @@
   "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b",
   "4ae059342274651f7716b658b4a2e81449004c58181be80fea1a7a31cd752870",
   "8479a60ca907a58285b6141b1cea910c3ef255f9ec996836bf6b7133ada3606d",
-  "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98"
+  "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98",
+  "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d",
+  "1e18238d1d1f9c80aa1811b5857fd2cf68bbf554cd558ad749528cbe48303a66"
  ],
  "task_prompt_errors": {
   "(128, 0, 1, 'gemm')": "ValueError",
