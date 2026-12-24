@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import secrets
 import select
 import selectors
 import shutil
@@ -477,13 +478,17 @@ def gate_files(pins, root=SPEC_ROOT):
 COMMAND_PYTHON = '/workspace/.tirx/python'
 # Read by a command's shell when it starts (BASH_ENV). That shell is process 1 of the sandbox, so every process still
 # running when it ends is killed; its EXIT trap counts them, after a moment for those that are ending (the tee of
-# `> >(tee log)`), and prints the count for take_ended, which takes the line out of the output. There is no count when the
-# command replaces the shell (exec), sets its own EXIT trap or sends the shell's stderr to a file, and none when the shell is
-# killed, as at the time limit: only the shell knows which processes were in the background. Built-in commands only, but
-# for the sleep.
+# `exec > >(tee log)`, once the shell's stdout is closed), and prints the count for take_ended, which takes the line out of
+# the output. The line carries a value drawn for the command, so nothing that the command prints is taken for it, and goes
+# only to a pipe that the shell was started with: there is no count when the command sends the shell's stderr to a file or
+# another process (`exec 2> >(tee log)`), where the line would stay. There is none either when the command replaces the
+# shell (exec) or sets its own EXIT trap, or when the shell is killed, as at the time limit: only the shell knows which
+# processes were in the background. Built-in commands only, but for the sleep and the names of the pipes.
 COMMAND_END = '/opt/tirx-command-end.sh'
-COMMAND_END_SOURCE = r"""unset BASH_ENV
+COMMAND_END_VALUE = 'TIRX_COMMAND_END'  # the environment variable with the command's value; unset before the command starts
+COMMAND_END_SOURCE = r"""tirx_value=$TIRX_COMMAND_END; unset BASH_ENV TIRX_COMMAND_END
 if [ $$ = 1 ]; then
+  tirx_pipes=$(/bin/readlink /proc/1/fd/1 /proc/1/fd/2 2>/dev/null)
   tirx_running() {
     local IFS=' ' stat path; tirx_count=0
     for path in /proc/[0-9]*/stat; do
@@ -494,21 +499,26 @@ if [ $$ = 1 ]; then
   } 2>/dev/null
   tirx_end() {
     shopt -u failglob nullglob; tirx_running
-    if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
-    if [ $tirx_count != 0 ] && [ -p /dev/fd/2 ]; then printf '\ntirx-still-running %d\n' $tirx_count >&2; fi
+    if [ $tirx_count != 0 ]; then exec >&-; /bin/sleep .2; tirx_running; fi
+    if [ $tirx_count != 0 ]; then
+      local pipe=$(/bin/readlink /proc/1/fd/2 2>/dev/null)
+      if [[ $pipe == pipe:* && $tirx_pipes == *"$pipe"* ]]; then
+        printf '\ntirx-still-running %s %d\n' "$tirx_value" $tirx_count >&2
+      fi
+    fi
   }
-  trap '{ set +eufx; } 2>/dev/null; tirx_end' EXIT
+  trap '{ trap - DEBUG RETURN ERR; set +eufx; } 2>/dev/null; tirx_end' EXIT
 fi
 """
 
-STILL_RUNNING = re.compile(rb'\ntirx-still-running (\d+)\n')
 ENDED_TAIL = 4096  # the end of each stream in which take_ended looks for the line: the output kept may stop before it
 
 
-def take_ended(captured, totals, tails):
-    """The count that COMMAND_END printed at the end of a stream, taken out of the stream; None when there is none."""
+def take_ended(captured, totals, tails, value):
+    """The count that COMMAND_END printed with the command's value at the end of a stream, taken out of the stream; None
+    when there is none."""
     for name, tail in tails.items():  # both: `exec 2>&1` sends it to stdout
-        found = list(STILL_RUNNING.finditer(tail))
+        found = list(re.finditer(rb'\ntirx-still-running %b (\d+)\n' % value.encode(), tail))
         if found:
             start = totals[name] - len(tail) + found[-1].start()
             del captured[name][start:start + len(found[-1][0])]
@@ -1089,11 +1099,12 @@ class GpuChannel:
             self.poll(wait=1.0)
 
 
-def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None, count_ended=False):
+def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None, count_ended=None):
     """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
     limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch).
-    gpu: the workspace whose GPU-tool requests the command may send (GpuChannel), or None. count_ended: argv runs a shell
-    with COMMAND_END, whose count of the processes that ended with it becomes ended_processes."""
+    gpu: the workspace whose GPU-tool requests the command may send (GpuChannel), or None. count_ended: the value given to
+    argv's shell in COMMAND_END_VALUE, or None; the shell's count of the processes that ended with it (COMMAND_END)
+    becomes ended_processes."""
     # A regular temporary input file avoids deadlocks when source is larger
     # than a pipe buffer. It is never mounted into the candidate filesystem.
     import tempfile
@@ -1153,7 +1164,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
             if not timed_out:
                 watch.sample(final=True)
             cpu_limit_kills = watch.kills
-        ended_processes = take_ended(captured, totals, tails) if count_ended else None
+        ended_processes = take_ended(captured, totals, tails, count_ended) if count_ended else None
         return {'exit_code': proc.returncode, 'timed_out': timed_out, 'wall_seconds': round(ended - begun, 1),
                 **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
                 **({} if ended_processes is None else {'ended_processes': ended_processes}),
@@ -1409,7 +1420,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             if len(line) > 2_000_000:
                 raise RuntimeError('RPC request exceeds limit')
             request = json.loads(line)
-            method = request['method']
+            method, count_ended = request['method'], None
             if method == 'close':
                 break
             if method == 'gpu_response':
@@ -1427,8 +1438,9 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
+                count_ended = secrets.token_hex(8)
                 argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, 'BASH_ENV=' + COMMAND_END,
-                               '/bin/bash', '-c', request['command']], 16000
+                               f'{COMMAND_END_VALUE}={count_ended}', '/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
@@ -1453,7 +1465,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=seconds, limit=limit,
                              env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
                              gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None,
-                             count_ended=method == 'run')
+                             count_ended=count_ended)
             result['cpu_time_limit'] = cpu_seconds
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()

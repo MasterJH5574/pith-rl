@@ -808,6 +808,7 @@ class TaskMountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             end = Path(directory) / 'end.sh'
             end.write_text(enroot_worker.COMMAND_END_SOURCE)
+            shell = ['env', f'BASH_ENV={end}', f'{enroot_worker.COMMAND_END_VALUE}=5e', '/bin/bash', '-c']
             for command, code, out, errors, *ended in (
                     ('echo a; false', 1, 'a\n', ''), ('echo a; exit 7', 7, 'a\n', ''),
                     ('sleep 60 & echo a', 0, 'a\n', '', 1), ('sleep 60 & sleep 60 & exit 3', 3, '', '', 2),
@@ -819,6 +820,18 @@ class TaskMountTests(unittest.TestCase):
                     # A cut output keeps the count, and the line for it is not part of the output or its size.
                     ("sleep 60 & head -c 20000 /dev/zero | tr '\\0' x >&2", 0, '', 'x' * 16000, 1),
                     ("sleep 60 & head -c 15995 /dev/zero | tr '\\0' x >&2", 0, '', 'x' * 15995, 1),
+                    # A tee of the shell's stdout ends with the shell. One of its stderr gets no line, and there is no count.
+                    (f'exec > >(tee {directory}/1); echo a; exit 2', 2, 'a\n', ''),
+                    (f'exec > >(tee {directory}/2) 2>&1; echo a; sleep 60 & sleep .1', 0, 'a\n', ''),
+                    (f'exec 2> >(tee {directory}/3 >&2); echo a >&2; sleep .1', 0, '', 'a\n'),
+                    # What a command prints is not taken for the count, and the value for it is not in its environment.
+                    ("printf '\\ntirx-still-running 3\\n' >&2", 0, '', '\ntirx-still-running 3\n'),
+                    ("printf '\\ntirx-still-running %d\\n' 3 >&2; sleep 60 & true", 0, '', '\ntirx-still-running 3\n', 1),
+                    ('env | grep -c TIRX', 1, '0\n', ''),
+                    # The shell's own traps do not run for the count, and closed streams change nothing but the count.
+                    ("set -T; trap 'echo D >&2' ERR; sleep 60 & true", 0, '', '', 1),
+                    ("set -T; trap 'echo D' DEBUG; sleep 60 & exec 3>&1", 0, None, '', 1),
+                    ('exec 1>&-; sleep 60 & echo a >&2', 0, '', 'a\n', 1), ('exec 2>&-; sleep 60 & echo a', 0, 'a\n', ''),
                     # No count: the shell was replaced, or its stderr is a file, which gets no line either.
                     ('sleep 60 & exec echo a', 0, 'a\n', ''),
                     (f'exec 2> {directory}/log; sleep 60 & sleep .1', 0, '', ''), ('exec echo a', 0, 'a\n', ''),
@@ -827,19 +840,20 @@ class TaskMountTests(unittest.TestCase):
                     ("python3 -c 'import os; os.kill(os.getpid(), 9)'", 137, '', None)):
                 with self.subTest(command=command):
                     begun = time.monotonic()
-                    result = enroot_worker.execute([*own, 'env', f'BASH_ENV={end}', '/bin/bash', '-c', command], timeout=30,
-                                                   limit=16000, count_ended=True)
-                    self.assertEqual((result['exit_code'], result['stdout'].decode()), (code, out), result)
+                    result = enroot_worker.execute([*own, *shell, command], timeout=30, limit=16000, count_ended='5e')
+                    self.assertEqual(result['exit_code'], code, result)
+                    if out is not None:
+                        self.assertEqual(result['stdout'].decode(), out)
                     self.assertEqual(result.get('ended_processes'), ended[0] if ended else None)
                     self.assertEqual(result['truncated'], '20000' in command)
                     if errors is not None:
                         self.assertEqual(result['stderr'].decode(), errors)
                     self.assertLess(time.monotonic() - begun, 10)
                     self.assertAlmostEqual(result['wall_seconds'], time.monotonic() - begun, delta=1)
-            self.assertEqual((Path(directory) / 'log').read_bytes(), b'')
+            self.assertEqual([(Path(directory) / name).read_text() for name in ('log', '1', '2', '3')], ['', 'a\n', 'a\n', 'a\n'])
             # Stopped at the time limit, the shell counts nothing.
-            result = enroot_worker.execute([*own, 'env', f'BASH_ENV={end}', '/bin/bash', '-c', 'echo a; sleep 60 & sleep 61'],
-                                           timeout=1, limit=16000, count_ended=True)
+            result = enroot_worker.execute([*own, *shell, 'echo a; sleep 60 & sleep 61'], timeout=1, limit=16000,
+                                           count_ended='5e')
             self.assertEqual((result['timed_out'], result['stdout'], result['stderr']), (True, b'a\n', b''))
             self.assertNotIn('ended_processes', result)
 
