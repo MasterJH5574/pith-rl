@@ -9,8 +9,8 @@ program in two runs, the split of remote_executor's prepare_measure/measure_prep
   GPU device) whose runner imports its runtime without touching the GPU and reports ``ready``;
 - ``run_user`` (under the GPU lease) sends ``go``: the kernel is launched once with the model's
   inputs, then optionally timed or profiled, and the printed result and saved arrays come back.
-- ``compare_case`` (``cpu_only``, a --task-case request's only): the run sandbox makes the task's public
-  case before ``ready``, and this compares the launch's outputs with it after the lease.
+- ``compare_case`` (``cpu_only``, a --task-case request's only): ``compile_user`` makes the task's public
+  case after the compile (``_make_case``), and this compares the launch's outputs with it after the lease.
 
 Both sandboxes are kcoral's (remote_executor's layout): uid 65534, no network, read-only runtime,
 this request's private /work, prlimit on CPU time, address space and file size. A compile failure
@@ -37,9 +37,11 @@ TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'too
 TASK_CASE = 'public_case.py'
 CASE = '.case'                          # in the sandboxes' /work: the launch's outputs, for compare_case
 CASE_LIMIT = 512 * 1024**2
+TASK_CASE_VALUES = 'task-case.npz'      # beside the compiled kernel: run_kernel.TASK_CASE_VALUES
 UPLOADS = 'user'
 ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime; the model\'s files only'
 COMPILE_SECONDS = 120
+CASE_SECONDS = 120                      # making the task case (_make_case), apart from the compile's limits
 RUN_SECONDS = 90                        # wall clock, from go (or the tool's start)
 # Each process of a sandbox may use this much CPU time (prlimit, all its threads added; the launcher's imports
 # before go count): SIGXCPU at the first (exit 152), SIGKILL at the second. gpu_run.py's messages name both limits.
@@ -288,14 +290,56 @@ def _launch(trusted, files, args, *, gpu, timeout, artifacts=None, program=None,
     return result, box
 
 
+def _keep_compiled(box):
+    """A host directory with what the compile stage left in ``box``: the kernel and its description. The model's code ran in that sandbox, so only regular files are taken, through no link."""
+    import os
+    import pathlib
+    import shutil
+    import stat
+    import tempfile
+    kept = pathlib.Path(tempfile.mkdtemp(prefix='tirx-run-'))
+    try:
+        directory = os.open(box.workspace / '.compiled', os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            for name in ('kernel.so', 'kernel.json'):
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as source, open(kept / name, 'wb') as target:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise RuntimeError(f'the compile left no regular file {name}')
+                    shutil.copyfileobj(source, target, 1 << 20)
+                (kept / name).chmod(0o444)
+        finally:
+            os.close(directory)
+        return kept
+    except BaseException:
+        shutil.rmtree(kept, ignore_errors=True)
+        raise
+
+
+def _make_case(trusted, artifacts):
+    """Put the task case's values beside the compiled kernel, in a sandbox of its own: with its own limits, so that a
+    compile that ends within its limits is never stopped for our work. None, or the outcome when there are no values:
+    run_kernel's own refusal (exit 2), else step 'case' for a failure of ours, `too_long` when a limit stopped it."""
+    import shutil
+    result, box = _launch(trusted, {}, ['--stage', 'case', '--compiled', '/opt/artifacts', '--out', '/work/.compiled', '-',
+                                        '--task-case'], gpu=False, timeout=CASE_SECONDS, artifacts=artifacts)
+    try:
+        if result['exit_code'] == 0:
+            shutil.copyfile(box.workspace / '.compiled' / TASK_CASE_VALUES, artifacts / TASK_CASE_VALUES)
+            (artifacts / TASK_CASE_VALUES).chmod(0o444)
+            return None
+    finally:
+        box.close()
+    if result['exit_code'] == 2:
+        return {**result, 'step': 'run'}
+    return {**result, 'step': 'case', 'too_long': result['timed_out'] or result['exit_code'] in (-9, -24, 137, 152)}
+
+
 def compile_user(trusted, manifest, args):
     """cpu_only: compile the model's kernel without a GPU device, then start the run sandbox up to
     its `ready` (imports done, GPU untouched). Returns the handle for run_user."""
     import hashlib
-    import pathlib
-    import shutil
     import subprocess
-    import tempfile
     started = _time.monotonic()
     prepared = _Prepared()
     try:
@@ -309,14 +353,18 @@ def compile_user(trusted, manifest, args):
             if result['exit_code'] != 0:
                 prepared.result = prepared.compile
                 return prepared
-            prepared.artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-run-'))
-            for name in ('kernel.so', 'kernel.json'):
-                shutil.copyfile(box.workspace / '.compiled' / name, prepared.artifacts / name)
-                (prepared.artifacts / name).chmod(0o444)
+            prepared.artifacts = _keep_compiled(box)
             prepared.compile['kernel_sha256'] = hashlib.sha256((prepared.artifacts / 'kernel.so').read_bytes()).hexdigest()
         finally:
             box.close()
-        case = ['--out', '/work/' + CASE] if manifest.get('task_case') else []
+        case = []
+        if manifest.get('task_case'):
+            case = ['--out', '/work/' + CASE]
+            failed = _make_case(trusted, prepared.artifacts)
+            if failed is not None:
+                prepared.result = failed
+                prepared.close()
+                return prepared
         prepared.box, cmd, env = _command(trusted, files,
                                           ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *case, *args],
                                           gpu=True, artifacts=prepared.artifacts,
@@ -953,7 +1001,6 @@ def _run_kernel_application(trusted, files, application):
     import pathlib
     import shutil
     import sys
-    import tempfile
     argv = _application(application)
     if len(argv) < 2 or argv[0] != sys.executable or pathlib.PurePosixPath(argv[1]).name != 'run_kernel.py':
         return None, None, None
@@ -984,12 +1031,14 @@ def _run_kernel_application(trusted, files, application):
             return None, None, {**result, 'step': 'compile', 'returncode': result['exit_code'] or 1,
                                 'stdout': _tool_text(result['stdout'].encode()),
                                 'stderr': _tool_text(result['stderr'].encode())}
-        artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-run-'))
-        for name in ('kernel.so', 'kernel.json'):
-            shutil.copyfile(box.workspace / '.compiled' / name, artifacts / name)
-            (artifacts / name).chmod(0o444)
+        artifacts = _keep_compiled(box)
     finally:
         box.close()
+    failed = _make_case(trusted, artifacts) if '--task-case' in args else None
+    if failed is not None:
+        shutil.rmtree(artifacts, ignore_errors=True)
+        return None, None, {**failed, 'returncode': failed['exit_code'] or 1,
+                            'stdout': _tool_text(failed['stdout'].encode()), 'stderr': _tool_text(failed['stderr'].encode())}
     return [sys.executable, '/opt/trusted/run_kernel.py', '--stage', 'run', '--compiled', '/opt/artifacts',
             *args], artifacts, None
 

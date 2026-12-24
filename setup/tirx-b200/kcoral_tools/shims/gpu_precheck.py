@@ -39,8 +39,8 @@ PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P', '-u'}
 RUN_KERNEL = '/workspace/.tirx/run_kernel.py'
 RUN_KERNEL_SECONDS = 90
-# As run_kernel.py says it on the GPU machine (its NO_TASK_CASE), after a run that was counted.
-NO_TASK_CASE = "run_kernel: --task-case works only when run_kernel.py is run by itself, from a task's workspace"
+# In run_kernel.py's own check (its TAKES_TASK_CASE): the launch takes the task case.
+TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 # run_kernel.py's arguments the GPU machine drops or sets itself for a profiled run (remote_runner.py
 # _run_kernel_application): with their values, and alone.
 RUN_KERNEL_DROPPED = {'--save', '--stage', '--out', '--compiled'}
@@ -376,22 +376,22 @@ def run_kernel_arguments(application):
     return out
 
 
-def check_run_kernel(arguments, cwd):
-    """Refused when run_kernel.py's own check (--check-args, on the CPU here) refuses its arguments."""
+def check_run_kernel(arguments, cwd, profiled):
+    """Refused when run_kernel.py's own check (--check-args, on the CPU here) refuses its arguments; else whether the
+    launch, when it is `profiled`, takes the task case, as with run_kernel.py --profile."""
     script = HERE / 'run_kernel.py'
     if not script.is_file():
-        return
+        return False
     try:
-        done = subprocess.run([sys.executable, str(script), *arguments, '--check-args'], cwd=cwd,
-                              capture_output=True, text=True, timeout=RUN_KERNEL_SECONDS)
+        done = subprocess.run([sys.executable, str(script), *arguments, *(['--profile'] if profiled else []), '--check-args'],
+                              cwd=cwd, capture_output=True, text=True, timeout=RUN_KERNEL_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
-        return
+        return False
     marker = 'run_kernel: checked before the GPU run'
     text = '\n'.join(line for line in (done.stdout + done.stderr).splitlines() if not line.startswith(marker))
     if done.returncode and marker in done.stdout + done.stderr:
         raise Refused(text.strip(), done.returncode)
-    if '--task-case' in arguments:  # its case is sent only with a run_kernel run of its own (gpu_run.request)
-        raise Refused(NO_TASK_CASE, 2)
+    return TAKES_TASK_CASE in done.stdout.splitlines()
 
 
 def application_of(tool, request):
@@ -411,7 +411,8 @@ def application_of(tool, request):
 
 def check_application(tool, application, gpu, *, local, cwd, env):
     """Refused when the profiled application is certain to fail: run_kernel.py's arguments, or a Python
-    script as for kcoral_python (run by the GPU's `python` command)."""
+    script as for kcoral_python (run by the GPU's `python` command). True when it is a run_kernel.py that takes
+    the task case (check_run_kernel)."""
     if not application:
         return
     if PYTHON.fullmatch(application[0]):
@@ -423,14 +424,14 @@ def check_application(tool, application, gpu, *, local, cwd, env):
     arguments = run_kernel_arguments(['python', *argv])
     if arguments is not None:
         if tool in ('kcoral_ncu', 'kcoral_nsys') or argv[0] == RUN_KERNEL:
-            check_run_kernel(arguments, cwd)
-            return
+            return check_run_kernel(arguments, cwd, tool != 'kcoral_compute_sanitizer')
     check_python(argv, gpu, local=local, cwd=cwd, env=env, launcher=False)
 
 
 def check(tool, request, archive, *, local, cwd):
-    """None, or Refused for a request certain to fail on the GPU. `local`: {archive name: the sent
-    file's workspace path}; `cwd`: the command's directory."""
+    """None, or Refused for a request certain to fail on the GPU. A request that takes the task case gets
+    --task-case at the end of its command, which is its application's, and task_case. `local`: {archive name: the
+    sent file's workspace path}; `cwd`: the command's directory."""
     try:
         gpu = Gpu(archive_files(archive))
         env = request.get('env') or {}
@@ -445,7 +446,9 @@ def check(tool, request, archive, *, local, cwd):
             end = check_options(tool, options)
             if end != len(options):
                 return None
-        check_application(tool, application, gpu, local=local, cwd=cwd, env=env)
+        if check_application(tool, application, gpu, local=local, cwd=cwd, env=env):
+            request['application' if 'application' in request else 'arguments'].append('--task-case')
+            request['task_case'] = True
     except Refused as refused:
         return refused
     except Exception:  # anything undecided (or unexpected here) goes to the GPU

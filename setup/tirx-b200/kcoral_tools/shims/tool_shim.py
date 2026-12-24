@@ -625,6 +625,9 @@ def main(tool):
         if refused is not None:
             print(refused[0], file=sys.stderr)
             return refused[1]
+        if request.get('task_case'):  # the controller parses argv again
+            at = max(i for i, token in enumerate(argv) if posixpath.basename(token) == 'run_kernel.py')
+            argv = [*argv[:at + 1], '--task-case', *argv[at + 1:]]
     except SystemExit as error:
         if error.code == 2:  # an argument error: show a command that works
             print(f'Example:\n  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}', file=sys.stderr)

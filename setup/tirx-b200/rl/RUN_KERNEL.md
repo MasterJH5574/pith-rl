@@ -46,10 +46,19 @@ Torch, since the GPU sandbox has NumPy, Torch, TVM and tirx_kernels.
 `run_kernel.py --task-case` runs the kernel on the public case of `harness_check.py numsim`
 (`public_case.py`) without sending its inputs: the request uploads `public_case.py`, the task's oracle
 files (which the task's sandbox mounts under `/opt` already) and the task's entry
-(`gpu_run.case_files`). The run sandbox makes the inputs before `ready`; under the lease it launches,
-reads the outputs back and keeps the changed ones; `remote_runner.compare_case` (`cpu_only`) then
-compares them in a sandbox without the GPU. It uses no case of the GPU evaluation, whose cases come
+(`gpu_run.case_files`). After the compile, a sandbox of its own with its own limits (`cpu_only`,
+`remote_runner._make_case`) makes the inputs and keeps them in `task-case.npz` beside the compiled kernel; the run sandbox reads them before `ready`; under the lease it launches, reads the
+outputs back and keeps the changed ones; `remote_runner.compare_case` (`cpu_only`) then compares them in
+a sandbox without the GPU. It uses no case of the GPU evaluation, whose cases come
 from a secret seed, and records no candidate.
+
+A timed or profiled run (`--bench`, `--profile`, or run_kernel.py as the application of `kcoral_ncu`,
+`kcoral_nsys` or `kcoral_iket`) whose kernel has the task's parameters and which gives no inputs
+(`--inputs`, `--set`, `--raw`, `--fill`) runs as with `--task-case`: the check in the sandbox decides it
+(`run_kernel.times_task_case`) and adds the option to the request. Zeros misled: two MXFP8 quantization
+kernels timed at 10.9 and 6.9 us took 25.4 and 9.4 us in `evaluate`. Making the inputs takes about 1 to 5 s
+before the lease and the comparison 2 to 7 s after it (medians of recorded runs per task, 2026-12). When
+parameters were filled with a constant, the timing says so.
 
 ## Comparison with the harness tools
 
