@@ -1,0 +1,31 @@
+{
+  "name": "gqa_varlen_prefill",
+  "status": "cpu_only",
+  "summary": "Causal GQA prefill attention over 7 packed variable-length sequences (int32 offsets CU_SEQLENS [8]), head dimension 128: BF16 Q [2048, 32, 128] and K, V [2048, 8, 128] (query head h reads KV head h // 4), BF16 O.",
+  "entry": "gqa_varlen_prefill",
+  "parameters": ["Q", "K", "V", "CU_SEQLENS", "O"],
+  "prompt": "gqa-varlen-prefill.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gqa_varlen_prefill", "docs": "GQA_VARLEN_PREFILL.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gqa_varlen_prefill_reference.numsim_case (random), assessed by gqa_varlen_prefill_reference.assess"
+  },
+  "oracle": {
+    "module": "gqa_varlen_prefill_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "empty_sequences", "oldest_key_dominates", "newest_key_dominates", "uniform_mean", "head_scales", "future_key_spikes", "previous_sequence_spikes", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "gqa_varlen_prefill_reference.py"],
+  "default_shape": "n7_t2048_hq32_hkv8_d128",
+  "shapes": {
+    "n7_t2048_hq32_hkv8_d128": {
+      "task_id": "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1",
+      "prompt_fields": {},
+      "worker": "gqa_varlen_prefill_worker.py",
+      "reference": "gqa_varlen_prefill_reference.py",
+      "generated_files": {"gqa_varlen_prefill_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gqa_varlen_prefill_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

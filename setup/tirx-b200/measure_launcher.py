@@ -41,6 +41,8 @@ ENTRIES = {'probe_worker.py',
            'grouped_gemm_worker.py', 'gdn_verify_worker.py', 'gdn_prefill_worker.py',
            'kda_decode_worker.py', 'kda_prefill_worker.py',
            'mxfp8_gemm_worker.py', 'nvfp4_gemm_worker.py',
+           'mla_decode_worker.py',
+           'gqa_varlen_prefill_worker.py',
            'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
            'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
            'mxfp8_quantize_t512_d14336_worker.py'}
