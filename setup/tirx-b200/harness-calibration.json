@@ -1276,6 +1276,34 @@
         "cupti",
         "cupti"
       ]
+    },
+    "top_k_varlen_fp32_b200_64_65536_k2048_v1": {
+      "reference_ms": 0.038528,
+      "reference_from": "library",
+      "control_ms": 0.056128,
+      "pytorch_ms": 0.3715355,
+      "pytorch_range_ms": [
+        0.2849435,
+        0.392463
+      ],
+      "requests": 9,
+      "worker": "top_k_varlen_worker.py",
+      "worker_sha256": "a55a34535e8e134abb204520b9ff894d08cc7c0b95ba567257685bbcde8ca17f",
+      "reference_sha256": "f8cae3c4e389b697dd04eb5f1ed12b8359464c9a8087520b91989ad142baba29",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ],
+      "library_ms": 0.038528,
+      "library": {
+        "name": "FlashInfer top_k_ragged_transform (deterministic, ties small)",
+        "version": "v0.6.18",
+        "sha256": "2d16fcbcc08ccabfc7f535dccacd446dcbe37ab3cfd18a8a95a51dddcab5deb3"
+      }
     }
   },
   "pending": {
@@ -1293,11 +1321,6 @@
       "worker": "gemm_bf16_fp8_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_fp8 (control rl/controls/gemm_bf16_fp8.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "top_k_varlen_fp32_b200_64_65536_k2048_v1": {
-      "worker": "top_k_varlen_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh top_k_varlen (control rl/controls/top_k_varlen.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     },
     "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1": {
       "worker": "paged_gqa_decode_fp8kv_worker.py",

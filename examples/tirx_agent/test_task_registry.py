@@ -441,7 +441,7 @@ class RegistryRefusalTests(unittest.TestCase):
                           'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
                           'mxfp8_gemm', 'nvfp4_gemm', 'gqa_varlen_prefill', 'mla_decode', 'moe_routing',
-                          'top_k_top_p', 'grouped_mxfp8_gemm', 'rope_kv_append'])
+                          'top_k_top_p', 'grouped_mxfp8_gemm', 'rope_kv_append', 'top_k_varlen'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

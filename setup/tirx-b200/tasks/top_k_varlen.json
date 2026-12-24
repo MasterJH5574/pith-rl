@@ -1,6 +1,6 @@
 {
   "name": "top_k_varlen",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Top-k of 2048 over rows of different lengths: FP32 SCORES [64, 65536] with int32 SEQ_LEN [64]; int32 OUT [64, 2048] holds the positions of the largest scores in increasing order, then -1, all exact.",
   "entry": "top_k_varlen",
   "parameters": ["SCORES", "SEQ_LEN", "OUT"],

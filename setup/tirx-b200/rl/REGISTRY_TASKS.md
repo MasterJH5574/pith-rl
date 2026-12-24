@@ -444,11 +444,16 @@ Step 4 does not apply; step 5 remains.
   same wrong kernels, less those about block scales and nibbles.
 - The control is `gemm_bf16_nvfp4`'s with another decoder. It passes NumSim on every case, synccheck and racecheck.
 
-Top-k over rows of different lengths (`top_k_varlen`, `top_k_varlen_fp32_b200_64_65536_k2048_v1`, December 24,
-`cpu_only`): the 2048 largest of up to 65536 FP32 scores in each of 64 rows, as a sparse attention selects its keys
-(FlashInfer's `top_k_varlen`). Step 4 does not apply; step 5 remains.
+Top-k over rows of different lengths (`top_k_varlen`, `top_k_varlen_fp32_b200_64_65536_k2048_v1`, active
+December 24): the 2048 largest of up to 65536 FP32 scores in each of 64 rows, as a sparse attention selects its keys
+(FlashInfer's `top_k_varlen`). Step 4 does not apply.
+- Calibration (steps 5501454.920 and .946): nine correct requests each. The reference is FlashInfer v0.6.18's
+  `top_k_ragged_transform` at 38.5 µs, correct on all ten cases in every request. The control takes 56.1 µs. Compiled
+  PyTorch takes 372 µs, but between 285 and 392 µs from one request to the next. The kernel that reads one score past
+  each row's length was rejected.
 - OUT holds positions in increasing order and then -1, and equal scores go to the lower position, so the answer is
-  unique and compared exactly. FlashInfer returns the same set in any order, which a checker could only compare as a set.
+  unique and compared exactly. FlashInfer gives the same answer in its deterministic mode with ties to the smaller
+  position; otherwise it may return the set in any order.
 - What follows a row's scores is left over from earlier use: finite, mostly larger than the scores.
 - A row of 256 KB does not fit in the shared memory of one CTA, and a kernel writes only its last parameter, so there
   is no global scratch space. The control finds the 2048th largest score with three rounds of histograms, then places the

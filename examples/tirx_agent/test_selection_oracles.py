@@ -405,6 +405,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
 
 class TopKVarlenTests(SelectionContract, unittest.TestCase):
     TASK = 'top_k_varlen'
+    ACTIVE = True
     REJECTED = {
         'length_ignored': ({'length': lambda n: np.full_like(n, 65536)}, ['random_lengths', 'boundary_lengths', 'timed_lengths']),
         'one_score_past_the_length': ({'length': lambda n: np.minimum(n + 1, 65536)}, ['random_lengths', 'boundary_lengths']),
