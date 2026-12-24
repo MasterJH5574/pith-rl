@@ -24,8 +24,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them. An
                        ml_dtypes bfloat16 array, which np.savez stores as raw 2-byte elements (|V2), is
                        read back as bfloat16 values.
-  --fill VALUE         value of every parameter not set (default 0; e.g. nan shows unwritten elements).
-                       A hexadecimal number is a value too, not bits: 0x33 is 51.
+  --fill VALUE         value of every element of every parameter not set, integer inputs such as lengths and
+                       indices included (default 0; e.g. nan shows unwritten elements). A hexadecimal
+                       number is a value too, not bits: 0x33 is 51.
   --raw NAME           pass NAME's array as raw bits (its itemsize must match the parameter's dtype)
                        instead of converting its values to the parameter's dtype.
   What to show (outputs are the parameters whose contents the kernel changed):
@@ -177,6 +178,24 @@ def filled(params, values, fill):
             groups.setdefault('0' if whole and not np.isfinite(fill) else f'{fill:g}', []).append(name)
     return ''.join(f' {", ".join(names[:-1])}{" and " if names[1:] else ""}{names[-1]} '
                    f'{"were" if names[1:] else "was"} filled with {value}.' for value, names in groups.items())
+
+
+UNIFORM = '  the kernel left the integer parameter{s} {names} unchanged; every element is {value}{given}'
+
+
+def uniform_integers(params, values, bound, changed, given):
+    """UNIFORM, a line for each value in the arrays the kernel ran on (bound), for the int32-like tensors that no input gave
+    and the kernel left as they were, else None. Lengths filled with 1 are offsets that make every sequence empty: a GDN
+    prefill episode took the 9 us of such a launch for its kernel."""
+    groups = {}
+    for name, shape, dtype in params:
+        if shape and 0 not in shape and name not in values and name not in changed and re.fullmatch(r'u?int(16|32|64)', dtype):
+            # One number that the type does not hold can become two: NumPy converts an array's tail apart from the rest.
+            array = from_storage(shape, dtype, bound[name]).reshape(-1)
+            found = [*array[:1], *sorted(set(array[array != array[:1]].tolist()))]
+            groups.setdefault(' or '.join(map(str, map(int, found))), []).append(f'{name} ({dtype})')
+    return '\n'.join(UNIFORM.format(s='s' if names[1:] else '', names=', '.join(names), value=value, given=f' (--fill {given})')
+                     for value, names in groups.items()) or None
 
 
 def _numpy():
@@ -462,7 +481,8 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
     inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
     raw: names whose arrays are passed as raw bits. ctas: flattened CTA ids to simulate (default all).
     checks: also run synccheck and racecheck. report: a dict that receives details of the run, among them
-    `before`, before_launch of the expressions. starting: called once the inputs and the kernel are ready.
+    `before`, before_launch of the expressions, and `bound`, the arrays the kernel ran on. starting: called once the
+    inputs and the kernel are ready.
     """
     np = _numpy()
     report = {} if report is None else report
@@ -489,7 +509,7 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
         bound[name] = to_storage(name, shape, dtype, value, name in raw and name in inputs)
     report['parameters'] = [(name, shape, dtype, 'given' if name in inputs else f'fill {fill}')
                             for name, shape, dtype in params]
-    report['before'] = before_launch(expressions, params, inputs, fill, raw)
+    report['before'], report['bound'] = before_launch(expressions, params, inputs, fill, raw), bound
     # NumSim may write into the bound arrays themselves; keep the initial bytes to tell outputs apart.
     initial = {name: value.tobytes() for name, value in bound.items() if isinstance(value, np.ndarray)}
     simulated = lowered(path, func, entry, names)
@@ -1125,6 +1145,9 @@ def gpu_stage(options, entry, params, host, values, printer):
         source = 'task case' if options.task_case else 'given' if name in values else f'fill {options.fill}'
         kind = 'scalar' if shape is None else ('output (changed)' if name in changed else 'unchanged')
         printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
+    uniform = None if options.task_case else uniform_integers(params, values, host, changed, options.fill)
+    if uniform:
+        printer.add(uniform)
     return executable, args, after, changed
 
 
@@ -2132,6 +2155,10 @@ def main(argv=None, stdout=None):
                 source = 'task case' if options.task_case else source
                 kind = 'scalar' if shape is None else ('output (changed)' if name in report['changed'] else 'unchanged')
                 printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
+            uniform = None if options.task_case else uniform_integers(
+                [(name, shape, dtype) for name, shape, dtype, _ in report['parameters']], values, report['bound'], report['changed'], options.fill)
+            if uniform:
+                printer.add(uniform)
             diagnostics = report.get('diagnostics', [])
             for item in diagnostics[:3]:
                 text = item.get('message', item) if isinstance(item, dict) else item

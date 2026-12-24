@@ -46,11 +46,11 @@ NOTE = ('In this workspace: the server is implicit (no --remote). The tool works
 EXAMPLES = {
     'kcoral_python': '--send /workspace/kernel.py --send /workspace/test.py -- test.py',
     'kcoral_ncu': ('--send /workspace/kernel.py -o /workspace/profile.ncu-rep -f -- '
-                   'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+                   'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --task-case'),
     'kcoral_nsys': ('--send /workspace/kernel.py -o /workspace/profile.nsys-rep -f -- '
-                    'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+                    'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --task-case'),
     'kcoral_compute_sanitizer': ('--send /workspace/kernel.py -- --tool memcheck '
-                                 'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+                                 'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --task-case'),
     'kcoral_iket': '--send /workspace/test.py --output-dir /workspace/iket -- profile -- python test.py',
 }
 WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of a run_command, with at most '

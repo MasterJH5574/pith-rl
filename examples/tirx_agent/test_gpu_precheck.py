@@ -264,7 +264,7 @@ class SentPathTest(unittest.TestCase):
         code, output, request = self.ws.prepare('kcoral_compute_sanitizer', *example)
         self.assertEqual(code, 0, output)
         self.assertEqual((request['arguments'], request['notes']),
-                         (['--tool', 'memcheck', 'python', '/workspace/.tirx/run_kernel.py', kernel, '--fill', '1'], []))
+                         (['--tool', 'memcheck', 'python', '/workspace/.tirx/run_kernel.py', kernel, '--task-case'], []))
         self.assertEqual(self.ws.names(), ['kernel.py'])
 
     def test_the_controller_maps_as_the_shim_does(self):
