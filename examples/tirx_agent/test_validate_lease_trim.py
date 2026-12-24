@@ -48,6 +48,10 @@ class ValidateTests(unittest.TestCase):
             sent.append((name, compare, self.script.SHORT in runner.module))
             if name == 'slow-after' and sent.count(sent[-1]) == 1:
                 raise RuntimeError('an outage')
+            if name in self.script.FAULTS:
+                fail = lambda state: {'ok': state not in self.script.BOTH_FAIL, 'seconds': 1}
+                lines = [json.dumps({'state': state, 'quick': fail(state), 'full': fail(state)}) for state, *_ in self.script.FAULTS[name]]
+                return {'returncode': 0, 'stdout': '\n'.join(lines) + '\n', 'stderr': ''}, {'status': 'COMPLETED'}
             limit = name.startswith('time-limit')
             end = {'exit_code': None if limit else 0, 'timed_out': limit, 'stdout': '' if limit else text, 'stderr': '',
                    'step': 'run'}
@@ -56,15 +60,36 @@ class ValidateTests(unittest.TestCase):
         self.addCleanup(setattr, gpu_run, 'shown_later', original)
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(gpu_run.GpuRunner, 'execute', execute), \
                 mock.patch.dict(os.environ, {'TIRX_KCORAL_URL': 'http://127.0.0.1:1'}), \
-                mock.patch.object(self.script, 'FAULTS', {}), contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(asyncio.run(self.script.send(Path(directory))), 3)
+            self.assertIn('NOT DONE slow-after: ', printed.getvalue())
+            self.assertIn('an outage', printed.getvalue())
             gpu_run.shown_later = original
             self.assertEqual(asyncio.run(self.script.send(Path(directory))), 0)
             summary = json.loads(Path(directory, 'summary.json').read_text())
         self.assertEqual((summary['missing'], summary['same_text']), ([], True))
-        self.assertEqual(len(sent), 11)  # the lost request alone was sent again
+        self.assertTrue(summary['faults_caught'], summary)
+        self.assertEqual(len(sent), 13)  # the lost request alone was sent again
         for name, compare, short in sent:
             self.assertEqual((compare, short), (name.endswith('-after'), name.startswith('time-limit')), name)
+
+    def test_a_dry_run_fails_when_a_request_is_not_built(self):
+        try:
+            from examples.tirx_agent import gpu_run
+        except ImportError as error:
+            self.skipTest(str(error))
+        self.addCleanup(setattr, gpu_run, 'shown_later', gpu_run.shown_later)
+        decide, refuse = gpu_run.shown_later, mock.Mock(side_effect=RuntimeError('closed port'))
+        for broken, code in ((False, 0), (True, 1)):
+            gpu_run.shown_later = decide
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(gpu_run.GpuRunner, 'execute', refuse), \
+                    mock.patch.dict(os.environ, {'TIRX_KCORAL_URL': 'http://127.0.0.1:1'}), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed, \
+                    mock.patch.object(gpu_run.GpuRunner, 'tool_request', side_effect=ValueError('not built')) if broken \
+                    else contextlib.nullcontext():
+                self.assertEqual(self.script.main(['--dry', directory]), code, printed.getvalue())
+                self.assertIn(f'"built": {10 if broken else 12}', printed.getvalue())
 
 
 if __name__ == '__main__':

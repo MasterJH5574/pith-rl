@@ -7,9 +7,10 @@
   other, on a healthy GPU and under faults that end by themselves. The quick check must never pass where the full one
   fails, and both must fail without a device and without free memory.
 
-usage: TIRX_KCORAL_URL=... TIRX_RL_RUNTIME=... validate_lease_trim.py OUTPUT_DIR
+usage: TIRX_KCORAL_URL=... TIRX_RL_RUNTIME=... validate_lease_trim.py [--dry] OUTPUT_DIR
 Each request leaves OUTPUT_DIR/done/NAME.json, and one that has it is not sent again: after an outage the same command goes
 on. OUTPUT_DIR/summary.json has the result; exit status 0 when all is as required, 3 when requests are left, else 1.
+--dry: exit status 0 when the program of every request was built, whatever became of it (for a closed port).
 """
 import asyncio
 import ctypes
@@ -172,7 +173,7 @@ def fault_problem(states):
     return None
 
 
-async def send(output):
+async def send(output, dry=False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parent)]
     from examples.tirx_agent import gpu_run
     from probe_gpu_run import fake_workspace
@@ -183,8 +184,14 @@ async def send(output):
     under, decide = threading.local(), gpu_run.shown_later
     gpu_run.shown_later = lambda args: not getattr(under, 'lease', False) and decide(args)
 
+    built = set()
+
     class Runner(gpu_run.GpuRunner):
         lease = False
+
+        def execute(self, *args, **kwargs):
+            built.add(self.directory.name)
+            return super().execute(*args, **kwargs)
 
         def request(self, *args):  # in a thread of its own
             under.lease = self.lease
@@ -210,7 +217,7 @@ async def send(output):
         path = '/workspace/k.py'
         result, writes = await runner._run([path, *CASES[name]], {path: kernel}, path, None, gpu_run.DEFAULT_SAVE)
         ran = record(directory)
-        return ran and {'output': result['output'], 'exit_code': result['exit_code'], 'arrays': arrays(writes),
+        return result['output'], ran and {'output': result['output'], 'exit_code': result['exit_code'], 'arrays': arrays(writes),
                         'lease_ms': ran['service'].get('lease_held_ms'), 'shown': ran['envelope'].get('shown', False)}
 
     async def fault_request(name):
@@ -222,25 +229,28 @@ async def send(output):
             result = await env.run('python /workspace/.tirx/kcoral_python.py --send /workspace/faults.py -- faults.py '
                                    f'--inside {name}')
         states = [json.loads(line) for line in result['output'].splitlines() if line.startswith('{"state"')]
-        return {'states': {s.pop('state'): s for s in states}, 'output': result['output']} if states else None
+        return result['output'], {'states': {s.pop('state'): s for s in states}, 'output': result['output']} if states else None
 
     async def once(name, call):
         path = done / f'{name}.json'
         if path.exists():
             return
         try:
-            found = await call
+            said, found = await call
         except Exception as error:
-            found = print('ERROR', name, f'{type(error).__name__}: {error}', flush=True)
+            said, found = f'{type(error).__name__}: {error}', None
         if found:
             part = path.with_suffix('.part')
             part.write_text(json.dumps(found, indent=1))
             part.rename(path)
-        print('done' if found else 'NOT DONE', name, flush=True)
+        print(f'done {name}' if found else f'NOT DONE {name}: {said.strip()[-1500:]}', flush=True)
     wanted = {f'{name}-{side}': (text, name, side) for name in CASES for side in ('under', 'after')}
     wanted.update({name: (fault_request, name) for name in FAULTS})
     left = {name: call for name, call in wanted.items() if not (done / f'{name}.json').exists()}
     await asyncio.gather(*(once(name, function(*args)) for name, (function, *args) in left.items()))
+    if dry:
+        print(json.dumps({'built': len(built), 'not_built': sorted(set(left) - built)}))
+        return 0 if set(left) == built and len(built) == 2 * len(CASES) + len(FAULTS) else 1
     found = {name: json.loads((done / f'{name}.json').read_text()) for name in wanted if (done / f'{name}.json').exists()}
     missing = sorted(set(wanted) - set(found))
     summary = {'missing': missing, 'text': {}, 'lease_ms': {}}
@@ -267,9 +277,10 @@ def main(argv):
         return fault(argv[1], int(argv[2]))
     if argv[:1] == ['--inside']:
         return faults(argv[1])
-    if len(argv) != 1:
+    dry = argv[:1] == ['--dry']
+    if len(argv) != 1 + dry:
         raise SystemExit(__doc__)
-    return asyncio.run(send(Path(argv[0]).resolve()))
+    return asyncio.run(send(Path(argv[-1]).resolve(), dry))
 
 
 if __name__ == '__main__':
