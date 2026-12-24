@@ -14,7 +14,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "nvfp4_gemm_reference.numsim_case (random), assessed by nvfp4_gemm_reference.assess"
+    "numsim": "nvfp4_gemm_reference.numsim_case (mixed), assessed by nvfp4_gemm_reference.assess"
   },
   "oracle": {
     "module": "nvfp4_gemm_reference.py",

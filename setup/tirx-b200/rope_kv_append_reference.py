@@ -151,8 +151,11 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the random case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The timed lengths, but one sequence in the middle and the last
+    one get no new token: K_NEW and V_NEW end in padding."""
+    new = np.where(np.isin(np.arange(B), (3, B - 1)), 0, TIMED_NEW)
+    return 'mixed', _case(np.random.default_rng(0), new, TIMED_POS)
 
 
 def assess(before, after, expected):

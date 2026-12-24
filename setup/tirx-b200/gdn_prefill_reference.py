@@ -40,7 +40,7 @@ Cases contain finite inputs without subnormals.
 """
 import numpy as np
 
-from oracle_common import BF16, MIN_NORMAL, bf16_ulp, finite, same_bits, token_spikes
+from oracle_common import BF16, MIN_NORMAL, bf16_ulp, finite, mixed_gated_prefill, same_bits, token_spikes
 
 NS, H, D = 3, 16, 128
 LENGTHS = (1000, 2048, 1048)
@@ -257,8 +257,10 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the first (harness-distribution random) case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The random case with tokens of extreme q, k, a and b, and a
+    repeated key, in every 16 (oracle_common.mixed_gated_prefill)."""
+    return 'mixed', mixed_gated_prefill(next(cases(0))[1])
 
 
 def assess(before, after, expected):

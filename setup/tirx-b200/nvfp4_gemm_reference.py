@@ -153,7 +153,14 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The random case with a quarter of the rows of A under E4M3
+    subnormal scales; these and a quarter of B's rows hold no negative code, so their sums do not cancel."""
+    inputs = {name: x.copy() for name, x in next(cases(0))[1].items()}
+    inputs['SFA'][1::4] = _scales(np.random.default_rng(0), M // 4, 1, 7)
+    inputs['A'][1::4] &= 0xFF ^ SIGNS
+    inputs['B'][1::4] &= 0xFF ^ SIGNS
+    return 'mixed', inputs
 
 
 def torch_reference(A, SFA, GA, B, SFB, GB, D):

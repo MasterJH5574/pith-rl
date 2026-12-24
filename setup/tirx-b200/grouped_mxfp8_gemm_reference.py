@@ -186,7 +186,12 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random_groups')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The random groups, but group 1 is empty, with E4M3 subnormal rows
+    and row scales far apart (block_scaled_gemm.mixed_mxfp8)."""
+    inputs = common.mixed_mxfp8(next(cases(0))[1])
+    inputs['M_INDPTR'] = inputs['M_INDPTR'][[0, 1, 1, 3, 4]]
+    return 'mixed', inputs
 
 
 def torch_reference(A, SFA, B, SFB, M_INDPTR, D):

@@ -107,8 +107,16 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: one deterministic case with distinct rows and padding canaries."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'unit_offset_weight')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The weights of unit_offset_weight; a quarter of the rows has a
+    mean square near EPS, another quarter one dominant element."""
+    rng = np.random.default_rng(0)
+    x, r, w = rng.normal(size=(T, D)), rng.normal(size=(T, D)), rng.normal(size=D) * 0.1
+    w[::3], w[1::3] = -1.0, 0.0
+    x[1::4] *= 1e-3
+    r[1::4] *= 1e-3
+    x[np.arange(2, T, 4), rng.integers(0, D, size=T // 4)] = 3e4
+    return 'mixed', _state(x, r, w, rng)
 
 
 def _accepted_residual(actual, expected, key):

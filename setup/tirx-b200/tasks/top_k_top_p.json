@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "top_k_top_p", "docs": "TOP_K_TOP_P.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "top_k_top_p_reference.numsim_case (random), assessed by top_k_top_p_reference.assess"
+    "numsim": "top_k_top_p_reference.numsim_case (mixed), assessed by top_k_top_p_reference.assess"
   },
   "oracle": {
     "module": "top_k_top_p_reference.py",

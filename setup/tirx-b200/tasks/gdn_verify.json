@@ -15,7 +15,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gdn_verify_reference.numsim_case (random), assessed by gdn_verify_reference.assess"
+    "numsim": "gdn_verify_reference.numsim_case (mixed), assessed by gdn_verify_reference.assess"
   },
   "oracle": {
     "module": "gdn_verify_reference.py",

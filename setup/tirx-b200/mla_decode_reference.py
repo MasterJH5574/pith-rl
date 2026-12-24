@@ -168,8 +168,14 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the first (random) case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Lengths at the bounds and page edges; positive, negative, peaked
+    and plain scores by head (attention_oracle.mixed_queries), in every second sequence without the keys' offset."""
+    rng = np.random.default_rng(0)
+    normal = lambda *dims: rng.standard_normal(size=dims, dtype='float32')
+    newest = lambda n: (np.arange(n) == n - 1)[:, None]
+    return 'mixed', _case(rng, EXTREME_LENGTHS, ao.mixed_queries(normal(B, H, D)),
+                          lambda b, n: b % 2 * (2 + 0.2 * newest(n)) + normal(n, D))
 
 
 def assess(before, after, expected):

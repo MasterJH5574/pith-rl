@@ -60,3 +60,19 @@ def draw(rng, pool, shape):
     values for a GEMM case, at a fraction of the cost."""
     index = {1 << 8: 'uint8', 1 << 16: 'uint16'}[len(pool)]
     return pool[rng.integers(0, len(pool), size=shape, dtype=index)]
+
+
+def mixed_mxfp8(inputs):
+    """The inputs of an MXFP8 GEMM task with a quarter of the rows of A and of B in E4M3 subnormal codes and
+    positive codes only, and each row's scales moved by 2^-20, 1 or 2^24, for a case that must fail the usual
+    mistakes alone."""
+    rng = np.random.default_rng(0)
+    a, b = inputs['A'].copy(), inputs['B'].copy()
+    a[1::4] &= 0x07
+    b[..., 1::4, :] &= 0x7F
+    scales = {}
+    for name in ('SFA', 'SFB'):
+        code = inputs[name].astype('int64')
+        code += rng.choice([-20, 0, 24], size=(*code.shape[:-1], 1))
+        scales[name] = np.clip(code, 127 - 30, 127 + 30).astype('uint8')
+    return {**inputs, 'A': a, 'B': b, **scales}

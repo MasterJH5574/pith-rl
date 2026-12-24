@@ -13,7 +13,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gemv_decode_reference.numsim_case (random_1), assessed by gemv_decode_reference.assess"
+    "numsim": "gemv_decode_reference.numsim_case (mixed), assessed by gemv_decode_reference.assess"
   },
   "oracle": {
     "module": "gemv_decode_reference.py",
@@ -66,7 +66,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "gemv_decode_m16_n4096_k14336_reference.numsim_case (random_1), assessed by gemv_decode_m16_n4096_k14336_reference.assess"
+        "numsim": "gemv_decode_m16_n4096_k14336_reference.numsim_case (mixed), assessed by gemv_decode_m16_n4096_k14336_reference.assess"
       }
     }
   },

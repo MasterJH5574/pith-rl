@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "grouped_gemm", "docs": "GROUPED_GEMM.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "grouped_gemm_reference.numsim_case (random_groups), assessed by grouped_gemm_reference.assess"
+    "numsim": "grouped_gemm_reference.numsim_case (mixed), assessed by grouped_gemm_reference.assess"
   },
   "oracle": {
     "module": "grouped_gemm_reference.py",

@@ -146,7 +146,13 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'block_magnitudes')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Blocks of magnitudes from 2^-126 (scale 0, subnormal elements) to
+    2^100, one in 16 all zero."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(T, SCALES, BLOCK)) * np.ldexp(1.0, rng.integers(-126, 100, size=(T, SCALES, 1)))
+    x[rng.integers(0, 16, size=(T, SCALES)) == 0] = 0
+    return 'mixed', {'X': _bf16(x.reshape(T, D))}
 
 
 def torch_reference(X, Q):

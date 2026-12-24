@@ -19,7 +19,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gdn_decode_reference.numsim_case (random), assessed by gdn_decode_reference.assess"
+    "numsim": "gdn_decode_reference.numsim_case (mixed), assessed by gdn_decode_reference.assess"
   },
   "oracle": {
     "module": "gdn_decode_reference.py",

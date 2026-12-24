@@ -16,7 +16,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "add_rmsnorm_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_reference.assess"
+    "numsim": "add_rmsnorm_reference.numsim_case (mixed), assessed by add_rmsnorm_reference.assess"
   },
   "oracle": {
     "module": "add_rmsnorm_reference.py",
@@ -69,7 +69,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "add_rmsnorm_t768_d7168_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_t768_d7168_reference.assess"
+        "numsim": "add_rmsnorm_t768_d7168_reference.numsim_case (mixed), assessed by add_rmsnorm_t768_d7168_reference.assess"
       }
     }
   },

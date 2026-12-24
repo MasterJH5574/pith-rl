@@ -151,8 +151,15 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the random case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Tokens with ties between experts and between groups, tokens with
+    probabilities around 3e-4, and normal ones; the bias makes every score negative."""
+    rng = np.random.default_rng(0)
+
+    def draw(n):
+        kind, x = rng.integers(0, 4, size=(n, 1)), rng.normal(size=(n, E))
+        return np.where(kind == 0, rng.integers(-2, 3, size=(n, E)) * 0.75, np.where(kind == 1, x - 8, x * 2))
+    return 'mixed', _case(rng.integers(0, 2, size=E) / 32 - 2.5, draw)
 
 
 def assess(before, after, expected):

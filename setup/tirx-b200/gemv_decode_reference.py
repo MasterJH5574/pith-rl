@@ -16,7 +16,7 @@ against an exact float64 reference, and bit-exact bf16(ref) wherever every FP32 
 exact.
 """
 from gemm_mlp_reference import (FACTOR, GAMMA_K, TOLERANCE, UNIT, allowed_error, assess, bf16_gemm_cases,  # noqa: F401
-                                reference)
+                                mixed_case, reference)
 from oracle_common import bf16_nan
 
 M, N, K = 16, 16384, 4096
@@ -38,7 +38,7 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random_1')
+    return 'mixed', mixed_case(M, N, K)
 
 
 def torch_reference(A, B, C):
