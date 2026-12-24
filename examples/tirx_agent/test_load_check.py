@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from . import enroot_worker
+from . import enroot_worker, task_registry
 from .checked_evaluator import CheckedEvaluator
 from .environment import SandboxInfrastructureError
 
@@ -46,10 +46,9 @@ class ScriptTests(unittest.TestCase):
             root = Path(directory)
             (root / 'harness_check.py').write_text(harness)
             shutil.copy(BASE / 'cpu_gate.py', root)
-            text = (BASE / 'load_check.py').read_text()
-            self.assertEqual(text.count("sys.path[0] = '/opt'"), 1)
-            done = subprocess.run([sys.executable, '-c', text.replace("'/opt'", repr(directory))], input=source, text=True,
-                                  capture_output=True, timeout=60)
+            shutil.copy(BASE / 'load_check.py', root)
+            done = subprocess.run([sys.executable, str(root / 'load_check.py')], input=source, text=True,
+                                  capture_output=True, timeout=60, cwd='/')
             gate = None
             if done.returncode == 0 and done.stdout != '{}\n':
                 gate = subprocess.run([sys.executable, '-c', f'import sys, json; sys.path[0] = {directory!r}; import cpu_gate; '
@@ -134,6 +133,13 @@ class SandboxTests(unittest.IsolatedAsyncioTestCase):
     def test_its_limits(self):
         self.assertEqual(enroot_worker.REQUEST_SECONDS, {'artifact': 60, 'load_check': 90})
         self.assertEqual(enroot_worker.cpu_time_limit('load_check', 90, 4), 90)
+
+    def test_it_runs_the_pinned_copy_and_nothing_without_one(self):
+        self.assertIn(enroot_worker.LOAD_CHECK_ARGV[-1], task_registry.gate_file_pins())
+        self.assertEqual(subprocess.run(enroot_worker.NO_LOAD_CHECK_ARGV, capture_output=True).stdout, b'{}\n')
+        source = Path(enroot_worker.__file__).read_text()
+        self.assertIn('argv = LOAD_CHECK_ARGV if LOAD_CHECK_ARGV[-1] in spec_files else NO_LOAD_CHECK_ARGV', source)
+        self.assertNotIn('load_check.py\').read', source)  # no request reads the checkout
 
 
 if __name__ == '__main__':

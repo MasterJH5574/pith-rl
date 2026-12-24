@@ -59,5 +59,4 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.path[0] = '/opt'
     main()

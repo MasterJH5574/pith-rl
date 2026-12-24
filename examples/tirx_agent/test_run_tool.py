@@ -1260,13 +1260,18 @@ class LimitTest(unittest.TestCase):
     def test_a_stopped_compile_does_not_read_as_a_hung_kernel(self):
         import types
         from .gpu_run import GpuRunner
-        text = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
-                'kernel was not launched. This says nothing about whether the kernel is correct: evaluate compiles it with a '
-                'longer limit (600 s of CPU time). Time in the queue is not counted.')
+        start = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
+                 'kernel was not launched. This says nothing about whether the kernel is correct. ')
+        text = (start + "evaluate compiles the task's kernel, once its CPU checks have passed, with a longer limit: at "
+                'least 600 s of CPU time. Time in the queue is not counted.')
         for end in ({'exit_code': 152}, {'exit_code': None, 'timed_out': True}):
             shown, code = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
                                              {'status': 'COMPLETED'}, 1)
             self.assertEqual((shown.split('\n', 1)[1], code), ('run_kernel: ' + text, 1))
+            for entry in (['--entry', 'probe'], ['--entry=probe']):  # a test kernel, which evaluate does not compile
+                shown, _ = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
+                                              {'status': 'COMPLETED'}, 1, ['probe.py', *entry])
+                self.assertEqual(shown.split('\n', 1)[1], 'run_kernel: ' + start + 'Time in the queue is not counted.')
         self.assertIn('kcoral_compute_sanitizer: ' + text, self.tool(
             {'step': 'compile', 'stdout': '', 'returncode': 152, 'timed_out': False}, 'kcoral_compute_sanitizer')[1])
 

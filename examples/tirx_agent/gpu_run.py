@@ -112,8 +112,12 @@ SHOWN_ABOVE = ' The output above is what it had printed by then.'
 PRINTED_NOTHING = ' It had printed nothing by then.'
 # run_kernel's compile (remote_runner.compile_user and prepare_profile) has its own limits and precedes any launch.
 COMPILE_STOPPED = ('{tool}: the compile was stopped at its time limit (' + f'{CPU_SECONDS} s of CPU time or 120 s of '
-                   'wall-clock time); the kernel was not launched. This says nothing about whether the kernel is correct: '
-                   f'evaluate compiles it with a longer limit ({PREPARE_CPU[False][0]} s of CPU time). ' + NOT_THE_QUEUE)
+                   'wall-clock time); the kernel was not launched. This says nothing about whether the kernel is correct. '
+                   '{evaluate}' + NOT_THE_QUEUE)
+# Left out for a kernel chosen with --entry, which evaluate does not compile. The limit is higher for a verified unrolled
+# loop (judge_build.PREPARE_CPU).
+EVALUATE_COMPILE = (f"evaluate compiles the task's kernel, once its CPU checks have passed, with a longer limit: at least "
+                    f'{PREPARE_CPU[False][0]} s of CPU time. ')
 # run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
 STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
 # What Compute Sanitizer said first about the device (remote_runner._device_errors). Causal prefill episode 4 ran it five
@@ -169,10 +173,11 @@ def first_device_error(tool, found):
             NO_LINE_INFO if re.fullmatch(r'\S+\+0x[0-9a-f]+', found['at']) else '')
 
 
-def compile_stopped(tool, stderr):
-    """COMPILE_STOPPED with the last thing the compile said it was doing."""
+def compile_stopped(tool, stderr, argv):
+    """COMPILE_STOPPED for the run with these arguments, with the last thing the compile said it was doing."""
+    evaluate = '' if any(arg.startswith('--en') for arg in argv) else EVALUATE_COMPILE
     notes = STAGE_NOTES.findall(stderr)
-    return COMPILE_STOPPED.format(tool=tool) + (f' At its last report, {notes[-1]}.' if notes else '')
+    return COMPILE_STOPPED.format(tool=tool, evaluate=evaluate) + (f' At its last report, {notes[-1]}.' if notes else '')
 
 
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
@@ -711,7 +716,7 @@ class GpuRunner:
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
         limit = 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
         if limit in ('wall', 'cpu') and outcome.get('step') == 'compile':
-            lines.append(compile_stopped(tool, said))
+            lines.append(compile_stopped(tool, said, argv))
         elif limit:
             wall = outcome.get('wall_seconds')
             lines.append(STOPPED[limit].format(
@@ -821,7 +826,7 @@ class GpuRunner:
         what = 'compile' if envelope.get('step') == 'compile' else 'expression' if envelope.get('shown') else 'GPU launch'
         # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
         # than the run's time limit: the same outcome, so the same text.
-        stopped = (compile_stopped('run_kernel', said) if what == 'compile' else
+        stopped = (compile_stopped('run_kernel', said, argv) if what == 'compile' else
                    EXPRESSIONS_STOPPED if what == 'expression' else
                    f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         if envelope.get('timed_out') or envelope.get('launch_deadline'):

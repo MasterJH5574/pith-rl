@@ -132,6 +132,8 @@ ARTIFACT_SECONDS = 60  # its wall-clock limit; it takes 0.1 s
 # A load that takes longer is left to the CPU gate (load_check.py). Of 2,984 kernels, 99% loaded within 6 s and all within
 # 82 s; an iteration that never ends reaches the load's memory limit (harness_check.TRACE_BYTES) after about 55 s.
 LOAD_CHECK_SECONDS = 90
+LOAD_CHECK_ARGV = ['/usr/bin/env', '-C', '/', '/opt/venv/bin/python', '/opt/load_check.py']
+NO_LOAD_CHECK_ARGV = ['/bin/echo', '{}']  # the executor does not pin it: undecided
 REQUEST_SECONDS = {'artifact': ARTIFACT_SECONDS, 'load_check': LOAD_CHECK_SECONDS}
 ARTIFACT_ARGV = ['/bin/sh', '-c', 'p=$(readlink -f /workspace/kernel.py) && '
                  'case $p in /proc/*|/sys/*|/dev/*) false;; esac && test -f "$p" && test -r "$p" && cat "$p"; '
@@ -156,7 +158,7 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'check_record.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
-                    'checker_compat.py', 'public_case.py', 'tirx-exec.py'}
+                    'checker_compat.py', 'public_case.py', 'load_check.py', 'tirx-exec.py'}
 
 
 # Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
@@ -440,9 +442,11 @@ def opt_view(image_opt, view, files, binds=None, masks=()):
 # contract (factory_contract.py and the exploration_contract.py it imports) is pinned with them, so a
 # contract message can change by re-promoting an executor instead of rebuilding the image. An
 # executor promoted before gate pins existed pins none, and one promoted before the contracts were
-# pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest.
+# pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest. Only an executor that
+# pins load_check.py has the load check; the CPU gate alone decides for the others.
 GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'check_record.py', 'factory_contract.py',
-              'exploration_contract.py', 'public_case.py')
+              'exploration_contract.py', 'public_case.py', 'load_check.py')
+GATE_FILES_WITHOUT_LOAD_CHECK = GATE_FILES[:-1]
 LEGACY_GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
 
 
@@ -450,11 +454,11 @@ def gate_files(pins, root=SPEC_ROOT):
     """{sandbox path: verified bytes} of the pinned gate files; empty when the executor pins none."""
     if pins == {}:
         return {}
-    accepted = [{f'/opt/{name}': name for name in names} for names in (GATE_FILES, LEGACY_GATE_FILES)]
+    accepted = [{f'/opt/{name}': name for name in names} for names in (GATE_FILES, GATE_FILES_WITHOUT_LOAD_CHECK, LEGACY_GATE_FILES)]
     expected = next((names for names in accepted if isinstance(pins, dict) and set(pins) == set(names)), None)
     if expected is None:
         raise RuntimeError(f'The executor must pin exactly the gate files {sorted(accepted[0])} '
-                           f'(or, promoted earlier, {sorted(accepted[1])}); re-validate and re-promote it')
+                           f'(or, promoted earlier, {sorted(accepted[1])} or {sorted(accepted[2])}); re-validate and re-promote it')
     files = {}
     for destination, source in expected.items():
         pin = pins[destination]
@@ -1382,7 +1386,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 argv = ['/bin/sh', '-c', GATE_COMMAND]
                 limit = 1_000_000
             elif method == 'load_check':  # from /, where no file of the model can be imported
-                argv = ['/usr/bin/env', '-C', '/', '/opt/venv/bin/python', '-c', (SPEC_ROOT / 'load_check.py').read_text()]
+                argv = LOAD_CHECK_ARGV if LOAD_CHECK_ARGV[-1] in spec_files else NO_LOAD_CHECK_ARGV
                 limit = 1_000_000
             else:
                 raise ValueError('Unknown RPC method')
