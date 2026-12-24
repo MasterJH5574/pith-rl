@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 from . import task_registry
 from . import test_b200
 from . import test_staged_measure as stubs
+from .core import tool_result
 from .kcoral_evaluator import trusted_files
 from .performance_reward import COMPILER, failure_credit
 
@@ -222,10 +223,13 @@ class ErrorRuleTests(unittest.TestCase):
             failed = {'failure_kind': 'execution', 'error': error} if error else {'failure_kind': None}
             return {**base, 'stdout': json.dumps({'correct': not error, 'eligible': not error, 'numerically_correct': not error, **failed})}
         other = 'CUDA error 999'
+        wrong = {**answer(0, 'trusted_check case 1', None), 'stdout': json.dumps({
+            'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness', 'error': '{}'})}
         for first, second, kind in [
                 (answer(70, 'trusted_check case 1', ILLEGAL), answer(134, RUN, ILLEGAL), 'gpu_execution_error'),
                 (answer(70, 'trusted_check case 1', ILLEGAL), answer(0, RUN, ILLEGAL), 'gpu_execution_error'),
-                (answer(0, 'trusted_check case 1', ILLEGAL), answer(0, 'trusted_timing', None), 'gpu_execution_unconfirmed'),
+                (answer(0, 'trusted_check case 1', ILLEGAL), wrong, 'gpu_execution_unconfirmed'),
+                (answer(0, RUN, other), answer(0, 'trusted_timing', None), 'gpu_execution_unconfirmed'),
                 (answer(0, 'trusted_check case 1', other), answer(0, 'trusted_check case 1', other), 'gpu_environment_error'),
                 (answer(0, 'trusted_check case 1', other), answer(0, RUN, other), 'gpu_execution_unconfirmed'),
                 (answer(0, RUN, other), answer(0, 'trusted_check case 1', other), 'gpu_execution_unconfirmed'),
@@ -234,6 +238,19 @@ class ErrorRuleTests(unittest.TestCase):
                 report, sent = graded(first, second)
                 self.assertEqual((report['failure_kind'], sent), (kind, 2))
                 self.assertEqual(failure_credit(report), -1. if kind == 'gpu_execution_error' else None)
+        # A repeat that passes is the result: a pass, which says nothing of the first run to the model and keeps it for us.
+        passed = {**answer(0, 'trusted_timing', None), 'stdout': json.dumps(
+            {'correct': True, 'eligible': True, 'numerically_correct': True, 'failure_kind': None, 'latency_ms': 0.5})}
+        clean = graded(passed)[0]
+        for first in (answer(70, 'trusted_check case 1', ILLEGAL), answer(0, 'trusted_setup', other)):
+            report, sent = graded(first, passed)
+            self.assertEqual((report['correct'], report.get('failure_kind'), sent), (True, None, 2))
+            rerun = report['execution_rerun']
+            self.assertEqual((rerun['used'], rerun['first']['phase']), ('evaluation-rerun', first['phase']))
+            self.assertIn(ILLEGAL if first['exit_code'] else other, rerun['first']['error'])
+            self.assertEqual(rerun['service_request_id'], report['service_request_id'])
+            self.assertEqual(set(report) - set(clean), {'execution_rerun'})
+            self.assertEqual(tool_result(report, 1, None), tool_result(clean, 1, None))
         # In the kernel's phase, or from a worker without phase lines, one run is enough, as before.
         for phase in (RUN, 'candidate_timing', None):
             report, sent = graded(answer(134, phase, ILLEGAL))
