@@ -2392,10 +2392,10 @@ def dump_report(func):
     from tirx_harness.dump_kernel import dump_module
     executable = compile_kernel(func)
     dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
-    for name in ('cuda', 'ptx'):
-        Path('/workspace/kernel.' + name).write_text(str(getattr(dump, name)))
-    return {'ok': dump.ok, 'errors': dump.errors,
-            'cuda': '/workspace/kernel.cuda', 'ptx': '/workspace/kernel.ptx',
+    files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
+    for suffix, name in files.items():
+        Path(name).write_text(str(getattr(dump, suffix)))
+    return {'ok': dump.ok, 'errors': dump.errors, **files,
             'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
 
 
@@ -3006,14 +3006,20 @@ def mark_outdated(path, mode, workspace):
 CHECKED_AT = '%Y-%m-%d %H:%M:%S'
 
 # An MXFP8 episode read for 17 turns the kernel.cuda of an earlier source, which a dump that failed to compile had left.
-DUMP_FILES = ('kernel.cuda', 'kernel.ptx')
 DUMP_REMOVED = '{files} of an earlier dump: removed when this one started. This dump wrote none.'
 
 
+def dump_files():
+    """The names of the files that a dump writes, after the checked file: a dump of test.py leaves the submission's
+    kernel.cuda and kernel.ptx alone (five moe_routing episodes had theirs replaced)."""
+    stem = Path(KERNEL_FILE).stem
+    return stem + '.cuda', stem + '.ptx'
+
+
 def remove_dump(workspace):
-    """Remove the files an earlier dump wrote, so that they never stand for a source that did not compile; their names."""
+    """Remove the files an earlier dump of the same file wrote, so that they never stand for a source that did not compile; their names."""
     removed = []
-    for name in DUMP_FILES:
+    for name in dump_files():
         try:
             (workspace / name).unlink()
             removed.append(name)

@@ -506,6 +506,22 @@ class MessageTests(HarnessTool):
                 tool.dump_report = lambda func: (dump(func), tool.remove_dump(workspace))[0]
                 self.assertNotIn('dump_files', run(mode))
 
+    def test_a_dump_is_named_after_the_file_it_checked(self):
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            workspace = Path(directory)
+
+            def dump(func):
+                for name in tool.dump_files():
+                    (workspace / name).write_text(tool.KERNEL_FILE)
+                return {'ok': True}
+            tool.dump_report = dump
+            for name in ('kernel.py', 'test_sync.py'):
+                (workspace / name).write_text(GOOD)
+                tool.main(['dump', str(workspace / name)], workspace, io.StringIO())
+            texts = {path.name: path.read_text() for path in workspace.iterdir() if path.suffix in ('.cuda', '.ptx')}
+            self.assertEqual(texts, {'kernel.cuda': 'kernel.py', 'kernel.ptx': 'kernel.py',
+                                     'test_sync.cuda': 'test_sync.py', 'test_sync.ptx': 'test_sync.py'})
+
     def test_entry_keeps_every_other_rule(self):
         code, printed, _ = self.main(self.TEST_KERNEL.replace(BODY, '    w = getattr\n' + BODY), 'racecheck', '--entry', 'probe')
         self.assertEqual((code, printed['failure_kind']), (1, 'source_contract'))
