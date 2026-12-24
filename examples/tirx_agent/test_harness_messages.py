@@ -649,6 +649,30 @@ class If:
             for text in (*tool.NEXT_STEPS.values(), tool.PASSED_STEP):
                 self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    def test_a_python_operator_on_a_runtime_value_is_named(self):
+        message = ('Cannot convert `bz == 0` to a Python bool: its value is only known at runtime, but a Python `if` runs once while '
+                   'the program is traced. Use `T.if_(...)` (or a select / predicate) to branch at runtime.')
+        said = ("Python's {} in this statement converts `bz == 0` to a Python bool while the program is traced, but its value is "
+                'only known at runtime.')
+        with self.tool() as tool, tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            for statement, operators in (
+                    ('with if_(a() and True):\n    pass', '`and`'), ('x = f(not a())', '`not`'),
+                    ('with if_(a()\n         or not True):\n    pass', '`or` and `not`'),
+                    ('if a() and True:\n    pass', None), ('with if_(a()):\n    b = c and d', None),
+                    ('x = 1 if a() and True else 2', None), ('y = a()', None)):
+                source = f'def a():\n    raise ValueError(MESSAGE)\n{statement}\n'
+                path.write_text(source)
+                try:
+                    exec(compile(source, str(path), 'exec'), {'MESSAGE': message, 'if_': None, 'f': None})
+                except ValueError as error:
+                    # Raised in the kernel file here; TIRx raises it in its own file, called from the statement.
+                    with mock.patch.object(tool, 'kernel_frames', lambda exc, path: [(3, '<module>')]):
+                        shown = tool.explain_trace(source, error, path)
+                with self.subTest(statement):
+                    ('for x in f(not a()):\n    b = c and d', '`not`'), ('for x in f(a()):\n    b = c and d', None),
+                    self.assertTrue(shown.endswith(said.format(operators) if operators else message), shown)
+
     def test_a_misaligned_tensor_is_not_called_no_evidence_of_a_wrong_result(self):
         old = ('NumSim does not yet support all reachable TIRx nodes: buffer:v:byte offset 128132 is not a multiple of the '
                '8-byte element')

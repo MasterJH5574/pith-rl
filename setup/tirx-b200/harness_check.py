@@ -1663,6 +1663,9 @@ def explain_trace(source, exc, path):
     tile = staged_tile(exc, source, line)
     if tile:
         return f'line {line}: `{code(line)}`: {message}\n{tile}'
+    operators = python_operators(source, line) if RUNTIME_BOOL.search(message) else None
+    if operators:
+        message = RUNTIME_BOOL.sub(lambda found: OPERATOR_BOOL.format(operators=operators, value=found[1]), message)
     rule = next((text for key, text in TRACE_RULES if key in message), None) or address_space(message)
     if rule and 'ThenFrame or ElseFrame' in message:
         found = outside_branches(exc, path)
@@ -1672,6 +1675,35 @@ def explain_trace(source, exc, path):
                 f'line {other}: `{code(other)}`' for other in found[:OUTSIDE_SHOWN]) + more)
     part = None if rule else failing_part(exc, path, source)
     return f'line {line}: `{code(line)}`: ' + (f'in `{part}`: ' if part else '') + message + (f'\nRule: {rule}' if rule else '')
+
+
+# `with txl.if_(a == 0 and b == 0)` was told to use T.if_, which it already does (an MXFP8 episode, three times).
+RUNTIME_BOOL = re.compile(r"Cannot convert (`.+?`) to a Python bool: its value is only known at runtime, but a Python `if` runs once "
+                          r"while the program is traced\. Use `T\.if_\(\.\.\.\)` \(or a select / predicate\) to branch at runtime\.", re.S)
+OPERATOR_BOOL = ("Python's {operators} in this statement converts {value} to a Python bool while the program is traced, but its value "
+                 'is only known at runtime.')
+
+
+def python_operators(source, line):
+    """The Python operators `and`, `or`, `not` in the arguments of the calls of the statement at a line, or None. An `if` or
+    `while` of Python itself has none: there the statement asks for the bool."""
+    statements = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.stmt) and n.lineno <= line <= n.end_lineno]
+    statement = max(statements, key=lambda n: n.lineno, default=None)
+    if statement is None or isinstance(statement, (ast.If, ast.While, ast.Assert)):
+        return None
+    if isinstance(statement, ast.With):
+        parts = [item.context_expr for item in statement.items]
+    elif isinstance(statement, ast.For):
+        parts = [statement.iter]
+    elif hasattr(statement, 'body') or hasattr(statement, 'cases'):  # another statement with a block: not in what it holds
+        return None
+    else:
+        parts = [statement]
+    if any(isinstance(n, (ast.IfExp, ast.comprehension)) for part in parts for n in ast.walk(part)):
+        return None
+    found = {type(n.op) for part in parts for n in ast.walk(part)
+             if isinstance(n, ast.BoolOp) or isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)}
+    return ' and '.join(f'`{word}`' for kind, word in ((ast.And, 'and'), (ast.Or, 'or'), (ast.Not, 'not')) if kind in found) or None
 
 
 def low_level_ir_lines(exc, path):
