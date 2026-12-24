@@ -341,7 +341,9 @@ class ShiftTests(unittest.TestCase):
             'two positions write a row': (window(ROW='pos // 2'), None),
         }
         for name, (source, checked) in cases.items():
-            with self.subTest(name), patch('harness_check.static_shape', lambda p, *_: shapes[str(p.name)]):
+            # Its buffers are not the task's: check_declared, which refuses them, is off here.
+            with self.subTest(name), patch('harness_check.static_shape', lambda p, *_: shapes[str(p.name)]), \
+                    patch('harness_check.check_declared', lambda *_: None):
                 func = self.normalized(source)
                 inputs = {n: np.zeros(s, dtype='uint16') for n, s in shapes.items()}
                 for mode in ('racecheck', 'synccheck'):

@@ -15,7 +15,7 @@ from checker_compat import CheckerUnsupportedError, normalize_for_checks
 from harness_check import diagnostic, check
 from tirx_harness.numsim.transpiler.frontend import analyze
 
-from test_rc0 import SOURCE
+from test_rc0 import SOURCE, TASK_SOURCE
 
 class DiagnosticsTests(unittest.TestCase):
     def setUp(self):
@@ -37,7 +37,7 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertTrue(analyze(f).unsupported)
 
     def test_removed_storage_sync_is_trace_error(self):
-        self.path.write_text(SOURCE.replace('T.cuda.cta_sync()', 'T.tvm_storage_sync("shared")'))
+        self.path.write_text(TASK_SOURCE.replace('T.cuda.cta_sync()', 'T.tvm_storage_sync("shared")'))
         result = check(self.path, 'synccheck')
         self.assertEqual(result['failure_kind'], 'trace_error')
         self.assertIn('tvm_storage_sync', result['error'])
@@ -114,11 +114,11 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
         np.testing.assert_array_equal(np.asarray(result.outputs['C']).reshape(8,8), np.roll(a.ravel(),32).reshape(8,8))
 
     def test_concrete_bounds_witness_and_guarded_access(self):
-        source=SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] =')
+        source=TASK_SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] =')
         self.path.write_text(source)
         self.assertEqual(check(self.path,'racecheck')['failure_kind'],'checker_findings')
         # A guarded unreachable store must not be diagnosed as a real access.
-        source=SOURCE.replace('        s[t*2+j] =', '        if t < 0:\n            s[t*2+j+64] =')
+        source=TASK_SOURCE.replace('        s[t*2+j] =', '        if t < 0:\n            s[t*2+j+64] =')
         source=source[:source.index('    T.cuda.cta_sync()')].replace('T.vectorized(2)','T.serial(2)')
         self.path.write_text(source)
         self.assertEqual(check(self.path,'racecheck')['status'],'passed')
@@ -187,7 +187,7 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
         broken = '\n__device__ int numsim_gate_probe() { return no_such_identifier; }\n'
         tvm_ffi.register_global_func('tvm_callback_cuda_postproc', lambda code, target: code + broken, override=True)
         try:
-            self.path.write_text(SOURCE)
+            self.path.write_text(TASK_SOURCE)
             result = compile_check(self.path)
             self.assertEqual((result['failure_kind'], result.get('compiler')), ('compile_error', 'tvm'), result)
             head = result['error'].split('\n\n')[0]
@@ -216,10 +216,10 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
         from cpu_gate import preflight
         from checker_compat import CtaRefuse, reduced_function
         line = '        C[(t*2+j)//8,(t*2+j)%8] = s[((t+16)%32)*2+j]'
-        assert line in SOURCE
+        assert line in TASK_SOURCE
         for condition, expected in (('t & 1', 'compile_error'), ('(t & 1) == 1', None)):
             with self.subTest(condition=condition):
-                self.path.write_text(SOURCE.replace(line, line.replace(
+                self.path.write_text(TASK_SOURCE.replace(line, line.replace(
                     's[((t+16)%32)*2+j]', f'T.if_then_else({condition}, s[((t+16)%32)*2+j], s[((t+17)%32)*2+j])')))
                 checks = preflight(self.path)
                 self.assertEqual({c['failure_kind'] for c in checks.values()}, {expected}, checks)
@@ -235,10 +235,10 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
         # The checkers analyze the kernel for sm_100a, the GPU evaluation's target: 227 KiB of shared
         # memory per block. 300 KiB is a launch CUDA rejects; 200 KiB is checked as before.
         line = '    s = T.alloc_shared((64,), "bfloat16")'
-        assert line in SOURCE
+        assert line in TASK_SOURCE
         for words, expected in ((76800, 'checker_findings'), (51200, None)):
             with self.subTest(words=words):
-                self.path.write_text(SOURCE.replace(line, line + f'''
+                self.path.write_text(TASK_SOURCE.replace(line, line + f'''
     big = T.alloc_shared(({words},), "float32")
     big[t] = T.float32(1)''').replace('    T.cuda.cta_sync()\n', '    T.cuda.cta_sync()\n    s[t] = T.Cast("bfloat16", big[(t + 1) % 32])\n    T.cuda.cta_sync()\n', 1))
                 for tool in ('synccheck', 'racecheck'):
