@@ -59,6 +59,10 @@ STEERED = {
     'paged_gqa_decode': {'GRID': '16', 'LOOP': '(last + 63) // 64', 'TARGET': 'O.ptr_to([cta, 0, COLUMN])',
                          'SOURCE': 'K_CACHE.ptr_to([page, 0, 0, tid])',
                          'BOUNDS': 'txl.ptx.ld.global_.s32(last, KV_LEN.ptr_to([cta]))'},
+    'gqa_varlen_prefill': {**SEQUENCES, 'GRID': '7', 'TARGET': 'O.ptr_to([i, 0, COLUMN])'},
+    'mla_decode': {'GRID': '16', 'LOOP': '(last + 63) // 64', 'TARGET': 'O.ptr_to([cta, 0, COLUMN])',
+                   'SOURCE': 'CKV.ptr_to([page, 0, tid])',
+                   'BOUNDS': 'txl.ptx.ld.global_.s32(last, KV_LEN.ptr_to([cta]))'},
 }
 # {defect: (changes, the check that finds it, the kind of its finding)}
 DEFECTS = {'missing barrier': ({'BARRIER': 'pass'}, 'racecheck', 'data_race'),
@@ -131,7 +135,7 @@ def params_of(task):
 def kernel(task, entry=None, **changes):
     spec = spec_of(task)
     source = KERNEL
-    if task == 'paged_gqa_decode':
+    if task in ('paged_gqa_decode', 'mla_decode'):
         source = source.replace('        txl.ptx.ld.global_.b16(word, SOURCE)',
                                 '        txl.ptx.ld.global_.s32(page, PAGE_TABLE.ptr_to([cta, i]))\n'
                                 '        txl.ptx.ld.global_.b16(word, SOURCE)')
