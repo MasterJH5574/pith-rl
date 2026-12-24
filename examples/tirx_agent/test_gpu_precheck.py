@@ -300,8 +300,12 @@ class ShimPrecheckTest(unittest.TestCase):
         code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', '/tmp/ok.py')
         self.assertIn("No such file or directory: '/tmp/ok.py'", output)
         code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', '/workspace/.tirx/run_kernel.py', 'k.py')
-        self.assertIn('run_kernel.py runs on the GPU as its own command: python /workspace/.tirx/run_kernel.py FILE',
-                      output)
+        self.assertIn('kcoral_python: do not run run_kernel.py with kcoral_python. Run it directly: python '
+                      '/workspace/.tirx/run_kernel.py FILE ... (it sends the kernel to the GPU itself).', output)
+        self.assertNotIn('--send', output)
+        code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', 'my_run_kernel.py')
+        self.assertNotIn('Run it directly', output)
+        self.assertIn('the files sent with --send are in /work', output)
         code, output = self.refused('kcoral_ncu', '-o', 'r', '--', 'python', '.tirx/kcoral_python.py')
         self.assertIn("python: can't open file '/work/.tirx/kcoral_python.py': [Errno 2] No such file or directory",
                       output)
