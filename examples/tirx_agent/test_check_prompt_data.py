@@ -29,7 +29,8 @@ class CheckPromptDataTests(unittest.TestCase):
         if reference is None:
             self.data['pending'][self.task_id] = {'todo': 'time it first'}
         else:
-            self.data['tasks'][self.task_id] = {'reference_ms': reference}
+            self.data['tasks'][self.task_id] = {'control_ms': reference, 'pytorch_ms': 1., 'reference_ms': reference,
+                                                  'reference_from': 'control'}
         path = self.directory / 'calibration.json'
         path.write_text(json.dumps(self.data))
         for module in (task_registry, start_kernel):

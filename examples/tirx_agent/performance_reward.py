@@ -4,12 +4,15 @@ import json
 from pathlib import Path
 from statistics import median, pstdev, mean
 
+from .task_registry import checked_reference
+
 # Part of every score, so scores of another rule are never normalized or compared with these: until v6 the
 # latency was the median of three further requests (rechecks) of the winner; until v7 an episode without a
 # correct kernel was -1 when any of its kernels failed; until v8 it was when its last one had, though another
 # never got a verdict, which now leaves it ungraded (no_incumbent_score); until v8, too, a kernel whose own
 # tensor map was refused at run time had no verdict (kcoral_evaluator.refused_tensor_map); until v9 every timed
-# launch had the same buffers (gpu_timing.Copies).
+# launch had the same buffers (gpu_timing.Copies), and the reference was the control kernel's time even where PyTorch
+# is faster (task_registry.reference_time).
 VERSION = 'b200-log1p-evaluation-v10'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
@@ -44,14 +47,11 @@ HARNESS_CALIBRATION = json.loads((Path(__file__).resolve().parents[2] /
 # Only measured entries under 'tasks' score; placeholders for new registry tasks live under
 # 'pending' and are never read here (task_registry.calibration refuses them).
 for task, calibration in HARNESS_CALIBRATION['tasks'].items():
-    if not (isinstance(calibration['reference_ms'], (int, float)) and math.isfinite(calibration['reference_ms'])
-            and calibration['reference_ms'] > 0):
-        raise ValueError(f'{task}: harness calibration needs a measured positive reference_ms')
-    CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
+    CALIBRATION[task] = (checked_reference(task, calibration), calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
 # The stored PyTorch time of each task, which the judge does not time in an evaluation. Shown to the model as
-# torch_ms and never part of a reward. rl/baseline_times.py derives it.
+# torch_ms. No reward reads this file: where PyTorch is a task's reference, its time is in harness-calibration.json.
 BASELINE_TIMES = json.loads((_SETUP / 'baseline-times.json').read_text())['tasks']
 
 

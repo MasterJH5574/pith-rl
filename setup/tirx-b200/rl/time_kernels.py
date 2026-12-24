@@ -8,8 +8,8 @@ rollouts' slot queue (kcoral_slot); TIRX_SLOT_CLASS=audit and TIRX_SLOT_CLASS_CA
 
 usage (through with_kcoral_tunnel.sh): time_kernels.py OUTPUT (--references | --starts)
        [--only NAME...] [--requests N] [--dry]
-  --references  the control kernel of every active or calibratable shape, with the PyTorch reference; NAME is TASK or
-                TASK:SHAPE. Then record_calibration.py OUTPUT/references/*
+  --references  the control kernel of every active or calibratable shape and, in the same requests, PyTorch; nine
+                requests where PyTorch may be the faster, so the reward's reference. NAME is TASK or TASK:SHAPE. Then record_calibration.py OUTPUT/references/*
   --starts      every start kernel; NAME is a variant. Then time_kernels.py OUTPUT --record-starts
 Requests of one kernel differ in turn, not in a row, so a slow drift meets every kernel. OUTPUT/requests/NAME-N.json
 keeps each one and is not sent again, but one of another timer or kernel is refused; a request the judge never answered is sent again. A report that is not correct is
@@ -221,9 +221,18 @@ def write_references(jobs, found, output):
         directory = output / 'references' / job.name.replace(':', '-')
         directory.mkdir(parents=True, exist_ok=True)
         (directory / 'result.json').write_text(json.dumps({
-            'status': 'completed', 'task': job.task, 'shape': job.shape, 'task_id': task_id, 'reference': 'control',
+            'status': 'completed', 'task': job.task, 'shape': job.shape, 'task_id': task_id,
             'source_sha256': hashlib.sha256(job.source.encode()).hexdigest(), 'reports': reports,
-            'entry': entry(reports, worker, files, reference, 'control')}, indent=1))
+            'entry': entry(reports, worker, files, reference)}, indent=1))
+
+
+def close_to_pytorch(jobs, found):
+    """The jobs with PyTorch's requests: PyTorch may be the reference (record_calibration.ENOUGH), its time up to twice
+    as long on a busy judge host."""
+    from record_calibration import ENOUGH
+    near = {job.name for job in jobs if all(r.get('baseline_ms') for r in found[job.name]) and median(
+        r['baseline_ms'] for r in found[job.name]) < 2 * median(r['latency_ms'] for r in found[job.name])}
+    return [replace(job, requests=max(job.requests, ENOUGH)) if job.name in near else job for job in jobs]
 
 
 def selected(jobs, only):
@@ -237,7 +246,7 @@ def selected(jobs, only):
 def record_starts(output, only=()):
     """The start kernels' new latency_ms, in start-kernels/variants.json; with `only`, of those alone: the others stay
     refused at launch while their time is another timer's (start_kernel.require_timed). A `control` start is the task's control
-    kernel, whose time is the task's reference time: record that first."""
+    kernel, whose time is the task's control_ms: record that first."""
     path = start_kernel.VARIANTS
     data = json.loads(path.read_text())
     jobs = [replace(job, requests=MORE_REQUESTS.get(job.task, REQUESTS)) for job in selected(starts(), only)]
@@ -250,7 +259,7 @@ def record_starts(output, only=()):
         times = [r['latency_ms'] for r in found[job.name]]
         if entry['rung'] == 'control':
             task_id = get_task(job.task).shape().task_id
-            entry.update(latency_ms=task_registry.calibration(task_id)['reference_ms'])
+            entry.update(latency_ms=task_registry.calibration(task_id)['control_ms'])
         else:
             entry.update(latency_ms=median(times), latency_source=f'time_kernels.py --starts: median of {len(times)} judge '
                          f'requests of this file, timer {HARNESS_CALIBRATION["timer_id"]}')
@@ -280,6 +289,11 @@ async def main():
         return None
     found, missing = collected(jobs, args.output)
     bad = failed(jobs, found)
+    if args.references and not missing and not bad and (more := close_to_pytorch(jobs, found)) != jobs:
+        jobs = more
+        await send_all(jobs, args.output, args.dry)
+        found, missing = collected(jobs, args.output)
+        bad = failed(jobs, found)
     print(json.dumps({'missing': missing, 'not_passed': bad}), flush=True)
     if missing:
         raise SystemExit(3)

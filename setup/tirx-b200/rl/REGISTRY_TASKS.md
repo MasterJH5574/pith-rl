@@ -494,8 +494,8 @@ $S --cpus-per-task=2 --mem=16G --time=240 --job-name=pith-rl/calibrate-<task> \
 The script sends the control through the production `CheckedEvaluator` nine times and checks the
 reports. It then writes `harness-calibration-entry.json`.
 
-`reference_ms` is the control's median latency, as for GEMM. `--reference baseline`
-uses the median Torch time instead. **Decide which one before the first task is activated.**
+The entry records the median time of the control (`control_ms`) and of PyTorch (`pytorch_ms`). `reference_ms`, the reference
+of the from-scratch reward, is the smaller one, and `reference_from` says which. A task without both cannot be scored.
 
 The nine requests also time the task's Torch reference (`time_baseline`), which evaluations do not. The PyTorch time
 that a from-scratch episode shows (`torch_ms`, `speedup`) is stored in `baseline-times.json`; derive it again from the

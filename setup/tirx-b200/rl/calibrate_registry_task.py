@@ -8,9 +8,8 @@ kernel the oracle must reject) is evaluated once and must fail with failure_kind
 
 It prints (and writes as harness-calibration-entry.json) the entry to move from
 harness-calibration.json "pending" into "tasks":
-- reference_ms: the median latency of the reference kernel over the nine requests (as for GEMM and
-  attention, whose reference_ms is their control's measured time). --reference baseline takes the
-  median Torch baseline (baseline_ms) instead; choose one before activating the task.
+- control_ms, pytorch_ms: the median times of the reference kernel and of the Torch baseline over the nine
+  requests; reference_ms, reference_from: the faster of the two (task_registry.reference_time).
 - worker, worker_sha256, reference_sha256: the shape's judge entry and oracle module, as the judge
   hashed them; timing_backends: the timer's backends, identical in every report.
 Its requests also time the Torch baseline, which evaluations do not; baseline_times.py then derives what a
@@ -21,7 +20,6 @@ Nothing is written into the registry; set the task's status to active by hand af
 
 usage (through with_kcoral_tunnel.sh; see calibrate_registry_task.sh):
   calibrate_registry_task.py OUTPUT_DIR TASK [--shape LABEL] [--kernel PATH] [--negative PATH]
-                             [--reference control|baseline]
 """
 import argparse
 import asyncio
@@ -38,7 +36,7 @@ from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
 from examples.tirx_agent.environment import sandbox_runtime  # noqa: E402
 from examples.tirx_agent.kcoral_evaluator import default_image  # noqa: E402
 from examples.tirx_agent.performance_reward import HARNESS_CALIBRATION  # noqa: E402
-from examples.tirx_agent.task_registry import get_task, trusted_files  # noqa: E402
+from examples.tirx_agent.task_registry import get_task, reference_time, trusted_files  # noqa: E402
 
 REQUESTS = 9
 
@@ -62,12 +60,16 @@ def check_report(report, task_id, files, worker, reference_name):
     return None
 
 
-def entry(reports, worker, files, reference_name, reference):
+def entry(reports, worker, files, reference_name):
     backends = {json.dumps(r['timing_backends']) for r in reports}
     if len(backends) != 1:
         raise RuntimeError(f'Timing backends differ between requests: {sorted(backends)}')
-    field = 'latency_ms' if reference == 'control' else 'baseline_ms'
-    return {'reference_ms': median(r[field] for r in reports), 'worker': worker,
+    pytorch = [r.get('baseline_ms') for r in reports]
+    if None in pytorch:
+        raise RuntimeError('A request did not time PyTorch')
+    times = {'control_ms': median(r['latency_ms'] for r in reports), 'pytorch_ms': median(pytorch)}
+    return {**reference_time(**times), **times, 'pytorch_range_ms': [min(pytorch), max(pytorch)], 'requests': len(reports),
+            'worker': worker,
             'worker_sha256': digest(files[worker]), 'reference_sha256': digest(files[reference_name]),
             'timing_backends': reports[0]['timing_backends']}
 
@@ -79,7 +81,6 @@ async def main():
     parser.add_argument('--shape')
     parser.add_argument('--kernel')
     parser.add_argument('--negative')
-    parser.add_argument('--reference', choices=('control', 'baseline'), default='control')
     args = parser.parse_args()
     task = get_task(args.task)
     shape = task.shape(args.shape)
@@ -96,7 +97,7 @@ async def main():
                                  execution_runtime=runtime, time_baseline=True)
     (output / 'evaluations').mkdir(exist_ok=True)
     result = {'status': 'running', 'task': task.name, 'shape': shape.label, 'task_id': task_id, 'kernel': str(kernel),
-              'source_sha256': digest(source), 'reference': args.reference, 'reports': [], 'triples': []}
+              'source_sha256': digest(source), 'reports': [], 'triples': []}
     try:
         for i in range(REQUESTS):
             report = await evaluator(source, {'task_id': task_id})
@@ -116,7 +117,7 @@ async def main():
             result['negative_control'] = bad
             if bad.get('correct') or bad.get('failure_kind') != 'correctness':
                 raise RuntimeError(f"Negative control was not rejected as incorrect: {bad.get('failure_kind')}")
-        result['entry'] = entry(result['reports'], worker, files, reference_name, args.reference)
+        result['entry'] = entry(result['reports'], worker, files, reference_name)
         result['status'] = 'completed'
         (output / 'harness-calibration-entry.json').write_text(json.dumps({shape.task_id: result['entry']}, indent=2) + '\n')
         print(json.dumps({shape.task_id: result['entry']}, indent=2))

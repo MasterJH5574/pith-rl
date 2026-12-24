@@ -86,6 +86,23 @@ class TimeKernelsTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'another timer'):
                     self.record.checked(evidence)
 
+    def test_pytorch_as_the_reference_takes_nine_requests(self):
+        script, job = self.script, self.references[3]
+        near = [self.report(job, .5, baseline_ms=ms) for ms in (.3, .9, .4)]
+        self.assertEqual([j.requests for j in script.close_to_pytorch([job], {job.name: near})], [9])
+        self.assertEqual(script.close_to_pytorch([job], {job.name: [self.report(job, .04)] * 3}), [job])
+        for reports, enough in ((near, False), (near * 3, True)):
+            with tempfile.TemporaryDirectory() as directory:
+                script.write_references([job], {job.name: reports}, Path(directory))
+                [evidence] = Path(directory, 'references').iterdir()
+                if enough:
+                    entry = self.record.checked(evidence)[1]
+                    self.assertEqual([entry[k] for k in ('reference_ms', 'reference_from', 'control_ms', 'pytorch_range_ms')],
+                                     [.4, 'pytorch', .5, [.3, .9]])
+                else:
+                    with self.assertRaisesRegex(SystemExit, 'takes 9 requests'):
+                        self.record.checked(evidence)
+
     def test_a_recorded_task_is_usable_before_the_others(self):
         job = self.references[3]
         task_id = self.script.judge_files(job)[0]
@@ -115,7 +132,7 @@ class TimeKernelsTests(unittest.TestCase):
             variants.write_text(start_kernel.VARIANTS.read_text())
             (output / 'requests').mkdir()
             with mock.patch.object(start_kernel, 'VARIANTS', variants), \
-                    mock.patch.object(task_registry, 'calibration', return_value={'reference_ms': .5}):
+                    mock.patch.object(task_registry, 'calibration', return_value={'reference_ms': .2, 'control_ms': .5}):
                 with self.assertRaises(SystemExit):
                     script.record_starts(output)
                 for job in jobs:

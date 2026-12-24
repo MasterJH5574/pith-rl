@@ -2,7 +2,7 @@
 
 Evaluations do not time the task's Torch reference (remote_executor.TIME_BASELINE_ENV); the torch_ms and speedup
 that a from-scratch episode shows come from this file (performance_reward.baseline_ms). They are information for the
-model and no part of a reward. A task's value (baseline_ms; baseline_from says which it is) is the median over the
+model; the reward's reference, PyTorch on some tasks, is in harness-calibration.json (record_calibration.py writes both). A task's value (baseline_ms; baseline_from says which it is) is the median over the
 calibration requests alone for the tasks in FROM_CALIBRATION, and for every other over all recorded requests that timed it
 - on the judge's present GPU, with the pinned compiler, timer and timer backend;
 - with the task's present oracle, or an earlier one with the same Torch code and timed case (EARLIER).
