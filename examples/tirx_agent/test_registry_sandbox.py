@@ -231,6 +231,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         self.assertEqual(steered, {'gdn_prefill': ['CU_SEQLENS'], 'kda_prefill': ['CU_SEQLENS'],
                                    'grouped_gemm': ['M_INDPTR'], 'grouped_fp8_gemm': ['M_INDICES'],
                                    'paged_gqa_decode': ['PAGE_TABLE', 'KV_LEN'],
+                                   'paged_gqa_decode_fp8kv': ['PAGE_TABLE', 'KV_LEN'],
                                    'gqa_varlen_prefill': ['CU_SEQLENS'], 'mla_decode': ['PAGE_TABLE', 'KV_LEN'],
                                    'grouped_mxfp8_gemm': ['M_INDPTR'], 'top_k_top_p': ['TOP_K'],
                                    'rope_kv_append': ['OFFSETS', 'POS', 'PAGE_TABLE'],

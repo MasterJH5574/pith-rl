@@ -24,7 +24,8 @@ ARM_TASKS = {'add_rmsnorm', 'silu_and_mul', 'mxfp8_quantize', 'nvfp4_quantize', 
              'grouped_mxfp8_gemm', 'rope_kv_append',
              'gemm_bf16_nvfp4',
              'gemm_bf16_fp8',
-             'top_k_varlen'}
+             'top_k_varlen',
+             'paged_gqa_decode_fp8kv'}
 PROMPT_DTYPES = {'bfloat16': ('BF16',), 'float32': ('FP32', 'float32'), 'int32': ('INT32', 'int32'),
                  'uint8': ('uint8',)}
 

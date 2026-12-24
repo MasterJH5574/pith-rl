@@ -458,6 +458,22 @@ Top-k over rows of different lengths (`top_k_varlen`, `top_k_varlen_fp32_b200_64
 - The timed case has fixed lengths, 2048 to 65536 at equal ratios (1.19 million scores), in a fixed random order.
 - The scores steer the kernel, so synccheck and racecheck need the run on the public case's data (`training_hold`).
 
+Paged decode over an FP8 KV cache (`paged_gqa_decode_fp8kv`, `paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1`,
+December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does not apply; step 5 remains.
+- One FP32 scale for the keys and one for the values, which multiply, as FlashInfer's paged decode takes them (`k_scale`,
+  `v_scale`). FlashInfer also has scales per head as an option; the task does not use them.
+- Shapes, page table, lengths, cases and tolerance are `paged_gqa_decode`'s, whose oracle module it imports: a change of
+  those cases changes both tasks. The position ramp has three digits here, because E4M3 has four significant bits. Two
+  cases are added: scales near both ends of their range, and codes in the subnormal range.
+- Keys whose scaled values are rounded to BF16 are refused, as BF16 scores are; scaled values may be BF16.
+- In the visible case one key/value head has subnormal codes only. That case alone rejects scales ignored, exchanged,
+  applied twice or as divisors, subnormal codes flushed or read as normal, dropped signs, E5M2 or int8 codes, and
+  neighbouring elements exchanged.
+- The Torch baseline decodes the pages with `torch.float8_e4m3fn` inside the timed part, as a kernel has to.
+- The control is `rl/controls/paged_gqa_decode.py` with the decoding added and up to four pages loaded ahead by TMA. One
+  CTA has a whole sequence, so the longest one bounds its time: 3604 positions of 512 bytes, about 34 us at one SM's share
+  of 8 TB/s (all 31744 positions of the timed case: 8 us).
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker
