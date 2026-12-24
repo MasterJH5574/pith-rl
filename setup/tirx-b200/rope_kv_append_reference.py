@@ -154,11 +154,14 @@ def cases(seed):
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
     mistakes (examples/tirx_agent, assert_rejected). The timed lengths, but sequences 3 and B - 2 get no new token,
-    and the last one gets the tokens of B - 2 and fills its cache to the last position: a read past its row of
-    PAGE_TABLE leaves the buffer. K_NEW and V_NEW end in padding. empty_sequences has empty sequences at the end."""
+    and the last one gets the tokens of B - 2 and uses its whole row of PAGE_TABLE: a read past it leaves the buffer.
+    K_NEW and V_NEW end in padding, and the last sequence ends as many positions before MAXL: padding appended to it
+    changes the cache. Sequence 10 fills its cache to the last position; 25 is shorter, for the pages.
+    empty_sequences has empty sequences at the end."""
     new, pos = np.array(TIMED_NEW), np.array(TIMED_POS)
     new[-1], new[[3, B - 2]] = new[B - 2], 0
-    pos[-1] = MAXL - new[-1]
+    pos[-1] = MAXL - (T - new.sum()) - new[-1]
+    pos[10], pos[25] = MAXL - new[10], 1476
     return 'mixed', _case(np.random.default_rng(0), new, pos)
 
 

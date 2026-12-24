@@ -443,8 +443,36 @@ class RopeKvAppendTests(SelectionContract, unittest.TestCase):
             with self.subTest(case=name):
                 new = np.diff(inputs['OFFSETS'])
                 self.assertGreater(new[-1], 0)
-                self.assertEqual(inputs['POS'][-1] + new[-1], o.MAXL)
+                self.assertGreaterEqual(inputs['PAGE_TABLE'][-1, -1], 0)  # its whole row is in use
+                self.assertIn(o.MAXL, (inputs['POS'] + new)[new > 0])  # the last position is written
                 self.assertIn(0, new)
+
+    def test_the_visible_case_rejects_wrong_ends_of_the_last_sequence(self):
+        """Kernels that work sequence by sequence and write only positions below MAXL."""
+        o = self.oracle
+
+        def kernel(end=None, sequences=o.B, limit=o.MAXL):
+            def run(state):
+                offsets, cache = state['OFFSETS'].astype('int64').copy(), state['KV_CACHE'].copy()
+                offsets[-1] = end or offsets[-1]
+                token = np.arange(offsets[sequences])
+                b = np.repeat(np.arange(sequences), np.diff(offsets[:sequences + 1]))
+                position = state['POS'][b] + token - offsets[b]
+                b, token, position = (x[position < limit] for x in (b, token, position))
+                page, row = state['PAGE_TABLE'][b, position // o.PAGE], position % o.PAGE
+                k = state['K_NEW'][token].astype(F32)
+                cos, sin = (state['ROPE'][position, None, :, i] for i in (0, 1))
+                low, high = k[..., :o.HALF], k[..., o.HALF:]
+                cache[0, page, row] = np.concatenate([low * cos - high * sin, high * cos + low * sin], axis=-1).astype(BF16)
+                cache[1, page, row] = state['V_NEW'][token]
+                return {**state, 'KV_CACHE': cache}
+            return run
+        self.assertTrue(self.numsim_check(kernel())['ok'])
+        for name, wrong in (('padding appended to the last sequence', {'end': o.T}),
+                            ('last sequence skipped', {'sequences': o.B - 1}),
+                            ('last position dropped', {'limit': o.MAXL - 1})):
+            with self.subTest(kernel=name):
+                self.assertFalse(self.numsim_check(kernel(**wrong))['ok'])
 
     def test_reference_matches_a_plain_loop(self):
         """The rule written out token by token, in every case, for some of the tokens."""
