@@ -3,6 +3,7 @@
 Requires the native TIRx/NumSim runtime (the sandbox image), not CI. Such writes pass only if they store literals or
 stored equal bytes on data that can tell values apart, too (harness_check.settle).
 """
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -133,6 +134,16 @@ class SameValueWriteTests(unittest.TestCase):
             result = self.check(source(VALUE='txl.float32(0)'))
         self.assertEqual((result['status'], result['report']['verdict']), ('passed', 'clean'), result)
         self.assertNotIn('inputs', result['report'])
+
+    def test_run_kernel_does_not_call_equal_writes_settled(self):
+        import run_kernel
+        for value, told in (('word', True), ('txl.float32(0)', False)):
+            with self.subTest(value):
+                self.path.write_text(source(VALUE=value))
+                out = io.StringIO()
+                self.assertEqual(run_kernel.main([str(self.path), '--cpu', '--check'], out), 0, out.getvalue())
+                self.assertIn('racecheck: clean, 0 finding(s)', out.getvalue())
+                self.assertEqual(run_kernel.EQUAL_WRITES in out.getvalue(), told, out.getvalue())
 
     def test_without_telling_data_the_writes_stay_refused(self):
         params = FLOATS['PARAMS'] + ', LEN: txl.Tensor((1,), "int32")'
