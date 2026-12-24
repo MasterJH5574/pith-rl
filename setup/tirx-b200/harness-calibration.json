@@ -1279,6 +1279,11 @@
     }
   },
   "pending": {
+    "attention_residual_bf16_b200_2048_2_7168_v1": {
+      "worker": "attention_residual_m2048_k2_h7168_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh attention_residual --shape m2048_k2_h7168 (control rl/controls/attention_residual_m2048_k2_h7168.py), then record it with rl/record_calibration.py"
+    },
     "causal_conv_silu_bf16_b200_2048_4096_5376_w4_v1": {
       "worker": "causal_conv_silu_n2048_t4096_c5376_w4_worker.py",
       "reference_ms": null,

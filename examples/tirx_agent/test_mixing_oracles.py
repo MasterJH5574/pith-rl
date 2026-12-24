@@ -336,5 +336,10 @@ class AttentionResidualTests(MixingContract, unittest.TestCase):
         self.assertGreater(((square > 1e-6) & (square < 1e-4))[square > 0].mean(), 0.5)
 
 
+class AttentionResidualEarlyTests(AttentionResidualTests):
+    SHAPE = 'm2048_k2_h7168'
+    REJECTED = {name: (options, cases[:1]) for name, (options, cases) in AttentionResidualTests.REJECTED.items()}
+
+
 if __name__ == '__main__':
     unittest.main()

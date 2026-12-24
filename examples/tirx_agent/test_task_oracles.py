@@ -2355,7 +2355,9 @@ class ShapeOracleCopyTests(unittest.TestCase):
               ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512'): (
                   'gqa_window_attention_reference', {'S': 8192, 'HQ': 4, 'HKV': 1, 'D': 256, 'W': 512}),
               ('causal_conv_silu', 'n2048_t4096_c5376_w4'): (
-                  'causal_conv_silu_reference', {'N': 2048, 'T': 4096, 'C': 5376, 'WIDTH': 4})}
+                  'causal_conv_silu_reference', {'N': 2048, 'T': 4096, 'C': 5376, 'WIDTH': 4}),
+              ('attention_residual', 'm2048_k2_h7168'): (
+                  'attention_residual_reference', {'M': 2048, 'K': 2, 'H': 7168})}
     OWN = {'gqa_window_attention': {'PERIOD'}, 'causal_conv_silu': {'SHORT', 'MOST', 'TIMED', 'MIXED'},
            'paged_gqa_decode': {'MAXP', 'P', 'MIN_LEN', 'MAX_LEN', 'TOKENS', 'TIMED_LENGTHS', '_lengths'}}
     NAMED = {'TASK_ID', 'ENTRY', 'TOLERANCE'}
@@ -2374,7 +2376,7 @@ class ShapeOracleCopyTests(unittest.TestCase):
             if own & {*targets, *elements, getattr(node, 'name', None)}:
                 continue
             if isinstance(node, ast.Assign) and (set(targets) & ShapeOracleCopyTests.NAMED
-                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK', 'B', 'HQ', 'HKV', 'PAGE', 'S', 'W', 'C', 'WIDTH'})):
+                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK', 'B', 'HQ', 'HKV', 'PAGE', 'S', 'W', 'C', 'WIDTH', 'H'})):
                 value = node.value
                 named[tuple(targets or elements)] = (ast.unparse(value) if isinstance(value, ast.BinOp)
                                                      else ast.literal_eval(value))

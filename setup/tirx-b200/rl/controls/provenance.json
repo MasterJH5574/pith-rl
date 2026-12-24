@@ -188,5 +188,10 @@
     "sha256": "76316595431c787c3dae3cf0345795b98d96942ed4abf166ca7ce494a563b93b",
     "source": "rl/controls/causal_conv_silu.py with this shape's constants",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "attention_residual_m2048_k2_h7168": {
+    "sha256": "b6572ff0ab24b5767b3b8235281a129ac73f090bcd6b4c673384238732e3e6f8",
+    "source": "rl/controls/attention_residual.py with this shape's constants",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

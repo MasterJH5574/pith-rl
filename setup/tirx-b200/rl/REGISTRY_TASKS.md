@@ -429,6 +429,8 @@ BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and ti
   sums, rsqrt or division, softmax at once or block by block) use at most 14% of the 2^-19 part. A softmax that does not
   subtract the largest score, a forgotten epsilon and a residual that is not rounded are among the 25 kernels that fail
   the visible case.
+- Shape `m2048_k2_h7168`, for evaluation: 2048 tokens and 2 earlier blocks. Its control is clean (synccheck 30 s,
+  racecheck 37 s) and passes every case.
 - No input steers the control (one CTA per token). Synccheck takes 41 s and racecheck 51 s with 8 CPUs of a GPU node. It
   passes NumSim on every case.
 
