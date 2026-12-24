@@ -141,6 +141,12 @@
       "task_id": "top_k_top_p_fp32_b200_64_32000_v1",
       "parameters": [["PROBS", [64, 32000], "float32"], ["TOP_K", [64], "int32"], ["TOP_P", [64], "float32"],
                      ["U", [64], "float32"], ["OUT", [64, 2], "int32"]]
+    },
+    "rope_kv_append": {
+      "task_id": "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1",
+      "parameters": [["K_NEW", [8192, 8, 128], "bfloat16"], ["V_NEW", [8192, 8, 128], "bfloat16"],
+                     ["ROPE", [4096, 64, 2], "float32"], ["OFFSETS", [33], "int32"], ["POS", [32], "int32"],
+                     ["PAGE_TABLE", [32, 64], "int32"], ["KV_CACHE", [2, 512, 64, 8, 128], "bfloat16"]]
     }
   }
 }

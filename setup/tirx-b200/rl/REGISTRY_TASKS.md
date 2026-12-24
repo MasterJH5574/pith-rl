@@ -380,6 +380,18 @@ Calibrate them with step 5 and `--shape`, then `python3 setup/tirx-b200/rl/recor
 directory>...` writes the entries, PyTorch's time and the golden record. For a new shape, also set `CALIBRATED = True`
 on its test class (`test_task_oracles.py`, `test_attention_oracles.py`); for a new task, set its status to `active`.
 
+Rotary embedding with a KV cache append (`rope_kv_append`, `rope_kv_append_bf16_b200_32_8192_8_128_p64_v1`,
+December 23, `cpu_only`): 32 sequences append up to 8192 new BF16 keys and values (8 heads, d 128) to a cache of 512
+pages, in `paged_gqa_decode`'s layout. Step 4 does not apply; step 5 remains.
+- The batch mixes decode tokens and prefill chunks: OFFSETS packs the new tokens, POS holds the cached lengths, and a
+  page table places them. The last timed case moves 32 MiB in and out. Keys and values are one buffer, since a kernel
+  writes one. Queries are left out: they need the same rotation and no placement.
+- Cosines and sines are an input table, as in vLLM, so the tolerance is about one BF16 rounding plus 2^-20 of the
+  summed products; FP32 uses 12% of the 2^-20 part. New values and all of the rest of the cache are compared bit for bit.
+- The control (one warp per token) passes NumSim on every case; five small changes of it are rejected. Only the
+  integers steer it: with the public ones, a full launch takes 16 s in racecheck and 88 s in synccheck, compilation
+  included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

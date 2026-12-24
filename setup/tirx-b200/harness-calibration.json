@@ -861,6 +861,11 @@
       "worker": "grouped_mxfp8_gemm_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): calibrate with calibrate_registry_task.sh grouped_mxfp8_gemm (control rl/controls/grouped_mxfp8_gemm.py), then record it with rl/record_calibration.py"
+    },
+    "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": {
+      "worker": "rope_kv_append_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh rope_kv_append (control rl/controls/rope_kv_append.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }
