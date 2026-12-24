@@ -1786,6 +1786,17 @@ class ExpressionTest(unittest.TestCase):
                 done = subprocess.run([sys.executable, '-c', code, before, bench], cwd=directory, env=environment,
                                       capture_output=True, text=True)
                 self.assertEqual(done.stdout, f"{has} {has} ['imported', 'buffers_ready']\n", done.stderr)
+            # On the task case, a profiler's application only reads the values kept before the lease: the oracles import Torch.
+            (Path(directory) / 'public_case.py').write_text('import torch\n')
+            (Path(directory) / 'kernel.json').write_text('{"entry": "k", "parameters": []}')
+            done = subprocess.run([sys.executable, '-c', (
+                f'import sys; sys.path[:0] = [".", {str(run_tool.BASE)!r}]\nimport run_kernel\n'
+                'run_kernel.keep_task_case(".", [], {})\n'
+                'code = run_kernel.main(["--stage", "run", "--compiled", ".", "k.py", "--task-case", "--save", "o.npz"])\n'
+                'print(code, "torch" in sys.modules, "public_case" in sys.modules)\n')], cwd=directory,
+                env={**os.environ, 'TIRX_LAUNCH_DEADLINE_SECONDS': ''}, capture_output=True, text=True)
+            self.assertIn('ran on the task case', done.stdout, done.stderr)
+            self.assertEqual(done.stdout.splitlines()[-1], '0 False False', done.stderr)
         with mock.patch.dict(sys.modules):
             sys.modules.pop('torch', None)
             with self.assertRaises(ZeroDivisionError), self.run_kernel.without_torch():
