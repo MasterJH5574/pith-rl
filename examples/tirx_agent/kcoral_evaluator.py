@@ -932,6 +932,16 @@ def precheck_judge(url, kind=None, timing=None):
     raise error
 
 
+def judge_ready(url):
+    """Whether the judge answers /health and takes requests (a server that is closing has no capacity)."""
+    try:
+        import httpx  # kcoral's own HTTP client
+        answer = httpx.get(url.rstrip('/') + '/health', headers=KCORAL_HEADERS, timeout=JUDGE_PRECHECK_SECONDS)
+        return answer.status_code == 200 and answer.json()['load']['request_capacity'] > 0
+    except Exception:  # noqa: BLE001 - no connection, or not the judge's answer
+        return False
+
+
 def judge_wait_seconds():
     """Bounded retry window for a busy-rejected submission; PITH_TIRX_JUDGE_WAIT_SECONDS overrides 900."""
     value = int(os.environ.get('PITH_TIRX_JUDGE_WAIT_SECONDS', '900'))

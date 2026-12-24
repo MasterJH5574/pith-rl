@@ -199,7 +199,8 @@ class GpuRunnerCapTests(unittest.TestCase):
                  (EvaluationInfrastructureError, mock.patch.object(gpu_run, 'check_judge', return_value={})))
         for raised, health in cases:
             with self.subTest(raised=raised.__name__), tempfile.TemporaryDirectory() as directory, health, \
-                    mock.patch.object(gpu_run, 'kcoral_slot', slot), mock.patch('kcoral.client.Client', Client):
+                    mock.patch.object(gpu_run, 'kcoral_slot', slot), mock.patch('kcoral.client.Client', Client), \
+                    mock.patch.object(gpu_run, 'judge_wait_seconds', return_value=-1):
                 clock = EpisodeClock(100, 200)
                 token = episode_clock.CLOCK.set(clock)
                 try:

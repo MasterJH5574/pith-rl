@@ -42,7 +42,7 @@ from pathlib import Path
 
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
-                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
+                               check_judge, execute_or_busy, judge_ready, judge_wait_seconds, kcoral_slot)
 from . import api_hints
 from . import run_tool
 from .judge_build import PREPARE_CPU
@@ -74,6 +74,7 @@ DEFAULT_LIMIT = 40  # GPU runs per episode (config "gpu_run_limit")
 PROFILE_COST = 2
 REQUEST_SECONDS = 600
 CASE_SECONDS = 120  # remote_runner.CASE_SECONDS, added to a profiler request that makes the task case
+RETRY_SECONDS = 5  # between two tries to reach a busy or lost judge
 # Expected GPU lease hold of a request, for our client queue order (kcoral_evaluator.queue_key): the
 # median holds of 2026-12-11..13 (judge-wait analysis: run_kernel 1.7 s, kcoral_python 4.9 s, the
 # profilers 5.1 s).
@@ -954,6 +955,10 @@ class GpuRunner:
                             'gpu_run' if python else 'profile')
 
     def execute(self, p, timeout, lease_seconds=None, kind='gpu_run'):
+        """The request's (outcome, service). Until judge_wait_seconds after its start a request that got no answer is sent
+        again: one refused as busy always, one whose connection was lost once the judge is ready again (judge_ready). When
+        the request had been sent by then, that is done only once: it can have run, and even be what closed the judge. The
+        model's run is one run in every case, its script starts from the same files, and it sees only the last attempt."""
         from kcoral.client import Client
         from kcoral.errors import TransportError
         deadline = time.monotonic() + judge_wait_seconds()
@@ -973,33 +978,44 @@ class GpuRunner:
                     if cancelled is not None and cancelled.is_set():
                         raise RequestCancelled()  # withdrawn as the slot came free: still nothing sent
                     health = check_judge(client)
+                    timing['request_sent'] = time.time()
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
-            except TransportError as error:  # the health check lost the connection: as below
-                episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+            except (TransportError, EvaluationInfrastructureError) as error:  # TransportError: from the health check
                 error.client_timing = attempts
-                raise
-            except EvaluationInfrastructureError as error:
-                error.client_timing = attempts
-                if str(error) == JUDGE_DISCONNECTED:
-                    # Dropped before any answer (the judge or our tunnel reset it): nothing ran for the
-                    # model, so the attempt is the judge's time. The model still sees the service as
-                    # unavailable and the run as not counted.
+                lost = isinstance(error, TransportError) or str(error) == JUDGE_DISCONNECTED
+                if lost:
+                    # No answer came (the judge or our tunnel dropped it, or the judge is silent): the time is the judge's.
                     since = timing.get('slot_acquired', timing.get('judge_silent_since', time.time()))
                     episode_clock.exclude('judge_busy', time.time() - since)
-                if str(error) != JUDGE_BUSY or time.monotonic() > deadline:
+                    timing['connection_lost'] = str(error)[:200]
+                    if sum('request_sent' in attempt for attempt in attempts if 'connection_lost' in attempt) > 1:
+                        raise
+                elif str(error) != JUDGE_BUSY:
                     raise
-                # Refused as busy: nothing ran. The attempt and the pause are the judge's time.
-                episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()) + 5)
-                episode_clock.check_cap()
-                if cancelled is not None and cancelled.wait(5):
-                    raise RequestCancelled() from None  # withdrawn before the resubmission
-                if cancelled is None:
-                    time.sleep(5)
-                retry = True
+                else:  # nothing ran
+                    episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                while True:
+                    if time.monotonic() > deadline:
+                        raise
+                    paused = time.time()
+                    try:
+                        if cancelled is None:
+                            time.sleep(RETRY_SECONDS)
+                        elif cancelled.wait(RETRY_SECONDS):
+                            raise RequestCancelled() from None  # withdrawn before the resubmission
+                        ready = not lost or judge_ready(self.url)
+                    finally:
+                        episode_clock.exclude('judge_busy', time.time() - paused)
+                    episode_clock.check_cap()
+                    if ready:
+                        break
+                retry = retry or 'slot_acquired' in timing
             except Exception as error:  # any other judge error (e.g. a KCoralError other than 503)
                 error.client_timing = attempts
                 raise
+        if len(attempts) > 1:
+            timing['connections_lost'] = [attempt for attempt in attempts if 'connection_lost' in attempt]
         episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}

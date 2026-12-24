@@ -379,7 +379,8 @@ class PrecheckTests(unittest.TestCase):
         token = episode_clock.CLOCK.set(clock)
         try:
             with tempfile.TemporaryDirectory() as directory, patch.object(module, 'judge_silent', silent), \
-                    patch.object(module, '_try_slot') as slots:
+                    patch.object(module, '_try_slot') as slots, \
+                    patch.object(gpu_run, 'judge_wait_seconds', return_value=-1):
                 with self.assertRaises(module.EvaluationInfrastructureError) as caught:
                     gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3).execute(None, 60)
         finally:
