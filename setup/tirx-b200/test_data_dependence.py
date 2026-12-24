@@ -1,0 +1,183 @@
+"""Which kernels synccheck and racecheck run on random data too: python -m unittest test_data_dependence.
+
+Requires the native TIRx/NumSim runtime (the sandbox image), not CI. checker_compat.data_independent must call a
+kernel independent only when no data value can steer the checks; each construct that lets one through has a small
+kernel here, next to a harmless twin. The defects behind such a construct were called clean on zero inputs.
+"""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import harness_check
+from checker_compat import data_independent, normalize_for_checks
+from factory_contract import load_kernel
+
+TASKS = Path(__file__).with_name('tasks')
+# Threads exchange a word through shared memory; STEP follows, with the word (data) in a register.
+KERNEL = '''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((128, 128), "bfloat16"),
+    B: txl.Tensor((128, 128), "bfloat16"),
+    C: txl.Tensor((128, 128), "bfloat16"),
+):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=16, block=64))
+    tid = txl.thread_id()
+    cta = txl.cta_id()
+    pool = txl.smem_pool()
+    s = pool.alloc((64,), "uint16")
+    count = pool.alloc((1,), "uint32")
+    held = txl.local_scalar("uint32")
+    word = txl.local_scalar("uint16")
+    row = txl.local_scalar("int32")
+    unset = txl.local_scalar("uint16")
+    txl.assign(row, cta * 8)
+    txl.ptx.ld.global_.b16(word, A.ptr_to([cta * 8, tid]))
+    txl.ptx.st.shared.b16(s.ptr_to([tid]), word)
+    txl.cuda.cta_sync()
+    txl.ptx.ld.shared.b16(word, s.ptr_to([(tid + 1) % 64]))
+    STEP
+    txl.ptx.st.global_.b16(C.ptr_to([cta * 8, tid]), word)
+'''
+POSITIVE = 'word > txl.uint16(5)'
+UNDER = f'with txl.if_({POSITIVE}), txl.then_():\n        '
+# A word of its own in shared memory, after the data, picks the row.
+COUNT = ('txl.ptx.st.shared.u32(count.ptr_to([0]), txl.uint32(3), pred=tid == 0)\n    STORE\n    txl.cuda.cta_sync()\n    '
+         'txl.ptx.ld.shared.u32(held, count.ptr_to([0]))\n    '
+         'txl.ptx.ld.global_.b16(word, B.ptr_to([txl.cast(held, "int32"), tid]))')
+# A stage of two rows of 32 words, advanced as txl.PipelineState does; WRAP is where it goes back to 0.
+RING = ('stage = txl.local_scalar("int32")\n    txl.assign(stage, 0)\n    ' + COUNT.replace(
+    'STORE', 'with txl.serial(5) as i:\n        '
+             'txl.ptx.st.shared.b16(s.ptr_to([stage * 32 + tid % 32]), word, pred=tid < 32)\n        '
+             'txl.cuda.cta_sync()\n        txl.assign(stage, stage + 1)\n        '
+             'with txl.if_(stage == WRAP), txl.then_():\n            txl.assign(stage, 0)'))
+INDEX = 'txl.cast(word, "int32")'
+# Data in values only.
+INDEPENDENT = {
+    'nothing': 'pass',
+    'a select': f'txl.assign(word, txl.Select({POSITIVE}, word, txl.uint16(0)))',
+    'a register set under a branch on data': UNDER + 'txl.assign(word, txl.uint16(1))',
+    'a register set in both branches on data': f'with txl.if_({POSITIVE}):\n        with txl.then_():\n            '
+        'txl.assign(unset, txl.uint16(1))\n        with txl.else_():\n            '
+        'txl.assign(unset, txl.uint16(2))\n    txl.assign(word, unset)',
+    'a predicated register write': f'txl.ptx.mov.b16(word, txl.uint16(1), pred={POSITIVE})',
+    'a register of its own inside the branch':
+        UNDER + 'own = txl.local_scalar("uint16")\n        txl.assign(own, txl.uint16(3))\n        txl.assign(word, own)',
+    'a branch on the thread': 'with txl.if_(tid < 32), txl.then_():\n        '
+                              'txl.ptx.st.global_.b16(C.ptr_to([cta * 8 + 1, tid]), word)',
+    'an address from shared memory next to the data': COUNT.replace('STORE', 'pass'),
+    'an address from shared memory next to a ring of stages': RING.replace('WRAP', '2'),
+    'an address from a register': 'txl.ptx.ld.global_.b16(word, B.ptr_to([row, tid]))',
+}
+DEPENDENT = {
+    'an address': f'txl.ptx.ld.global_.b16(word, B.ptr_to([{INDEX} % 128, tid]))',
+    'a store address': f'txl.ptx.st.global_.b16(C.ptr_to([{INDEX} % 128, tid]), word)',
+    'an address through a register': f'txl.assign(row, {INDEX} % 128)\n    '
+                                     'txl.ptx.ld.global_.b16(word, B.ptr_to([row, tid]))',
+    'an address through a branch': UNDER + 'txl.assign(row, 3)\n    '
+                                   'txl.ptx.ld.global_.b16(word, B.ptr_to([row, tid]))',
+    'an address through shared memory':
+        'txl.cuda.cta_sync()\n    txl.ptx.st.shared.b16(s.ptr_to([tid]), txl.uint16(1))\n    txl.cuda.cta_sync()\n    '
+        f'txl.ptx.ld.shared.b16(word, s.ptr_to([tid]))\n    txl.ptx.ld.global_.b16(word, B.ptr_to([{INDEX}, tid]))',
+    'an address through shared memory that data may overlap':
+        COUNT.replace('STORE', 'txl.ptx.st.shared.b16(s.ptr_to([tid + 1]), word)'),
+    'an address through shared memory that data may overlap somewhere':
+        COUNT.replace('STORE', 'txl.ptx.st.shared.b16(s.ptr_to([row]), word)'),
+    'an address through shared memory that a ring of stages may overlap': RING.replace('WRAP', '3'),
+    'an address through the output': f'txl.ptx.ld.global_.b16(word, C.ptr_to([row, tid]))\n    '
+                                     f'txl.ptx.ld.global_.b16(word, B.ptr_to([{INDEX} % 128, tid]))',
+    'a predicate': f'txl.ptx.st.global_.b16(C.ptr_to([cta * 8 + 1, tid]), word, pred={POSITIVE})',
+    'a store under a branch': UNDER + 'txl.ptx.st.global_.b16(C.ptr_to([cta * 8 + 1, tid]), word)',
+    'a load under a branch': UNDER + 'txl.ptx.ld.global_.b16(word, B.ptr_to([row, tid]))',
+    'a barrier under a branch': UNDER + 'txl.cuda.cta_sync()',
+    'a loop bound': f'with txl.serial({INDEX} % 4) as j:\n        txl.assign(word, txl.uint16(1))',
+    'an integer divisor': f'txl.assign(row, 8 // {INDEX})',
+    'a register that may be unset': UNDER + 'txl.assign(unset, txl.uint16(1))\n    txl.assign(word, unset)',
+    'a register set in one branch on data only': f'with txl.if_({POSITIVE}):\n        with txl.then_():\n            '
+        'txl.assign(word, txl.uint16(1))\n        with txl.else_():\n            '
+        'txl.assign(unset, txl.uint16(2))\n    txl.assign(word, unset)',
+    'a register that may be unset in a loop': 'with txl.serial(2) as i:\n        with txl.if_(i > 0), txl.then_():\n'
+        '            txl.assign(word, unset)\n        ' + UNDER.replace('\n', '\n    ') + 'txl.assign(unset, txl.uint16(1))',
+    'an unset register read under a branch': UNDER + 'txl.assign(word, unset)',
+}
+# {defect: (step, the check that finds it, the kind of its finding)}: nothing wrong on zero inputs.
+DEFECTS = {
+    'threads store to one row': (f'txl.ptx.st.global_.b16(C.ptr_to([(cta * 8 + {INDEX} % 2 * 8 + 1) % 128, tid]), word)',
+                                 'racecheck', 'data_race'),
+    'a barrier some threads skip': (UNDER.replace('5', '0x8000') + 'txl.cuda.cta_sync()', 'synccheck',
+                                    'warp_collective_divergence')}
+
+
+class DataDependenceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'kernel.py'
+        tasks = mock.patch.object(harness_check, 'TASKS', TASKS)
+        tasks.start()
+        self.addCleanup(tasks.stop)
+
+    def analyze(self, source, entry='gemm', parameters=('A', 'B', 'C'), given=()):
+        self.path.write_text(source)
+        return data_independent(normalize_for_checks(load_kernel(self.path, entry=entry, parameters=parameters))[0], given)
+
+    def test_data_in_values_only(self):
+        for name, step in INDEPENDENT.items():
+            with self.subTest(name):
+                self.assertEqual(self.analyze(KERNEL.replace('STEP', step)), (True, None))
+
+    def test_data_that_steers(self):
+        for name, step in DEPENDENT.items():
+            with self.subTest(name):
+                shown, why = self.analyze(KERNEL.replace('STEP', step))
+                self.assertFalse(shown)
+                self.assertNotIn('Error', why)  # the analysis' own answer, not a fault
+
+    def test_what_it_does_not_know_is_not_shown(self):
+        import checker_compat
+        with mock.patch.object(checker_compat, '_SYNC_CALLS', frozenset()):
+            shown, why = self.analyze(KERNEL.replace('STEP', 'pass'))
+        self.assertEqual((shown, 'cta_sync' in why), (False, True))
+        with mock.patch.object(checker_compat, 'DATA_SECONDS', -1):
+            self.assertFalse(self.analyze(KERNEL.replace('STEP', 'pass'))[0])
+        self.assertFalse(data_independent(None)[0])
+
+    def test_integer_inputs_are_no_data_until_the_kernel_writes_data_there(self):
+        from test_control_inputs import kernel, spec_of
+        names = tuple(spec_of('grouped_gemm')['parameters'])
+        source = kernel('grouped_gemm')
+        self.assertEqual(self.analyze(source, 'grouped_gemm', names, ['M_INDPTR']), (True, None))
+        self.assertFalse(self.analyze(source, 'grouped_gemm', names)[0])
+        written = source.replace('    word = ', '    txl.ptx.ld.global_.s32(last, Y.ptr_to([0, 0]))\n'
+                                 '    txl.ptx.st.global_.s32(M_INDPTR.ptr_to([4]), last)\n    word = ', 1)
+        written = written.replace('    word = txl.local_scalar("uint16")\n', '', 1).replace(
+            '    s = txl', '    last = txl.local_scalar("int32")\n    word = txl.local_scalar("uint16")\n    s = txl', 1)
+        self.assertFalse(self.analyze(written, 'grouped_gemm', names, ['M_INDPTR'])[0])
+
+    def test_a_defect_that_data_reveals_is_found(self):
+        for name, (step, mode, kind) in DEFECTS.items():
+            with self.subTest(name), mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}):
+                self.path.write_text(KERNEL.replace('STEP', step))
+                with mock.patch.object(harness_check, 'data_independent', lambda func, given: (True, None)):
+                    before = harness_check.check(self.path, mode)
+                self.assertEqual((before['status'], before['report']['verdict']), ('passed', 'clean'))
+                after = harness_check.check(self.path, mode)
+                self.assertEqual(after['failure_kind'], 'checker_findings', after)
+                self.assertIn(kind, {finding['kind'] for finding in after['report']['findings']})
+                self.assertEqual(after['report']['inputs'], "Checked with the public numsim case's values in A, B, C. "
+                                 'With zeros in place of A, B, C the check found no defect.')
+
+    def test_an_independent_kernel_is_checked_as_before(self):
+        with mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}):
+            self.path.write_text(KERNEL.replace('STEP', 'pass'))
+            report = harness_check.check(self.path, 'racecheck')['report']
+        self.assertEqual(report['verdict'], 'clean')
+        self.assertNotIn('inputs', report)
+
+
+if __name__ == '__main__':
+    unittest.main()

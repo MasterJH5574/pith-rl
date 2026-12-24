@@ -5,6 +5,7 @@ into ordinary contiguous tensors are scalarized; GPU compilation uses the
 original function. Unknown aliasing, effects and layouts remain unsupported.
 """
 import hashlib
+import itertools
 import json
 import re
 import time
@@ -948,32 +949,7 @@ class _Analysis:
                 return 0, 0
             return self.interval(self.assigned_once(expr))
         if name in _BIN:
-            if not (_is_int(expr) and _is_int(expr.a) and _is_int(expr.b)):
-                return None
-            a, b = self.interval(expr.a), self.interval(expr.b)
-            if a is None or b is None:
-                return None
-            if name in ('Add', 'Sub', 'Mul', 'Min', 'Max'):
-                f = {'Add': lambda x, y: x + y, 'Sub': lambda x, y: x - y, 'Mul': lambda x, y: x * y,
-                     'Min': min, 'Max': max}[name]
-                corners = [f(x, y) for x in a for y in b]
-                return min(corners), max(corners)
-            if b[0] != b[1]:
-                return None
-            by = b[0]
-            if name in ('LShift', 'RShift'):
-                width = _INT.fullmatch(_dtype(expr.a))
-                if width is None or not 0 <= by < int(width[2]):
-                    return None
-                return (a[0] << by, a[1] << by) if name == 'LShift' else (a[0] >> by, a[1] >> by)
-            if name in ('FloorDiv', 'Div', 'FloorMod', 'Mod'):
-                if by <= 0 or (name in ('Div', 'Mod') and a[0] < 0):
-                    return None
-                if name in ('FloorDiv', 'Div'):
-                    return a[0] // by, a[1] // by
-                return (a[0] % by, a[1] % by) if a[0] // by == a[1] // by else (0, by - 1)
-            if name == 'BitwiseAnd' and by >= 0:
-                return 0, by if a[0] < 0 else min(by, a[1])
+            return _binary_interval(expr, self.interval)
         return None
 
     def is_zero(self, e):
@@ -1469,6 +1445,38 @@ _COMPARISONS = ('EQ', 'NE', 'LT', 'LE', 'GT', 'GE')
 
 def _is_int(expr):
     return _INT.fullmatch(str(getattr(expr, 'ty', None))) is not None
+
+
+def _binary_interval(expr, interval):
+    """The bounds (or None) of an integer operation, from its operands' bounds and before wrapping."""
+    name = _cls(expr)
+    if not (_is_int(expr) and _is_int(expr.a) and _is_int(expr.b)):
+        return None
+    a, b = interval(expr.a), interval(expr.b)
+    if a is None or b is None:
+        return None
+    if name in ('Add', 'Sub', 'Mul', 'Min', 'Max'):
+        f = {'Add': lambda x, y: x + y, 'Sub': lambda x, y: x - y, 'Mul': lambda x, y: x * y,
+             'Min': min, 'Max': max}[name]
+        corners = [f(x, y) for x in a for y in b]
+        return min(corners), max(corners)
+    if b[0] != b[1]:
+        return None
+    by = b[0]
+    if name in ('LShift', 'RShift'):
+        width = _INT.fullmatch(_dtype(expr.a))
+        if width is None or not 0 <= by < int(width[2]):
+            return None
+        return (a[0] << by, a[1] << by) if name == 'LShift' else (a[0] >> by, a[1] >> by)
+    if name in ('FloorDiv', 'Div', 'FloorMod', 'Mod'):
+        if by <= 0 or (name in ('Div', 'Mod') and a[0] < 0):
+            return None
+        if name in ('FloorDiv', 'Div'):
+            return a[0] // by, a[1] // by
+        return (a[0] % by, a[1] % by) if a[0] // by == a[1] // by else (0, by - 1)
+    if name == 'BitwiseAnd' and by >= 0:
+        return 0, by if a[0] < 0 else min(by, a[1])
+    return None
 
 
 def _in_type(lo, hi, dtype):
@@ -2144,3 +2152,754 @@ def reduced_function(func, grid, reps):
     new_index['x'] = probe[0]
     body = tvm.tirx.structural_map_with_constraint_context(func.body, rewrite)
     return func.with_body(body)
+
+
+# ---- Dependence on input data ---------------------------------------------------------------------
+# Which code a kernel runs, and at which addresses, may depend on the data in its buffers. A check on
+# one set of values then says nothing about another. data_independent shows for one kernel that no data
+# value reaches an address, a size, a loop bound, a predicate, a barrier or a branch that holds a
+# memory access or a synchronization. Racecheck and synccheck read only those, so their verdict on any
+# data is their verdict on all data.
+#
+# It is a taint analysis over the checker-normalized function that only over-approximates. Each value
+# has a set of labels: DATA, and one per memory object whose address the value may derive from. Labels
+# only grow, over statements in any order, until nothing changes; a DATA label that reaches one of the
+# uses above ends the analysis with "not shown". Anything it does not know (a node, an operation, an
+# operand it cannot read) does the same. "Not shown" is no finding: it only asks for a second run
+# (harness_check.settle).
+#
+# - Data: every buffer except the integer inputs the check fills with the task's own values, all tensor
+#   memory, and whatever is computed from them. An output buffer is data though a check starts it at zero.
+# - Memory: one label set per object (a buffer, a shared allocation with all views of it, a register
+#   array). A store adds to the whole object. An address that derives from no known object may be in any.
+#   Kernels keep the address of their tensor memory in the same shared allocation as their data, so an
+#   access to shared memory whose byte range is known (place) counts for these bytes only.
+# - PTX calls: decoded with TVM's own instruction table, which says which operands an instruction
+#   writes. _DATA_OPERANDS names the only operands of a memory or collective operation that may be data.
+# - Implicit flow: a value written under a DATA condition is DATA. Such a branch may only touch registers
+#   that nothing reads before they certainly hold a value, as a read of an unset register is a finding of
+#   racecheck.
+# Two runs that agree on all of this execute the same operations at the same addresses in the same
+# order up to the first defect, so the first defect is in both.
+DATA = 1
+DATA_SECONDS = 60
+
+
+class DataReaches(Exception):
+    """A data value may reach a use that steers the checks, or the analysis cannot tell."""
+
+
+def _ops(prefix, names):
+    return frozenset(prefix + name for name in names.split())
+
+
+# Value functions of their operands alone.
+_VALUE_CALLS = _PURE | _ops('prim.', 'sin cos tan atan log1p isnan isfinite isinf') | _ops(
+    'tirx.cuda.', 'float_as_uint make_float2 float2_x float2_y float22bfloat162_rn bfloat1622float2 '
+    'bfloat162float float22bfloat162_rn_from_float2 fadd2_rn fmul2_rn cvta_generic_to_shared get_tmem_addr '
+    'ffs_u32 half2float float22half2 fdividef tcgen05_encode_instr_descriptor '
+    'tcgen05_encode_instr_descriptor_block_scaled tcgen05_encode_matrix_descriptor '
+    'wgmma_encode_matrix_descriptor smem_addr_from_uint64') | _ops('tirx.', 'ptr_byte_offset')
+# What a thread reads of the launch: no data.
+_LAUNCH_CALLS = frozenset(_THREAD_CALLS) | _ops(
+    'tirx.cuda.', 'block_idx block_dim grid_dim cluster_cta_id cluster_id warpgroup_id cta_pair_id thread_rank '
+    'mov_sreg clock64')
+_WARP_SHUFFLES = _ops('tirx.gpu_warp_shuffle', '_up _down _xor') | {'tirx.gpu_warp_shuffle'}
+# Synchronization, and collectives over the threads of a warp: whether a thread runs one, and every operand
+# but those _DATA_ARGUMENTS names, steers the checks.
+_SYNC_CALLS = _ops('tirx.cuda.', 'cta_sync warp_sync warpgroup_sync cluster_sync mbarrier_wait '
+                   'mbarrier_wait_acquire_cluster elect_sync any_sync ballot_sync warp_reduce __shfl_sync '
+                   '__shfl_up_sync __shfl_down_sync __shfl_xor_sync wgmma_noop_barrier thread_fence') | _WARP_SHUFFLES
+_DATA_ARGUMENTS = {**{f'tirx.cuda.__shfl{kind}_sync': 1 for kind in ('', '_up', '_down', '_xor')},
+                   **dict.fromkeys(_WARP_SHUFFLES, 1),
+                   'tirx.cuda.warp_reduce': 0, 'tirx.cuda.any_sync': 1, 'tirx.cuda.ballot_sync': 1}
+# Marks for a profiler; the checkers do not act on them.
+_MARK_CALLS = _ops('tirx.cuda.', 'iket_mark iket_range_start iket_range_end iket_range_push iket_range_pop '
+                   'iket_sentinel_token')
+# PTX instructions on registers alone. The result is a function of the operands, whatever their values.
+_REGISTER_PTX = _ops('tirx.ptx.', '''
+    add_mixed_vec_up sub_mixed_vec_up add_mixed_vec_down_f16 sub_mixed_vec_down_f16 add_mixed_vec_down_bf16
+    sub_mixed_vec_down_bf16 fma_mixed_vec mul_mixed_vec_down_f16 mul_mixed_vec_down_bf16 set_packed max min
+    max3 min3 add_int sub_int mul_int mul_wide mad_int mad_wide mul24 mad24 sad abs neg_int popc clz bfind brev
+    bfe bfi szext bmsk add sub mul fma mad_f div_f abs_f neg rcp sqrt rsqrt ex2 sin cos lg2 tanh testp copysign
+    add_half sub_half mul_half fma_half neg_half abs_half tanh_half ex2_half set set_bool setp setp_pq setp_bool
+    setp_bool_pq selp slct set_half setp_half and or xor not cnot lop3 lop3_bool shf shl shr mov prmt
+    mov_pack_b16x2 mov_unpack_b16x2 mov_pack_b32x2 mov_unpack_b32x2 mov_pack_b16x4 mov_unpack_b16x4
+    mov_pack_b64x2 mov_unpack_b64x2 mov_pack_b32x4 mov_unpack_b32x4 createpolicy_fractional createpolicy_fraction
+    cvt_pack cvt_pack_c cvt cvt_f16x2_f32 cvt_bf16x2_f32 cvt_ue8m0x2_f32 cvt_ue8m0x2_bf16x2 cvt_bf16x2_ue8m0x2
+    cvt_f8x2_f32 cvt_f8x2_fp16x2 cvt_f16x2_f8x2 cvt_bf16x2_f8x2 cvt_f4x2_f32 cvt_f4x2_fp16x2 cvt_f16x2_f4x2
+    cvt_bf16x2_f4x2 mma mma_f16acc mma_f16c_f32d mma_int mma_f64 movmatrix mapa mapa_u32 mapa_u64_raw
+    mapa_u64_shared cvta cvta_generic''')
+# PTX instructions that touch memory: {op: (operands whose memory it reads, operands whose memory it writes)}.
+# A tensor map (tmap) stands for the buffer its descriptor was made from.
+_MEMORY_PTX = {'tirx.ptx.' + name: (reads.split(), writes.split()) for names, reads, writes in (
+    ('ld ld_vec ld_vec256 ldu ldu_vec ld_proxy_readonly', 'addr', ''),
+    ('ldmatrix ldmatrix_m16n16_b8 ldmatrix_b8fmt', 'p', ''),
+    ('st st_vec st_vec256', '', 'addr'), ('stmatrix stmatrix_m16n8_b8', '', 'p'),
+    ('atom atom_exch atom_half atom_vec_f32 atom_vec_half atom_f32_noftz atom_vec_f32_noftz '
+     'red red_half red_vec_f32 red_vec_half red_f32_noftz red_vec_f32_noftz', 'addr', 'addr'),
+    ('cp_async_ca cp_async_ca_src_size cp_async_ca_ignore_src cp_async_cg cp_async_cg_src_size '
+     'cp_async_cg_ignore_src cp_async_bulk_g2s_cta cp_async_bulk_g2s_cluster cp_async_bulk_s2c cp_async_bulk_s2g '
+     'cp_reduce_async_bulk_s2c cp_reduce_async_bulk_s2g', 'src_mem', 'dst_mem'),
+    ('cp_async_bulk_tensor_g2s_cta cp_async_bulk_tensor_g2s_cluster', 'tmap', 'dst_mem'),
+    ('cp_async_bulk_tensor_s2g cp_reduce_async_bulk_tensor', 'src_mem', 'tmap'),
+    ('prefetch prefetchu cp_async_bulk_prefetch cp_async_bulk_tensor_prefetch', '', ''),
+    # Tensor memory is DATA already; an allocation writes its address to shared memory.
+    ('tcgen05_ld tcgen05_ld_red tcgen05_st tcgen05_cp tcgen05_shift tcgen05_dealloc', '', ''),
+    ('tcgen05_alloc', '', 'dst')) for name in names.split()}
+# PTX instructions that synchronize, and warp collectives.
+_SYNC_PTX = _ops('tirx.ptx.', '''
+    bar_sync barrier_sync bar_sync_count bar_arrive barrier_sync_count barrier_arrive barrier_cluster_arrive
+    barrier_cluster_wait bar_warp_sync fence fence_mbarrier_init fence_proxy fence_proxy_tensormap_release
+    fence_proxy_tensormap_acquire cp_async_commit_group cp_async_wait_group cp_async_wait_all
+    cp_async_mbarrier_arrive cp_async_bulk_commit_group cp_async_bulk_wait_group setmaxnreg wgmma_fence
+    wgmma_commit_group wgmma_wait_group mbarrier_init mbarrier_inval mbarrier_arrive_nocount mbarrier_arrive
+    mbarrier_arrive_expect_tx mbarrier_arrive_no_complete_sink mbarrier_expect_tx mbarrier_complete_tx
+    mbarrier_test_wait_parity mbarrier_try_wait_parity mbarrier_try_wait_parity_no_hint mbarrier_test_wait
+    mbarrier_try_wait mbarrier_arrive_state mbarrier_arrive_count_state mbarrier_arrive_expect_tx_state
+    tcgen05_fence tcgen05_wait tcgen05_commit tcgen05_commit_multicast
+    tcgen05_relinquish_alloc_permit griddepcontrol
+    shfl_sync shfl_sync_p vote_sync vote_sync_ballot elect_sync activemask redux_sync redux_sync_bitwise
+    redux_sync_f32''')
+# Tensor-core instructions on tensor memory (d, a, scales) or on the wgmma registers.
+_TENSOR_PTX = re.compile(r'tirx\.ptx\.(tcgen05|wgmma)(_[a-z0-9]+)*')
+# The operands of a memory, synchronization or tensor-core instruction that may be DATA: the value stored
+# or combined, never an address, a size, a mask, a count or a lane.
+_DATA_OPERANDS = {**{op: {'value'} for op in _MEMORY_PTX if op.split('.')[-1].startswith(('st', 'atom', 'red'))},
+                  'tirx.ptx.stmatrix': {'r'}, 'tirx.ptx.stmatrix_m16n8_b8': {'r'}, 'tirx.ptx.tcgen05_st': {'r'},
+                  **{f'tirx.ptx.{name}': {'a'} for name in (
+                      'shfl_sync', 'shfl_sync_p', 'vote_sync', 'vote_sync_ballot', 'redux_sync',
+                      'redux_sync_bitwise', 'redux_sync_f32')}}
+
+
+class _DataFlow:
+    """data_independent's analysis of one function; run() returns, or raises DataReaches."""
+
+    def __init__(self, func, given):
+        self.func = func
+        self.labels = {}      # Var -> labels of its value, or of an object's contents
+        self.object = {}      # tensor Var -> labels of the objects it may be (its address)
+        self.objects = {}     # object label -> (the Var that made it, is it registers)
+        self.inner = set()    # register arrays declared under a DATA condition
+        self.parts = {}       # object Var -> {(first byte, end): labels of what is stored there}
+        self.views = {}       # tensor Var -> place() of its first element, when known
+        self.places = {}      # pointer Var -> place() of its value
+        self.bounds = {}      # integer node or Var -> (lo, hi) over all threads and iterations, or None
+        self.boxes = {}       # tensor map Var -> the bytes of its largest box, or None
+        self.lets, self.loops, self.stored = {}, {}, {}  # Var -> its value; its loop; {store: value} (or bounds)
+        self.calls = {}       # PTX call -> its decoded operands
+        self.set = set()      # (register array, index) that certainly holds a value here
+        self.maybe = set()    # slots that data may leave without a value where they are not in self.set
+        self.under = False    # inside a DATA condition
+        self.changed = True
+        self.deadline = time.monotonic() + DATA_SECONDS
+        for param in func.params:
+            self.new_object(param, 0 if str(param.name) in given else DATA)
+
+    def run(self):
+        self.collect()
+        while self.changed:
+            self.changed = False
+            self.set = set()
+            self.stmt(self.func.body)
+
+    # ---- byte ranges ----
+    def collect(self):
+        """The definition of every scalar: lets, loop variables, and all values a register array is given."""
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        from tirx_harness.numsim.transpiler.ptx_dialect import PTX_SCHEMA_BY_OP_NAME
+        written = set()  # register arrays an operation may write, or whose address is taken
+        self.threads, rings = None, []
+        for node in post_order_nodes(self.func.body):
+            name = _cls(node)
+            if name == 'Bind':
+                self.lets[_key(node.var)] = node.value
+            elif name == 'For':
+                self.loops[_key(node.var)] = node
+            elif name == 'TensorStore':
+                self.stored.setdefault(_key(node.dest), {})[_key(node)] = node.value
+            elif name == 'SeqStmt':
+                rings += [ring for pair in zip(node.seq, list(node.seq)[1:]) if (ring := self.ring(*pair))]
+            elif name == 'RegionStmt' and len(node.args) == 6 and all(_cls(a) == 'IntImm' for a in node.args):
+                self.threads = int(np.prod([int(a.value) for a in node.args[3:]]))
+            elif name == 'Call':
+                op = _op(node)
+                targets = [a for a in node.args if _cls(a) == 'Var' or op == 'tirx.address_of']
+                if op in PTX_SCHEMA_BY_OP_NAME:
+                    slots = {slot.name: slot.rw for slot in PTX_SCHEMA_BY_OP_NAME[op].operands}
+                    targets += [v for operand, values in self.decoded(node).operands.items()
+                                if 'w' in slots[operand] for v in values]
+                for a in targets:
+                    if _cls(a) in ('Var', 'TensorLoad'):
+                        written.add(_key(a.source if _cls(a) == 'TensorLoad' else a))
+        for k in written:
+            self.stored.pop(k, None)
+        for array, depth in {ring[:2] for ring in rings}:
+            steps = {step for *of, step in rings if of == [array, depth]}
+            others = [v for k, v in self.stored.get(array, {}).items() if k not in steps]
+            if all(_cls(v) == 'IntImm' and 0 <= int(v.value) < depth for v in others):
+                self.stored[array] = {None: (0, depth - 1)}
+
+    @staticmethod
+    def ring(step, wrap):
+        """(register array, depth, the step's key) of `r = r + 1` right before `if r == depth: r = 0 ...`, or None.
+
+        A register that is only stepped so, or set to a constant below the depth, stays below it: nothing
+        reads it between the two. This is how a pipeline (txl.PipelineState) advances its stage."""
+        if _cls(step) != 'TensorStore' or _cls(wrap) != 'If' or wrap.else_case is not None:
+            return None
+        reset = wrap.then_case
+        while _cls(reset) == 'SeqStmt':
+            reset = reset.seq[0]
+        at = [_key(step.dest), *(int(i.value) if _cls(i) == 'IntImm' else None for i in step.indices)]
+        same = lambda e: None not in at and [_key(e.source), *(
+            int(i.value) if _cls(i) == 'IntImm' else None for i in e.indices)] == at
+        test, value = wrap.condition, step.value
+        if not (_cls(value) == 'Add' and _cls(value.a) == 'TensorLoad' and same(value.a)
+                and _cls(value.b) == 'IntImm' and int(value.b.value) == 1
+                and _cls(test) == 'EQ' and _cls(test.a) == 'TensorLoad' and same(test.a)
+                and _cls(test.b) == 'IntImm' and int(test.b.value) > 0
+                and _cls(reset) == 'TensorStore' and _cls(reset.value) == 'IntImm' and int(reset.value.value) == 0
+                and [_key(reset.dest), *(int(i.value) if _cls(i) == 'IntImm' else None for i in reset.indices)] == at):
+            return None
+        return at[0], int(test.b.value), _key(step)
+
+    def interval(self, e):
+        """(lo, hi) of an integer value wherever it is computed, or None. Independent of the labels."""
+        k = _key(e)
+        if k not in self.bounds:
+            self.bounds[k] = None  # also what a register computed from itself sees
+            try:
+                found = self._interval(e)
+            except CtaRefuse:
+                found = None
+            if found is not None and _in_type(*found, str(getattr(e, 'ty', None))):
+                self.bounds[k] = found
+        return self.bounds[k]
+
+    def union(self, values):
+        found = [v if isinstance(v, tuple) else self.interval(v) for v in values]
+        return None if not found or None in found else (min(b[0] for b in found), max(b[1] for b in found))
+
+    def _interval(self, e):
+        name = _cls(e)
+        if name == 'IntImm':
+            return int(e.value), int(e.value)
+        if name == 'Var':
+            if _key(e) in self.lets:
+                return self.interval(self.lets[_key(e)])
+            loop = self.loops.get(_key(e))
+            if loop is None or _cls(loop.step) != 'IntImm' or int(loop.step.value) <= 0:
+                return None
+            begin, end = self.interval(loop.begin), self.interval(loop.end)
+            return begin and end and (begin[0], max(begin[0], end[1] - 1))
+        if name == 'Call' and _op(e) in _THREAD_CALLS and self.threads:
+            top = self.threads - 1
+            return 0, {'tid': top, 'warp': top // 32, 'lane': min(top, 31)}[_THREAD_CALLS[_op(e)]]
+        if name == 'Call' and _op(e) == 'prim.if_then_else':
+            return self.union(e.args[1:])
+        if name == 'Select':
+            return self.union((e.true_value, e.false_value))
+        if name == 'Cast':
+            return self.interval(e.value) if _is_int(e) and _is_int(e.value) else None
+        if name == 'TensorLoad':
+            made = self.lets.get(_key(e.source))  # only registers of its own, no view
+            local = (_cls(made) == 'Call' and _op(made) == 'tirx.alloc_tensor'
+                     and _tensor_type(e.source)[2].startswith('local'))
+            return self.union(list(self.stored.get(_key(e.source), {}).values())) if local else None
+        if name in ('BitwiseOr', 'BitwiseXor') and _is_int(e.a) and _is_int(e.b):
+            a, b = self.interval(e.a), self.interval(e.b)  # no bit above both operands' highest
+            return (0, (1 << max(a[1], b[1]).bit_length()) - 1) if a and b and min(a[0], b[0]) >= 0 else None
+        if name in _BIN:
+            found = _binary_interval(e, self.interval)
+            if found is None and _is_int(e) and _is_int(e.a) and _cls(e.b) == 'IntImm':
+                by, unsigned = int(e.b.value), str(e.a.ty).startswith('u')
+                if by > 0 and (name == 'FloorMod' or name == 'Mod' and unsigned):
+                    return 0, by - 1
+                if by >= 0 and name == 'BitwiseAnd':
+                    return 0, by
+            return found
+        return None
+
+    def place(self, e):
+        """(object Var, lowest, highest first byte) of a pointer into shared memory, or None."""
+        name = _cls(e)
+        if name == 'Var':
+            return self.views.get(_key(e)) or self.places.get(_key(e))
+        if name == 'Cast':
+            return self.place(e.value)
+        if name != 'Call':
+            return None
+        op, args = _op(e), e.args
+        if op == 'tirx.address_of' and _cls(args[0]) == 'TensorLoad':
+            return self.element_place(args[0].source, args[0].indices)
+        if op in ('tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.cuda.cvta_generic_to_shared'):
+            return self.place(args[0])
+        if op == 'tirx.ptr_byte_offset':
+            base, offset = self.place(args[0]), self.interval(args[1])
+            return base and offset and (base[0], base[1] + offset[0], base[2] + offset[1])
+        return None
+
+    def element_place(self, var, indices):
+        try:
+            return self._element_place(var, indices)
+        except CtaRefuse:  # a type or a layout it cannot size
+            return None
+
+    def _element_place(self, var, indices):
+        view = self.views.get(_key(var))
+        if view is None:
+            return None
+        shape, dtype, _ = _tensor_type(var)
+        size = _dtype_bytes(dtype)
+        bounds = [self.interval(i) for i in indices]
+        if None in bounds or len(bounds) != len(shape):
+            return None
+        lo, hi = view[1:]
+        layout = getattr(var.ty, 'layout', None)
+        if layout is None or layout.is_trivial():
+            for (low, high), stride in zip(bounds, [int(np.prod(shape[n + 1:])) for n in range(len(shape))]):
+                lo, hi = lo + low * stride * size, hi + high * stride * size
+            return view[0], lo, hi
+        if any(low < 0 or high >= extent for (low, high), extent in zip(bounds, shape)):
+            return None
+        # Another layout maps the indices inside the shape to its span; a swizzle moves an element
+        # within its 1024-byte atom. A few elements are mapped one by one.
+        if np.prod([high - low + 1 for low, high in bounds], dtype=object) <= 64:
+            at = [_int(layout.apply(*index, shape=list(shape))['m']) * size
+                  for index in itertools.product(*(range(low, high + 1) for low, high in bounds))]
+            return view[0], lo + min(at), hi + max(at)
+        return view[0], lo, hi + -(-_int(layout.span()) * size // 1024) * 1024 - size
+
+    @staticmethod
+    def spread(place, width):
+        """The bytes [first, end) an access of `width` bytes at a place may touch."""
+        return None if place is None or width is None else (place[0], place[1], place[2] + width)
+
+    def width(self, op, call):
+        """The most bytes a PTX instruction touches at its shared address, or None."""
+        name, mods = op.split('.')[-1], call.modifiers
+        if name.startswith(('ldmatrix', 'stmatrix')):
+            return 16
+        if name == 'tcgen05_alloc':
+            return 4
+        if name in ('ld', 'st', 'ld_vec', 'st_vec', 'atom', 'atom_exch', 'red'):
+            digits = re.sub(r'\D', '', mods.get('type') or '')
+            return _TYPE_BYTES[digits] * int((mods.get('vec') or 'v1')[1:]) if digits in _TYPE_BYTES else None
+        if name.startswith(('cp_async_ca', 'cp_async_cg', 'cp_async_bulk_g2s')):
+            size = (call.operands.get('cp_size') or call.operands.get('size'))[0]
+            size = (int(size),) if isinstance(size, str) else self.interval(size)
+            return size and size[-1]
+        if name in ('cp_async_bulk_tensor_g2s_cta', 'cp_async_bulk_tensor_g2s_cluster'):
+            maps = self.of(self.value(call.operands['tmap'][0]))
+            boxes = [self.boxes.get(k) for k, _ in maps]
+            return None if None in boxes else max(boxes)
+        return None
+
+    def box(self, tmap, dtype, rank, operands):
+        """Record the bytes one copy through a tensor map moves: its box, rows padded to 32 bytes."""
+        try:
+            sizes = [_int(v) for v in operands[2 * rank - 1:3 * rank - 1]]
+            size = -(-sizes[0] * _dtype_bytes(dtype) // 32) * 32 * int(np.prod(sizes[1:]))
+        except CtaRefuse:
+            size = None
+        for k, _ in self.of(tmap):
+            old = self.boxes.get(k, 0)
+            new = self.boxes[k] = None if size is None or old is None else max(old, size)
+            self.changed |= new != old
+
+    def new_object(self, var, contents=0, registers=False):
+        k = _key(var)
+        if k not in self.object:
+            label = 2 << len(self.objects)
+            self.objects[label], self.object[k] = (k, registers), label
+            self.labels[k] = contents
+            if not registers and k in self.lets:  # a shared allocation or a tensor map, no parameter
+                self.views[k] = k, 0, 0
+
+    def grow(self, k, labels, spread=None):
+        table, at = (self.labels, k) if spread is None else (self.parts.setdefault(k, {}), spread)
+        old = table.get(at, 0)
+        if labels & ~old:
+            table[at], self.changed = old | labels, True
+
+    def held(self, k, spread=None):
+        """The labels of an object's contents, or of what may be stored in some of its bytes."""
+        out = self.labels[k]
+        for (first, end), labels in self.parts.get(k, {}).items():
+            if spread is None or first < spread[1] and spread[0] < end:
+                out |= labels
+        return out
+
+    def of(self, address):
+        """The objects an address with these labels may point into: any, when it derives from none."""
+        labels = address & ~DATA
+        if labels and not labels & (labels - 1):
+            return [self.objects[labels]]
+        found = [entry for label, entry in self.objects.items() if address & label]
+        return found or list(self.objects.values())
+
+    def contents(self, address, spread=None):
+        if spread is not None:
+            return self.held(spread[0], spread[1:])
+        out = 0
+        for k, _ in self.of(address):
+            out |= self.held(k)
+        return out
+
+    def write(self, address, labels, spread=None):
+        if spread is not None:
+            return self.grow(spread[0], labels, spread[1:])
+        for k, _ in self.of(address):
+            self.grow(k, labels)
+
+    def mapped(self, tmap):
+        """The address labels of the buffers behind a tensor map: what its descriptor was made from."""
+        self.steers(self.contents(tmap), 'a tensor map')
+        reached = tmap
+        while True:
+            more = reached
+            for label, (k, _) in self.objects.items():
+                if reached & label:
+                    more |= self.held(k) & ~DATA
+            if more == reached:
+                return reached & ~tmap or tmap
+            reached = more
+
+    def steers(self, labels, use):
+        if labels & DATA:
+            raise DataReaches(use)
+
+    def effect(self, name):
+        if self.under:
+            raise DataReaches(f'{name} under a data-dependent condition')
+
+    # ---- registers ----
+    def registers(self, var):
+        """The register array this tensor Var is, else None."""
+        entries = self.of(self.object[_key(var)])
+        return entries[0][0] if len(entries) == 1 and entries[0][1] else None
+
+    def slot(self, var, indices):
+        if self.registers(var) != _key(var) or not all(_cls(i) == 'IntImm' for i in indices):
+            return None  # a view may count its elements differently
+        return _key(var), tuple(int(i.value) for i in indices)
+
+    def element(self, var, indices, use):
+        """The address labels of an element; the index may not be DATA."""
+        k = _key(var)
+        if k not in self.object:
+            raise DataReaches('an access to an unknown tensor')
+        for i in indices:
+            self.steers(self.value(i), f'the index of {use} {var.name}')
+        return self.object[k]
+
+    def load(self, var, indices):
+        address = self.element(var, indices, 'a load from')
+        if self.under:
+            if self.registers(var) is None:
+                raise DataReaches(f'a load from {var.name} under a data-dependent condition')
+            if self.slot(var, indices) not in self.set:
+                raise DataReaches(f'a read of {var.name}, which may hold no value, under a data-dependent condition')
+        self.holds(var, self.slot(var, indices))
+        return self.contents(address, self.spread(self.element_place(var, indices), self.element_bytes(var)))
+
+    @staticmethod
+    def element_bytes(var):
+        try:
+            return _dtype_bytes(var.ty.dtype)
+        except CtaRefuse:
+            return None
+
+    def holds(self, var, slot):
+        """Refuse a read of registers that data may have left without a value."""
+        root = self.registers(var)
+        if root is not None and slot not in self.set and any(
+                missing[0] == root and missing not in self.set and slot in (None, missing) for missing in self.maybe):
+            raise DataReaches(f'a read of {var.name}, which data may leave without a value')
+
+    def store(self, var, indices, labels, certain=True, lanes=1):
+        """A store to a tensor element; not certain: under an instruction's predicate."""
+        address = self.element(var, indices, 'a store to')
+        if self.under:
+            labels |= DATA
+            if self.registers(var) is None:
+                raise DataReaches(f'a store to {var.name} under a data-dependent condition')
+        slot = self.slot(var, indices) if self.registers(var) is not None else None
+        if self.under and slot is None:
+            raise DataReaches(f'an element of {var.name} set under a data-dependent condition')
+        if self.under and slot not in self.set | self.maybe and slot[0] not in self.inner:
+            self.maybe.add(slot)
+            self.changed = True
+        if slot is not None and certain:
+            self.set.add(slot)
+        size = self.element_bytes(var)
+        self.write(address, labels, self.spread(self.element_place(var, indices), size and size * lanes))
+
+    # ---- expressions ----
+    def value(self, e):
+        k = _key(e)
+        if k in self.memo and self.memo[k][0] == self.under:
+            return self.memo[k][1]
+        if time.monotonic() > self.deadline:
+            raise DataReaches('the analysis ran over its time budget')
+        out = self.compute(e)
+        self.memo[k] = self.under, out
+        return out
+
+    def compute(self, e):
+        name = _cls(e)
+        if name in ('IntImm', 'FloatImm', 'StringImm'):
+            return 0
+        if name == 'Var':
+            k = _key(e)
+            if k in self.object:
+                if self.registers(e) is None:
+                    return self.object[k]
+                self.effect(f'a use of {e.name}')  # its address or its value: both
+                self.holds(e, None)
+                return self.object[k] | self.held(self.registers(e))
+            if k not in self.labels:
+                raise DataReaches(f'unknown variable {e.name}')
+            return self.labels[k]
+        if name == 'TensorLoad':
+            return self.load(e.source, list(e.indices))
+        if name == 'Select':
+            return self.picked(e.condition, (e.true_value, e.false_value))
+        if name in ('And', 'Or'):
+            return self.picked(e.a, (e.b,))
+        if name == 'Call':
+            return self.call(e)
+        if name in _BIN or name in ('Not', 'BitwiseNot', 'Cast'):
+            if _partial(e) and not re.match(r'(bfloat|float)\d+$', str(getattr(e, 'ty', None))):
+                self.steers(self.value(e.b), 'an integer divisor')
+                self.effect('an integer division')
+            out = 0
+            for child in _children(e):
+                out |= self.value(child)
+            return out
+        raise DataReaches(f'expression {name}')
+
+    def picked(self, condition, operands):
+        """A value the checker computes only when the condition picks it."""
+        out = self.value(condition)
+        before, self.under = self.under, self.under or bool(out & DATA)
+        for operand in operands:
+            out |= self.value(operand)
+        self.under = before
+        return out
+
+    def call(self, e):
+        op, args = _op(e), list(e.args)
+        if op.startswith('tirx.ptx.'):
+            return self.ptx(e, op)
+        if op == 'prim.if_then_else':
+            return self.picked(args[0], args[1:])
+        if op in ('tirx.address_of', 'tirx.tensor_data_ptr'):
+            if _cls(args[0]) == 'TensorLoad':
+                return self.element(args[0].source, list(args[0].indices), 'an address in')
+            if _cls(args[0]) == 'Var' and _key(args[0]) in self.object:
+                return self.object[_key(args[0])]
+            raise DataReaches(f'{op} of {_cls(args[0])}')
+        if op in _LAUNCH_CALLS or op in _MARK_CALLS:
+            for a in args:
+                self.steers(self.value(a), f'an operand of {op}')
+            return 0
+        if op == 'tirx.cuda.trap_when_assert_failed':
+            self.steers(self.value(args[0]), 'an assertion')
+            self.effect('an assertion')
+            return 0
+        if op == 'tirx.cuda.cta_reduce':  # each warp's partial value through scratch, then the result
+            value, _, count, scratch = args
+            self.effect(op)
+            self.steers(self.value(count) | self.value(scratch), f'an operand of {op}')
+            out = self.value(value) | self.contents(self.value(scratch))
+            self.write(self.value(scratch), out)
+            return out
+        if op == 'tirx.cuda.tensormap_encode_tiled' or (
+                op == 'tirx.call_packed' and getattr(args[0], 'value', None) == 'runtime.cuTensorMapEncodeTiled'):
+            # (descriptor, data pointer, shape, strides, box, ...); the runtime's own form has dtype and rank too
+            if op == 'tirx.call_packed':
+                _, tmap, dtype, rank, *rest = args
+                dtype, rank, args = str(dtype.value), _int(rank), [tmap, *rest]
+            else:
+                dtype, rank = e.attrs.descriptor_dtype, int(e.attrs.rank)
+            self.box(self.value(args[0]), dtype, rank, args[2:])
+            out = 0
+            for a in args:
+                out |= self.value(a)
+            self.steers(out, 'a tensor map')
+            self.effect('a tensor map')
+            self.write(self.value(args[0]), out)
+            return 0
+        out = 0
+        data = _DATA_ARGUMENTS.get(op)
+        if op in _SYNC_CALLS:
+            self.effect(op)
+        elif op not in _VALUE_CALLS:
+            raise DataReaches(f'operation {op}')
+        for i, a in enumerate(args):
+            labels = self.value(a)
+            if op in _SYNC_CALLS and i != data:
+                self.steers(labels, f'an operand of {op}')
+            out |= labels
+        return out
+
+    def decoded(self, e):
+        from tirx_harness.numsim.transpiler.ptx_dialect import decode_ptx_call
+        k = _key(e)
+        if k not in self.calls:
+            self.calls[k] = decode_ptx_call(e)
+        return self.calls[k]
+
+    def ptx(self, e, op):
+        from tirx_harness.numsim.transpiler.ptx_dialect import PTX_SCHEMA_BY_OP_NAME, PTX_SINK
+        memory, registers = _MEMORY_PTX.get(op), op in _REGISTER_PTX
+        tensor = memory is None and op not in _SYNC_PTX and not registers and _TENSOR_PTX.fullmatch(op)
+        if not (memory or registers or op in _SYNC_PTX or tensor and 'mma' in op):
+            raise DataReaches(f'operation {op}')
+        call = self.decoded(e)
+        slots = {slot.name: slot for slot in PTX_SCHEMA_BY_OP_NAME[op].operands}
+        if not registers:
+            self.effect(op)
+        out, address, ranges, written = 0, {}, {}, []
+        for name, values in call.operands.items():
+            slot, labels = slots[name], 0
+            for v in values:
+                if v is PTX_SINK or isinstance(v, str):
+                    continue
+                if 'w' in slot.rw:
+                    written.append(v)
+                if 'r' in slot.rw:
+                    labels |= self.value(v)
+            if slot.kind == 'addr' and memory:
+                ranges[name] = self.spread(self.place(values[0]), self.width(op, call)) if len(values) == 1 else None
+            if not registers and 'w' not in slot.rw and name not in _DATA_OPERANDS.get(op, ()):
+                self.steers(labels, f'operand {name} of {op}')
+            address[name] = labels
+            if slot.kind != 'addr':  # an address operand adds what it points at, below
+                out |= labels
+        if call.predicate is not None:
+            labels = self.value(call.predicate)
+            if not registers:
+                self.steers(labels, f'the predicate of {op}')
+            out |= labels
+        if memory:
+            for name in memory[0]:
+                out |= self.contents(self.mapped(address[name])) if name == 'tmap' else self.contents(
+                    address[name], ranges.get(name))
+        if op.startswith(('tirx.ptx.tcgen05_ld', 'tirx.ptx.wgmma')):
+            out |= DATA
+        for v in written:
+            self.register_write(v, out, call.predicate)
+        if memory:
+            for name in memory[1]:
+                if name == 'tmap':
+                    self.write(self.mapped(address[name]), out)
+                else:
+                    self.write(address[name], out, ranges.get(name))
+        return out
+
+    def register_write(self, v, labels, predicate):
+        """An instruction's destination register. Under a predicate it may keep what it held."""
+        if _cls(v) == 'Var' and _key(v) in self.object:
+            var, indices = v, []
+        elif _cls(v) == 'TensorLoad':
+            var, indices = v.source, list(v.indices)
+        else:
+            raise DataReaches(f'a destination that is a {_cls(v)}')
+        if _key(var) not in self.object or self.registers(var) is None:
+            raise DataReaches('a destination outside registers')
+        before = self.under
+        self.under = before or predicate is not None and bool(self.value(predicate) & DATA)
+        self.store(var, indices, labels, certain=predicate is None)
+        self.under = before
+
+    # ---- statements ----
+    def scoped(self, body, data=False):
+        """A body that may not run: what it sets does not certainly hold a value after it."""
+        kept, before = set(self.set), self.under
+        self.under = before or data
+        self.stmt(body)
+        self.set, self.under, after = kept, before, self.set
+        return after
+
+    def stmt(self, s):
+        name = _cls(s)
+        if name == 'SeqStmt':
+            for child in s.seq:
+                self.stmt(child)
+            return
+        self.memo = {}
+        if name == 'Bind':
+            self.bind(s.var, s.value)
+        elif name == 'Evaluate':
+            self.value(s.value)
+        elif name == 'TensorStore':
+            self.store(s.dest, list(s.indices), self.value(s.value), lanes=_lanes(s.value))
+        elif name == 'If':
+            data = bool(self.value(s.condition) & DATA)
+            after = self.scoped(s.then_case, data)
+            if s.else_case is not None:
+                other = self.scoped(s.else_case, data)  # first: it replaces self.set
+                self.set |= after & other
+        elif name == 'While':
+            self.steers(self.value(s.condition), 'the condition of a while loop')
+            self.effect('a while loop')
+            self.scoped(s.body)
+        elif name == 'For':
+            self.steers(self.value(s.begin) | self.value(s.end) | self.value(s.step), 'a loop bound')
+            self.labels.setdefault(_key(s.var), 0)
+            self.scoped(s.body)
+        elif name == 'RegionStmt':
+            if _op(s) != 'tirx.device_entry':
+                raise DataReaches(f'region {_op(s)}')
+            for a in s.args:
+                self.steers(self.value(a), 'the launch shape')
+            self.stmt(s.body)
+        elif name in ('Break', 'Continue'):
+            self.effect(name.lower())
+        else:
+            raise DataReaches(f'statement {name}')
+
+    def bind(self, var, value):
+        k = _key(var)
+        if _cls(value) == 'Call' and _op(value) == 'tirx.alloc_tensor':
+            _, _, scope = _tensor_type(var)
+            self.new_object(var, registers=scope.startswith('local'))
+            if self.under:
+                self.effect('a shared allocation') if not scope.startswith('local') else self.inner.add(k)
+            return
+        if _cls(value) == 'Call' and _op(value) == 'tirx.stack_alloca':  # a tensor map on the host's stack
+            return self.new_object(var)
+        if _cls(value) == 'Call' and _op(value) == 'tirx.decl_tensor':
+            labels = 0
+            for a in value.args:
+                labels |= self.value(a)
+            self.steers(labels, 'the address of a view')
+            if not labels:
+                raise DataReaches('a view of unknown memory')
+            place = self.place(value.args[0])
+            if place:
+                self.views[k] = place
+            if labels & ~self.object.get(k, 0):
+                self.object[k], self.changed = self.object.get(k, 0) | labels, True
+            return
+        labels = self.value(value)
+        self.places[k] = self.place(value)
+        self.labels.setdefault(k, 0)
+        self.grow(k, labels | (DATA if self.under else 0))
+
+
+def data_independent(func, given=()):
+    """(whether no data value can steer synccheck or racecheck on this normalized function, why not).
+
+    given: the names of the integer parameters the check fills with the task's own values. False is no
+    finding: the kernel may be correct, and the analysis may have been unable to tell."""
+    try:
+        _DataFlow(func, frozenset(given)).run()
+        return True, None
+    except DataReaches as reason:
+        return False, str(reason)[:300]
+    except Exception as fault:  # an unread node or call: not shown, never a verdict
+        return False, f'{type(fault).__name__}: {fault}'[:300]
