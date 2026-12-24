@@ -1,0 +1,31 @@
+{
+  "name": "rope_kv_append",
+  "status": "cpu_only",
+  "summary": "Rotary embedding of up to 8192 new BF16 keys (8 heads, d 128) and the append of keys and values to a paged BF16 KV cache [2, 512, 64, 8, 128] in place, at the positions of 32 sequences of different lengths; the rest of the cache stays untouched.",
+  "entry": "rope_kv_append",
+  "parameters": ["K_NEW", "V_NEW", "ROPE", "OFFSETS", "POS", "PAGE_TABLE", "KV_CACHE"],
+  "prompt": "rope-kv-append.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "rope_kv_append", "docs": "ROPE_KV_APPEND.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "rope_kv_append_reference.numsim_case (random), assessed by rope_kv_append_reference.assess"
+  },
+  "oracle": {
+    "module": "rope_kv_append_reference.py",
+    "cases": ["random_lengths", "page_edges", "decode_step", "empty_sequences", "one_new_token", "full_sequences", "magnitudes", "random"],
+    "tolerance": "new keys: half the bfloat16 spacing + 2^-20 x (|k cos| + |k sin|); new values and every other cache element bit-identical; inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "rope_kv_append_reference.py"],
+  "default_shape": "b32_t8192_h8_d128_p64",
+  "shapes": {
+    "b32_t8192_h8_d128_p64": {
+      "task_id": "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1",
+      "prompt_fields": {},
+      "worker": "rope_kv_append_worker.py",
+      "reference": "rope_kv_append_reference.py",
+      "generated_files": {"rope_kv_append_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('rope_kv_append_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

@@ -1,4 +1,5 @@
-"""CPU oracles of the tasks whose output is a choice made by float32 inputs: exact ids, ties and near ties.
+"""CPU oracles of the tasks that choose or place by their inputs: routing and sampling (exact ids, ties, near ties)
+and the KV cache append (positions).
 
 As in test_task_oracles, each "kernel" is a NumPy stand-in run through task_worker.check_cases."""
 import unittest
@@ -336,6 +337,138 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         def sum_of_two(x):
             x['PROBS'][3] *= 2
         for change in (draw_at_a_sum, k_of_zero, draw_of_one, negative, subnormal, sum_of_two):
+            inputs = {k: v.copy() for k, v in good.items()}
+            change(inputs)
+            with self.subTest(contract=change.__name__), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+
+class RopeKvAppendTests(SelectionContract, unittest.TestCase):
+    TASK = 'rope_kv_append'
+    LENGTHS = ['random', 'random_lengths', 'empty_sequences']
+    REJECTED = {
+        'cached_length_ignored_by_the_rotation': ({'angle_from': 'token'}, ['random', 'decode_step']),
+        'rotation_one_position_late': ({'angle_shift': 1}, ['random', 'decode_step', 'page_edges']),
+        'neighbours_paired': ({'pairs': 'interleaved'}, ['random', 'magnitudes']),
+        'rotated_backwards': ({'sine': -1}, ['random']),
+        'keys_not_rotated': ({'sine': 0, 'cosine': 1}, ['random']),
+        'values_rotated': ({'values': 'rotated'}, ['random']),
+        'keys_and_values_swapped': ({'halves': (1, 0)}, ['random']),
+        'rope_in_bf16': ({'rope': BF16}, ['random', 'magnitudes']),
+        'products_in_bf16': ({'products': BF16}, ['random', 'magnitudes']),
+        'keys_truncated_to_bf16': ({'rounding': 'down'}, ['random']),
+        'page_table_ignored': ({'pages': 'in_order'}, LENGTHS),
+        'append_at_the_next_page': ({'place': 'next_page'}, ['random', 'page_edges']),
+        'append_at_row_zero': ({'place': 'row_zero'}, ['random', 'page_edges']),
+        # The first page of a sequence is looked up once, for all of its tokens.
+        'one_page_per_sequence': ({'place': 'first_page'}, ['page_edges', 'random', 'full_sequences']),
+        'padding_appended': ({'padding': True}, ['decode_step', 'empty_sequences']),
+        'token_given_to_an_empty_sequence': ({'side': 'left'}, ['empty_sequences', 'random']),
+        'last_token_dropped': ({'dropped': 1}, ['random', 'decode_step']),
+        'rest_of_the_page_cleared': ({'cleared': True}, ['random', 'page_edges', 'decode_step'])}
+
+    def kernel(self, *, angle_from='position', angle_shift=0, pairs='halves', sine=1, cosine=None, values='copied',
+               halves=(0, 1), rope=F32, products=F32, rounding='nearest', pages='table', place='position',
+               padding=False, side='right', dropped=0, cleared=False):
+        o = self.oracle
+
+        def run(state):
+            offsets, cache = state['OFFSETS'], state['KV_CACHE'].copy()
+            token = np.arange(o.T if padding else max(offsets[-1] - dropped, 0))
+            starts = offsets[:-1]
+            sequence = np.searchsorted(starts, token, side=side) - (side == 'right')
+            sequence = np.clip(sequence, 0, o.B - 1)
+            index = token - starts[sequence]
+            position = np.clip(state['POS'][sequence] + index, 0, o.MAXL - 1)
+            angle = np.minimum((position if angle_from == 'position' else index) + angle_shift, o.MAXL - 1)
+            cos, sin = (state['ROPE'][angle, None, :, i].astype(rope).astype(F32) for i in (0, 1))
+            cos, sin = cos if cosine is None else np.full_like(cos, cosine), sin * F32(sine)
+
+            def rotate(x):
+                x = x[token].astype(F32)
+                low, high = (x[..., :o.HALF], x[..., o.HALF:]) if pairs == 'halves' else (x[..., ::2], x[..., 1::2])
+                product = lambda a, b: (a * b).astype(products).astype(F32)
+                parts = product(low, cos) - product(high, sin), product(high, cos) + product(low, sin)
+                y = np.concatenate(parts, axis=-1) if pairs == 'halves' else np.stack(parts, axis=-1).reshape(x.shape)
+                return (y.view('uint32') >> 16).astype('uint16').view(BF16) if rounding == 'down' else y.astype(BF16)
+            keys = rotate(state['K_NEW'])
+            new = rotate(state['V_NEW']) if values == 'rotated' else state['V_NEW'][token]
+            slot, row = position // o.PAGE, position % o.PAGE
+            if place == 'next_page':
+                first = -(-state['POS'][sequence] // o.PAGE) * o.PAGE + index
+                slot, row = np.minimum(first // o.PAGE, o.MAXP - 1), first % o.PAGE
+            elif place == 'row_zero':
+                slot, row = index // o.PAGE, index % o.PAGE
+            elif place == 'first_page':
+                slot = state['POS'][sequence] // o.PAGE
+            page = state['PAGE_TABLE'][sequence, slot] if pages == 'table' else (sequence * 16 + slot) % o.P
+            if cleared:
+                for b in range(o.B):
+                    end = int(state['POS'][b] + offsets[b + 1] - offsets[b])
+                    if end % o.PAGE:
+                        cache[:, state['PAGE_TABLE'][b, end // o.PAGE], end % o.PAGE:] = 0
+            cache[halves[0], page, row], cache[halves[1], page, row] = keys, new
+            return {**state, 'KV_CACHE': cache}
+        return run
+
+    def test_reference_matches_a_plain_loop(self):
+        """The rule written out token by token, in every case, for some of the tokens."""
+        o = self.oracle
+        for name, (inputs, expected) in self.prepared.items():
+            offsets, seen = inputs['OFFSETS'].tolist(), 0
+            for b in range(o.B):
+                for t in range(offsets[b], offsets[b + 1]):
+                    p = int(inputs['POS'][b]) + t - offsets[b]
+                    page = int(inputs['PAGE_TABLE'][b, p // o.PAGE])
+                    self.assertEqual((page, p % o.PAGE), (expected['page'][t], expected['row'][t]))
+                    seen += 1
+                    if t % 97:
+                        continue
+                    k, (g, i) = inputs['K_NEW'][t].astype('float64'), (t % o.HKV, t % o.HALF)
+                    cos, sin = (float(x) for x in inputs['ROPE'][p, i])
+                    exact = k[g, i] * cos - k[g, i + 64] * sin, k[g, i + 64] * cos + k[g, i] * sin
+                    self.assertEqual(expected['keys'][t, g, [i, i + 64]].tolist(), list(exact))
+            with self.subTest(case=name):
+                self.assertEqual(seen, len(expected['page']))
+                changed = (expected['KV_CACHE'].view('uint16') != inputs['KV_CACHE'].view('uint16')).any(axis=(0, 3, 4))
+                self.assertEqual(int(changed.sum()), seen)
+
+    def test_one_changed_element_of_the_old_cache_is_found(self):
+        inputs, expected = self.prepared['random']
+        free = np.ones(inputs['KV_CACHE'].shape[1:3], dtype=bool)
+        free[expected['page'], expected['row']] = False
+        page, row = np.argwhere(free)[-1]
+        after = {**inputs, 'KV_CACHE': expected['KV_CACHE'].copy()}
+        self.assertTrue(self.oracle.assess(inputs, after, expected)['ok'])
+        after['KV_CACHE'].view('uint16')[1, page, row, 7, 127] ^= 1
+        check = self.oracle.assess(inputs, after, expected)
+        self.assertEqual((check['ok'], check['failed_other_elements'], check['failed_elements']), (False, 1, 1))
+
+    def test_timed_case_has_the_same_lengths_for_every_seed(self):
+        timed = [list(self.oracle.cases(seed))[-1] for seed in (0, 1)]
+        self.assertEqual([name for name, _ in timed], ['random', 'random'])
+        (_, a), (_, b) = timed
+        for name in ('OFFSETS', 'POS'):
+            np.testing.assert_array_equal(a[name], b[name])
+        self.assertEqual(int(a['OFFSETS'][-1]), self.oracle.T)
+        self.assertFalse(np.array_equal(a['PAGE_TABLE'], b['PAGE_TABLE']))
+
+    def test_broken_integers_are_outside_the_contract(self):
+        o = self.oracle
+        _, good = o.numsim_case()
+
+        def decreasing(x):
+            x['OFFSETS'][5] = x['OFFSETS'][6] + 1
+
+        def too_long(x):
+            x['POS'][0] = o.MAXL
+
+        def shared_page(x):
+            x['PAGE_TABLE'][2, 0] = x['PAGE_TABLE'][1, 0]
+
+        def missing_page(x):
+            x['PAGE_TABLE'][0, 0] = -1
+        for change in (decreasing, too_long, shared_page, missing_page):
             inputs = {k: v.copy() for k, v in good.items()}
             change(inputs)
             with self.subTest(contract=change.__name__), self.assertRaises(ValueError):

@@ -40,6 +40,7 @@ ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_
            'grouped_gemm_worker.py', 'gdn_verify_worker.py', 'gdn_prefill_worker.py',
            'kda_decode_worker.py', 'kda_prefill_worker.py',
            'mxfp8_gemm_worker.py', 'nvfp4_gemm_worker.py',
+           'rope_kv_append_worker.py',
            'top_k_top_p_worker.py',
            'moe_routing_worker.py',
            'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
