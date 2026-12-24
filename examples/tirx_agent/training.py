@@ -85,8 +85,10 @@ def exclusion_causes(sample):
     causes = [failure_cause(c) for c in meta.get('tirx_candidates', [])
               if failure_credit(c['report']) is None and not (c['report'].get('correct') and c['report'].get('eligible', True))]
     if meta.get('tirx_terminal_unjudged'):
-        causes.append(failure_cause({'report': {'failure_kind': 'sandbox_infrastructure',
-                                                'error': meta.get('tirx_terminal_sandbox_failure')}}, stage='final_evaluation'))
+        judge = meta.get('tirx_terminal_judge_failure')
+        causes.append(failure_cause({'report': {'failure_kind': 'judge_unavailable' if judge else 'sandbox_infrastructure',
+                                                'error': judge or meta.get('tirx_terminal_sandbox_failure')}},
+                                    stage='final_evaluation'))
     return causes or None
 
 

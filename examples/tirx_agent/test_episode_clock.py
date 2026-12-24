@@ -39,6 +39,11 @@ class EpisodeClockTests(unittest.TestCase):
         with self.assertRaises(WaitCapExceeded):
             clock.check_cap()
         clock.check_cap()  # once: the episode is ending and its last evaluation must not be cut short
+        clock.check_judge_wait(59, 60)
+        with self.assertRaises(WaitCapExceeded):  # every time, for a judge that stays away
+            clock.check_judge_wait(60, 60)
+        with self.assertRaises(WaitCapExceeded):
+            clock.check_judge_wait(61, 60)
         self.assertTrue(clock.capped())
         record = clock.record()
         self.assertEqual(record['cap_reached'], 200)

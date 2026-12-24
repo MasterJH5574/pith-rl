@@ -597,7 +597,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         started = time.monotonic()
         # Busy/disconnect retries stop once the judge has had the request this long (JudgeWindow).
         window = JudgeWindow(judge_wait_seconds())
-        retries = disconnects = 0
+        retries, disconnects, waiting = 0, 0, None  # waiting: since when the judge has not taken it
         sandbox_failures = 0
         while True:
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
@@ -626,6 +626,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
                               f'{time.monotonic() - started:.1f}s: {error}', flush=True)
                     raise
+                waiting = waiting or time.monotonic()
+                episode_clock.check_judge_wait(time.monotonic() - waiting, judge_wait_seconds())
                 retries += 1
                 print(f'{directory.name}: {error}; retry {retries} after '
                       f'{time.monotonic() - started:.1f}s', flush=True)
@@ -946,8 +948,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
             sample.metadata['tirx_performance_score'], sample.reward = score, score['reward']
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except WaitCapExceeded as error:
-        # Our waits took the episode to its real-time cap before it had any candidate: nothing to
-        # grade, so it is excluded, never graded -1 (with a candidate, the cap grades it instead).
+        # Our waits took the episode to its real-time cap before it had any candidate, or the judge was not there for
+        # its last one and no earlier one can be graded: it is excluded, never graded -1.
         cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'wait_cap_no_candidate',
                  'stage': 'episode', 'exit_code': None, 'error': str(error)}
         placeholder = exclude_ungraded(sample, error, directory, evaluation, causes=[cause])

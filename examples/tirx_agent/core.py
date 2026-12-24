@@ -1562,7 +1562,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         return {**observation, 'kernel_probe': line}
 
     async def finalize(reason, status):
-        if hasattr(deadline, 'disarm'):
+        if hasattr(deadline, 'disarm') and reason != 'first_correct':  # there the episode goes on, under its cap
             deadline.disarm()  # the final evaluation is not cut short by the wait cap
         # The digest of kernel.py as the episode leaves it; unread, the last candidate stands for it.
         final = next((c['sha256'] for c in reversed(sample.metadata['tirx_candidates'])
@@ -1600,16 +1600,17 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     await remeasure_candidates(deferral)
                 finally:
                     sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
-        except SandboxInfrastructureError as error:
+        except (SandboxInfrastructureError, WaitCapExceeded) as error:  # no sandbox, or no judge (check_judge_wait)
             # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
             # Nor what the unchanged start kernel earns when it counts as correct, unless another is unjudged.
             unchanged = start_correct is not None and final == start_digest
             if best is None and not (unchanged and not unjudged_candidates(judged(), start_digest)):
                 raise
-            sample.metadata['tirx_terminal_sandbox_failure'] = str(error)[:2000]
+            missing = 'sandbox' if isinstance(error, SandboxInfrastructureError) else 'judge'
+            sample.metadata[f'tirx_terminal_{missing}_failure'] = str(error)[:2000]
             if not unchanged and not any(c['sha256'] == final for c in sample.metadata['tirx_candidates']):
                 sample.metadata['tirx_terminal_unjudged'] = True  # see performance_reward.withhold_unjudged
-            print('The final evaluation had no sandbox; graded on '
+            print(f'The final evaluation had no {missing}; graded on '
                   + (f'candidate {best["id"]}' if best is not None else 'the start kernel') + f': {error}', flush=True)
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
