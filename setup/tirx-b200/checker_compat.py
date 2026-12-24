@@ -319,13 +319,17 @@ def representative_check(mode, func, inputs, normalization):
     # a CTA: it only decides between this result and an incomplete one.
     if not _within_limits(report, 1):
         return None
-    if report.get('verdict') != 'clean':
-        try:
+    writes = (report.get('native') or {}).get('same_value_writes')
+    try:
+        if report.get('verdict') != 'clean':
             report = carried_report(report, plan)
-        except _NoCarry:
-            return None
-        if report is None:
-            return None
+            if report is None:
+                return None
+        if writes:  # not findings, but settle (harness_check) decides on them
+            report = {**report, 'native': {**(report.get('native') or {}),
+                                           'same_value_writes': [_carry_write(write, plan) for write in writes]}}
+    except _NoCarry:
+        return None
     normalization['checked_ctas'] = len(plan['reps'])
     normalization['launched_ctas'] = int(np.prod(plan['grid']))
     return report
@@ -372,6 +376,13 @@ def carried_report(report, plan):
                 'carried_from_representatives': True}
     except _NoCarry:
         return None
+
+
+def _carry_write(write, plan):
+    """An entry of the reduced launch's native.same_value_writes in the launch's own ids, as carried_report's."""
+    finding = _carry_finding({'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': write},
+                             [int(r) for r in plan['reps']], int(plan['warps_per_cta']))
+    return {**finding['details'], 'message': finding['message']}
 
 
 def _source_line(span):

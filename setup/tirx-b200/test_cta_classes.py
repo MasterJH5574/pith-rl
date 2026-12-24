@@ -14,6 +14,7 @@ import numpy as np
 from factory_contract import load_kernel
 import checker_compat
 from checker_compat import CtaRefuse, analyze_ctas, normalize_for_checks, representative_check
+import harness_check
 from harness_check import check
 
 # Each of GRID CTAs copies one row of A to C through shared memory, 64 threads, two column halves.
@@ -34,7 +35,7 @@ def gemm(
     word = txl.local_scalar("uint16")
     PRELUDE
     for k in range(2):
-        txl.ptx.ld.global_.nc.b16(word, A.ptr_to([ROW, tid + 64 * k]))
+        txl.ptx.ld.global_.nc.b16(word, A.ptr_to([FROM, tid + 64 * k]))
         txl.ptx.st.shared.b16(s.ptr_to([tid]), word)
         BARRIER
         txl.ptx.ld.shared.b16(word, s.ptr_to([(tid + 1) % 64]))
@@ -52,7 +53,7 @@ def gemm(A: T.Tensor((128, 128), "bfloat16"), B: T.Tensor((128, 128), "bfloat16"
     Ct = T.decl_tensor(C.data, ty_args=[T.Tensor((128, 128), T.bfloat16, layout=T.TileLayout.from_iters(shard=[T.Iter(128, 1, "m"), T.Iter(128, 128, "m")], replica=[]))])
     Ct[b * 8, t] = A[b * 8, t]
 '''
-CLEAN = {'ROW': 'cta * 8', 'BARRIER': 'txl.cuda.cta_sync()', 'PRELUDE': 'pass', 'EXTRA': 'pass'}
+CLEAN = {'FROM': 'ROW', 'ROW': 'cta * 8', 'BARRIER': 'txl.cuda.cta_sync()', 'PRELUDE': 'pass', 'EXTRA': 'pass'}
 
 def kernel(**changes):
     source = TILED
@@ -136,7 +137,7 @@ UNSEEN = {
                                     '>= txl.uint32(1024)), txl.then_():\n'
                                     '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
     # an int8 cast that wraps: CTAs 0 and 8 write the same rows
-    'wrapping_address': (kernel(ROW='txl.cast(txl.cast(cta * 16, "int8"), "int64") % 128'), 'range'),
+    'wrapping_address': (kernel(FROM='cta * 8', ROW='txl.cast(txl.cast(cta * 16, "int8"), "int64") % 128'), 'range'),
     # an int32 shift by 33 is a shift by 1 in the checker (the amount wraps): the guard is true for
     # threads 2-63, so every CTA also writes row 0 of C
     'wide_shift_guard': (kernel(EXTRA='with txl.if_((txl.cast(txl.thread_id(), "int32") >> (txl.cast(cta, "int32") // txl.int32(64) + txl.int32(33))) '
@@ -166,6 +167,16 @@ UNSEEN = {
 
 
 
+def full_report(mode, func, inputs):
+    """mode's report on every CTA of the launch. racecheck's is judged as harness_check judges it: a planted race that
+    stores zeros on zero inputs is found on other data (settle)."""
+    import tirx_harness
+    if mode != 'racecheck':
+        return getattr(tirx_harness, mode)(func, inputs).to_dict()
+    with patch.object(harness_check, 'representative_check', return_value=None):
+        return harness_check.settle(mode, func, {'parameters': None}, func, inputs, {})
+
+
 class CtaClassTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -177,9 +188,8 @@ class CtaClassTests(unittest.TestCase):
         return normalize_for_checks(load_kernel(self.path))[0]
 
     def full(self, func):
-        import tirx_harness
         inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
-        return {mode: getattr(tirx_harness, mode)(func, inputs).to_dict()['verdict'] for mode in ('synccheck', 'racecheck')}
+        return {mode: full_report(mode, func, inputs)['verdict'] for mode in ('synccheck', 'racecheck')}
 
     def gate(self, source):
         """harness_check's verdicts and how many CTAs each check covered."""
@@ -199,10 +209,9 @@ class CtaClassTests(unittest.TestCase):
 
     def full_kinds(self, func):
         """The full launch's failure kind per checker, as harness_check.diagnostic gives it."""
-        import tirx_harness
         from harness_check import diagnostic
         inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
-        return {mode: diagnostic({'tool': mode, 'report': getattr(tirx_harness, mode)(func, inputs).to_dict()})['failure_kind']
+        return {mode: diagnostic({'tool': mode, 'report': full_report(mode, func, inputs)})['failure_kind']
                 for mode in ('synccheck', 'racecheck')}
 
     def gate_kinds(self, source):
@@ -216,7 +225,8 @@ class CtaClassTests(unittest.TestCase):
             'intra_cta_race': (kernel(BARRIER='pass'), 1),  # a shared-memory race in every CTA
             # CTA 15 skips the barrier: its own class, so the reduced launch holds it
             'last_cta_race': (kernel(BARRIER='with txl.if_(cta != 15), txl.then_():\n            txl.cuda.cta_sync()'), 2),
-            'cross_cta_race': (kernel(ROW='cta // 2 * 8'), None),  # two CTAs write the same row
+            # two CTAs write the same row, each a row of its own of A
+            'cross_cta_race': (kernel(ROW='cta // 2 * 8', FROM='cta * 8'), None),
             'last_cta_out_of_bounds': (kernel(ROW='cta * 8 + 8'), None),
         }
         for name, (source, checked) in cases.items():

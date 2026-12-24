@@ -2071,36 +2071,76 @@ def data_inputs(func, spec, zeros, given):
     return values, DATA_CASE if public else DATA_RANDOM
 
 
+# racecheck lets unordered writes of equal bytes pass and lists them (native.same_value_writes). On zeros, values that
+# differ on the task's data are equal too, so such writes pass only when a second run proves them (settle).
+SAME_VALUE_KEPT = ('{first} There, unordered writes stored equal values. {why}')
+NO_TELLING_DATA = 'No other data could show whether the values are always equal.'
+NOT_PROVEN = 'With {data} in {names} the check did not show that they are always equal.'
+
+
+def unproven_writes(mode, report):
+    """The same-value writes of a report that say nothing about other data: all but stores of literals."""
+    writes = (report.get('native') or {}).get('same_value_writes') if mode == 'racecheck' else None
+    return [write for write in writes or () if not write.get('constant')]
+
+
+def write_site(write):
+    """What racecheck groups same-value writes by: memory space, the two source instructions in either order, and
+    whether one warp ran both. Lanes and addresses are examples, which change with the schedule."""
+    sides = [write['prior'], write['current']]
+    operations = [side['operation'] for side in sides]
+    return (sides[1]['space'], *sorted((op['kernel_index'], op['source_op_id']) for op in operations),
+            operations[0]['global_warp_id'] == operations[1]['global_warp_id'])
+
+
+def with_races(report, writes, first, why):
+    """The report with these same-value writes as the races they are unless their values are always equal."""
+    races = [{'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': {
+        **write, 'status': 'error', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
+    return {**report, 'verdict': 'error', 'findings': [*races, *(report.get('findings') or [])],
+            'inputs': SAME_VALUE_KEPT.format(first=first, why=why)}
+
+
 def settle(mode, func, spec, normalized, zeros, normalization):
     """The report of synccheck or racecheck on a kernel, with the inputs it speaks for in `inputs`.
 
     The checks run a kernel on zeros and the task's integer inputs (control_input_runs). That settles a kernel in
-    which no data value can steer the check (checker_compat.data_independent). Any other is checked on every CTA,
-    and when the check passes, once more on random data beside the integer inputs it passed with (and, after an
-    error there that proves no defect, the ones that follow): it passes only if both runs do. A run that does not
-    finish leaves the kernel without a verdict, whatever the other found, and so does a kernel there is no data for."""
+    which no data value can steer the check (checker_compat.data_independent), unless racecheck let unordered writes
+    pass because they stored the same value (unproven_writes): zeros are equal whatever the kernel computes. Any other
+    kernel that passes is checked once more, on every CTA, on random data beside the integer inputs it passed with
+    (and, after an error there that proves no defect, the ones that follow). It passes only if both runs do. A run
+    that does not finish leaves the kernel without a verdict, whatever the other found, and so does a kernel there is
+    no data for.
+
+    The second run proves a same-value write only if it ends clean or for review, holds data in every input, and made
+    the same pair of writes, as it does when no data steers the kernel. Any other stays the race it is by the rules."""
     import tirx_harness
 
     def full(inputs):  # on copies: the simulator writes into the arrays it is given
         copies = {name: array.copy() for name, array in inputs.items()}
         return getattr(tirx_harness, mode)(normalized, copies).to_dict()
 
+    def first(inputs):
+        return (independent and representative_check(mode, normalized, inputs, normalization)) or full(inputs)
+
     passes = lambda report: diagnostic({'tool': mode, 'report': report})['failure_kind'] is None
+    checked = lambda run: INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY
     runs = control_input_runs(func, spec, zeros)
     given = [name for name in zeros if runs[-1][0][name] is not zeros[name]]
     independent, _ = data_independent(normalized, given)
-    if independent:
-        report, (_, integers) = checked_on(runs, lambda inputs: (
-            representative_check(mode, normalized, inputs, normalization) or full(inputs)))
-        return {**report, **({'inputs': INPUTS_CHECKED.format(values=integers)} if integers else {})}
-    report, run = checked_on(runs, full)
+    report, run = checked_on(runs, first)
+    writes = unproven_writes(mode, report)
+    if independent and not (writes and passes(report)):
+        return {**report, **({'inputs': checked(run)} if run[1] else {})}
     if not passes(report):
-        return {**report, 'inputs': INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY}
+        return {**report, 'inputs': checked(run)}
     values, data = data_inputs(func, spec, zeros, given)
-    if not values:
-        raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
     names = ', '.join(name for name in zeros if name in values)
     rest = [name for name in zeros if name not in values and name not in given]
+    if writes and (rest or not values):  # an input left at zeros says nothing of its values
+        return with_races(report, writes, checked(run), NO_TELLING_DATA)
+    if not values:
+        raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
 
     def said(on):  # the zeros ran on `run`'s integer inputs, which are not this run's if the kernel left those since
         beside = lambda text, values: text.format(values=values) if values else ''
@@ -2112,8 +2152,33 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     except Exception as exc:  # from the last run: checked_on goes on after any other
         exc.checked_inputs = said(runs[-1])
         raise
-    # Both passed: the report with findings (review level) says more.
-    return {**(report if report.get('findings') and passes(second) else second), 'inputs': said(settled)}
+    if writes and settled is not run:  # the second run left the short values, where the writes were
+        report, run = first(settled[0]), settled
+        writes = unproven_writes(mode, report)
+        if not passes(report):
+            return {**report, 'inputs': checked(run)}
+    said = said(settled)
+    # An error of which no finding proves a defect: the check stopped, so its equal writes prove nothing either.
+    stopped = second.get('verdict') == 'error' and second.get('findings') and all(
+        finding_class(finding) == 'unproven' for finding in second['findings'])
+    if not passes(second) and not (writes and stopped):
+        return {**second, 'inputs': said}
+    if second.get('verdict') not in ('clean', 'review'):
+        left = writes
+    elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
+        left = []
+    else:
+        made = {write_site(write) for write in unproven_writes(mode, second)}
+        left = [write for write in writes if write_site(write) not in made]
+    if left:
+        return with_races(report, left, checked(run), NOT_PROVEN.format(data=data, names=names))
+    # Both passed: the report with findings (review level) says more. Its same-value writes are the second run's.
+    if report.get('findings') and passes(second):
+        native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}
+        if 'same_value_writes' in (second.get('native') or {}):
+            native['same_value_writes'] = second['native']['same_value_writes']
+        return {**report, 'native': native, 'inputs': said}
+    return {**second, 'inputs': said}
 
 
 def with_checked_inputs(result, exc):

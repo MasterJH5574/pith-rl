@@ -328,8 +328,8 @@ class ShiftTests(unittest.TestCase):
             self.assertEqual(*out)
 
     def test_seeded_bugs_keep_their_full_launch_verdict(self):
-        import tirx_harness
         from harness_check import check, diagnostic
+        from test_cta_classes import full_report
         shapes = {'A': (64, 4, 16), 'B': (64, 2, 16), 'C': (64, 4, 16)}
         cases = {
             'clean': (window(), 8),
@@ -346,7 +346,7 @@ class ShiftTests(unittest.TestCase):
                 inputs = {n: np.zeros(s, dtype='uint16') for n, s in shapes.items()}
                 for mode in ('racecheck', 'synccheck'):
                     gate = check(self.path, mode)
-                    full = getattr(tirx_harness, mode)(func, inputs).to_dict()
+                    full = full_report(mode, func, inputs)
                     self.assertEqual(gate['report']['verdict'], full['verdict'], mode)
                     self.assertEqual(gate['failure_kind'], diagnostic({'tool': mode, 'report': full})['failure_kind'])
                     if mode == 'racecheck':

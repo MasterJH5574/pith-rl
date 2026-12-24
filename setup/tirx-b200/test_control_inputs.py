@@ -182,15 +182,16 @@ class ControlInputTests(unittest.TestCase):
 
     def test_an_error_on_the_short_inputs_needs_one_on_the_tasks_own(self):
         # The sequence lengths are the contract's: a kernel may hold them as constants, and on other lengths its
-        # sequences then overlap in the output.
+        # sequences then overlap in the output, each with a value of its own.
+        own = {'SOURCE': 'Q.ptr_to([i, cta, tid])'}
         fixed = ('txl.ptx.ld.global_.s32(first, CU_SEQLENS.ptr_to([cta]))\n'
                  '    txl.assign(last, first + txl.Select(cta == 0, 1000, txl.Select(cta == 1, 2048, 1048)))')
-        result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed), 'racecheck')
+        result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed, **own), 'racecheck')
         self.assertEqual((result['status'], result['report']['verdict']), ('passed', 'clean'), result)
         self.assertIn("the numsim case's CU_SEQLENS", result['report']['inputs'])
         short = {'CU_SEQLENS': oracle_of('gdn_prefill').CU}
         with mock.patch.object(oracle_of('gdn_prefill'), 'CHECK_INPUTS', short):  # the short run is the task's own
-            result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed), 'racecheck')
+            result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed, **own), 'racecheck')
         self.assertIn('CU_SEQLENS = [0, 1000, 3048, 4096]', result['report']['inputs'])
         # A kernel that is clean on the short inputs ends there.
         result = self.check('gdn_prefill', kernel('gdn_prefill'), 'racecheck')

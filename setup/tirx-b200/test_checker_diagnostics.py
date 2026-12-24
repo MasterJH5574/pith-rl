@@ -81,7 +81,7 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
 ''')
             return load_kernel(self.path, entry='k', parameters=('S', 'D'))
         def verdict(func):
-            return tirx_harness.racecheck(func, {n: np.zeros(128, 'float32') for n in 'SD'}).to_dict()['verdict']
+            return tirx_harness.racecheck(func, {n: np.arange(128, dtype='float32') for n in 'SD'}).to_dict()['verdict']
         hint = ', preferred_shared_memory_carveout=100'
         original = kernel(hint)
         text = original.script()
@@ -324,7 +324,7 @@ def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'
 
     def test_refolding_requires_equal_expansion_and_preserves_race(self):
         from checker_compat import checked_loop_form
-        import tirx_harness
+        from test_cta_classes import full_report
         source = """import tirx_kernels.tirx_lite as txl
 @txl.kernel()
 def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'), C: txl.Tensor((128,128),'bfloat16')):
@@ -345,7 +345,7 @@ def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'
         compact,count = checked_loop_form(self.path,source,f,**params)
         self.assertEqual(count,2)
         inputs={str(p.name):np.zeros((128,128),dtype='uint16') for p in compact.params}
-        report=tirx_harness.racecheck(compact,inputs).to_dict()
+        report=full_report('racecheck',compact,inputs)
         self.assertTrue(any(x['kind']=='data_race' for x in report['findings']),report['verdict'])
 
     # The shape of a model kernel that ran the CPU gate past its 600 s budget: helper functions,
@@ -403,9 +403,9 @@ def gemm(
         return f, compact, count
 
     def verdicts(self, func):
-        import tirx_harness
+        from test_cta_classes import full_report
         inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
-        return {mode: getattr(tirx_harness, mode)(func, inputs).to_dict() for mode in ('synccheck', 'racecheck')}
+        return {mode: full_report(mode, func, inputs) for mode in ('synccheck', 'racecheck')}
 
     def test_refolding_covers_helpers_and_let_bound_thread_id(self):
         # 4 x 16 x 64 = 4096 unrolled iterations: rolled into the three loops, checked quickly and clean.
