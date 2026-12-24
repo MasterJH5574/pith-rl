@@ -1121,11 +1121,19 @@ class KcoralEvaluator:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
-        seconds = measured_seconds(report)
-        if record_proof and report.get('numerically_correct') is True and seconds is not None:
-            if proof is None or seconds > proof['slowest_seconds']:
-                self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': stem.name}
+        if record_proof:
+            self.prove(source, report, stem.name)
         return report
+
+    def prove(self, source, report, measured_in=None):
+        """Keep these bytes as measured correct (self.proven) when their report says so. measured_in: that evaluation's
+        name, the latest by default."""
+        digest, seconds = hashlib.sha256(source.encode()).hexdigest(), measured_seconds(report)
+        proof = self.proven.get(digest)
+        if report.get('numerically_correct') is True and seconds is not None:
+            if proof is None or seconds > proof['slowest_seconds']:
+                self.proven[digest] = {'slowest_seconds': round(seconds, 3),
+                                       'measured_in': measured_in or f'evaluation-{self.count:03d}'}
 
     def _kernel_timeout(self, report, hangs):
         """The failed report of bytes whose measure reached its CPU-time or wall limit in a kernel phase

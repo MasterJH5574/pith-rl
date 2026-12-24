@@ -25,6 +25,9 @@ config's "episode_clock": "model" it does not count:
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
                  overrun did before.
+- gpu_before_cpu_retry  with the RL config's "gpu_before_cpu_retry", a GPU run between the two CPU gate runs
+                 whose report was not used (no verdict, or the finished checks refused the kernel): the
+                 usual order does not have it.
 - cpu_gate_crash_retry  the repeat of a CPU gate whose checker crashed: its run and its waits, less those
                  already left out.
 
@@ -47,7 +50,7 @@ import threading
 import time
 
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun',
-              'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing',
+              'gpu_before_cpu_retry', 'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing',
               'final_read_retry')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0

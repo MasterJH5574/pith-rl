@@ -1,5 +1,6 @@
 """Isolated CPU/GPU evaluation, also usable without a trainer or Slime Sample."""
 import asyncio
+import contextlib
 import copy
 import hashlib
 import json
@@ -9,8 +10,8 @@ import sys
 import time
 from . import episode_clock
 from .core import cpu_limit_kill, memory_kill
-from .kcoral_evaluator import KcoralEvaluator
-from .performance_reward import INVALID
+from .kcoral_evaluator import DEADLINE_KIND, EvaluationInfrastructureError, KcoralEvaluator
+from .performance_reward import INVALID, failure_credit
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
 from .task_registry import CPU_GATE_MEMORY, CPU_GATE_SECONDS, ESCALATION_SECONDS, sandbox_shape
 
@@ -89,6 +90,9 @@ CHECKER_CRASH_EXITS = frozenset({134, 139})
 # Of 133 such restarts 109 finished, 104 of them within 30 min; of the 38 whose kernel then passed the GPU
 # tests one took longer, at 3% of its reference's speed (2026-12-22).
 ESCALATION_CPUS = 8
+# "gpu_before_cpu_retry" (generate.py; off by default, an experiment) puts the GPU tests between the two runs: a
+# kernel that fails them needs no second run (CheckedEvaluator._gpu_before_retry). A pass there decides nothing:
+# the second run follows, and only its clean verdict makes the kernel correct, with the GPU report already made.
 
 
 def gate_cpus(runtime):
@@ -248,6 +252,15 @@ def check_passed(item):
                                   and item.get('failure_kind') is None and item.get('status') == 'passed')
 
 
+def fails_before_retry(report):
+    """Whether this GPU report, made before the CPU checks finished, fails the kernel for good: a verdict against it
+    (failure_credit -1) that a finished check could not have changed. The checks also say whether the build and the
+    measure get the larger time limits (needs_large_compile), so a failure at one of the smaller limits
+    (limit_kind) is left to the evaluation after the retry; the deadline of a test launch has one value only."""
+    return (failure_credit(report) is not None and not report.get('correct')
+            and report.get('limit_kind') in (None, DEADLINE_KIND))
+
+
 def needs_large_compile(checks):
     """Whether the CPU checks found loops the compiler unrolls, so the build and measure get the larger budget."""
     return any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
@@ -257,8 +270,14 @@ def needs_large_compile(checks):
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True,
-                 time_baseline=False):
+                 time_baseline=False, gpu_before_retry=False):
+        if gpu_before_retry and not launch_deadline:
+            # Without it each launch that hangs holds the judge's GPU for 90 s, here for unchecked kernels.
+            raise ValueError('gpu_before_cpu_retry requires launch_deadline')
         self.directory = directory
+        self.gpu_before_retry = gpu_before_retry
+        self.early = {}  # sha256 of bytes whose GPU tests came before the CPU retry -> their pass, until it is used
+        self.parts = []  # the steps since the last report, in order (cpu_check_cut_off)
         self.image = image
         self.count = 0
         self.cpu_cache = {}
@@ -278,19 +297,92 @@ class CheckedEvaluator:
                                    launch_deadline=launch_deadline, time_baseline=time_baseline)
 
     async def _evaluate_clean(self, source, metadata, checks):
-        if needs_large_compile(checks):
-            report = await self.gpu(source, metadata, large_compile=True)
+        report = self._early_pass(source)
+        if report is not None:
+            # The CPU checks are clean now, so this pass proves the bytes as any other does.
+            self.gpu.prove(source, report)
         else:
-            report = await self.gpu(source, metadata)
+            with self._part('gpu') as part:
+                if needs_large_compile(checks):
+                    report = await self.gpu(source, metadata, large_compile=True)
+                else:
+                    report = await self.gpu(source, metadata)
+                self._gpu_outcome(part, report)
         report['evaluated_by'] = 'gpu'
         return report
+
+    @contextlib.contextmanager
+    def _part(self, name):
+        """One step of an evaluation in self.parts: its name and wall seconds, however it ends."""
+        part, started = {'part': name}, time.monotonic()
+        self.parts.append(part)
+        try:
+            yield part
+        finally:
+            part['seconds'] = round(time.monotonic() - started, 1)
+
+    @staticmethod
+    def _gpu_outcome(part, report):
+        credit = failure_credit(report)
+        part['result'] = 'passed' if report.get('correct') else 'no_verdict' if credit is None else 'failed'
+        for key in ('failure_kind', 'limit_kind', 'service_request_id'):
+            if report.get(key):
+                part[key] = report[key]
+
+    def _early_pass(self, source):
+        """The pass these bytes got on the GPU before their CPU retry, once; None without one."""
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        if self.early.get(digest) is None:
+            return None
+        report, _ = self.early[digest]
+        self.early[digest] = None
+        return report
+
+    async def _gpu_before_retry(self, source, metadata, source_hash):
+        """The GPU report that fails a kernel whose first CPU run was cut off (fails_before_retry); None when the
+        retry must run. A pass is kept for the retry's outcome (early). An outcome of ours is dropped and the
+        evaluation goes on in the usual order. The time of a GPU run whose report is not used is not the model's
+        (episode_clock 'gpu_before_cpu_retry'): in the usual order that run does not exist."""
+        self.early[source_hash] = None
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
+        with self._part('gpu') as part:
+            try:
+                report = await self.gpu(source, metadata, record_proof=False)
+            except (EvaluationInfrastructureError, SandboxInfrastructureError) as error:
+                part.update(result='no_verdict', error=str(error)[:500])
+                report = None
+            else:
+                self._gpu_outcome(part, report)
+        if report is not None and fails_before_retry(report):
+            return report
+        charged = 0
+        if mark is not None:
+            now = clock.mark()
+            charged = (now[0] - mark[0]) - (now[1] - mark[1])
+        if report is not None and report.get('correct'):
+            self.early[source_hash] = report, charged
+        else:
+            episode_clock.exclude('gpu_before_cpu_retry', charged)
+        return None
+
+    def _cut_off_record(self):
+        """{'cpu_check_cut_off': {gpu_first, retry_avoided, parts}} of an evaluation whose first CPU run reached its
+        time limit, in either order of the steps after it: parts has each step in the order it ran, with its wall
+        seconds (its waits included) and outcome; {} for any other evaluation."""
+        parts, self.parts = self.parts, []
+        if not any(part['part'] == 'cpu_check' and part.get('exit_code') == 124 for part in parts):
+            return {}
+        return {'cpu_check_cut_off': {'gpu_first': self.gpu_before_retry, 'parts': parts,
+                                      'retry_avoided': not any(part['part'] == 'cpu_retry' for part in parts)}}
 
     async def __call__(self, source, metadata):
         """The candidate's report. One the CPU gate ended (the GPU was never reached) says so in
         evaluated_by 'cpu_gate': without a verdict, that is the checker failing on these bytes, which
         training excludes whatever its kind (training.exclusion_causes). Infrastructure faults raise
         instead (SandboxInfrastructureError, EvaluationInfrastructureError). After more than one gate run,
-        cpu_gate_runs has the seconds of each, those of an earlier call that raised included."""
+        cpu_gate_runs has the seconds of each, those of an earlier call that raised included; after a first gate run
+        that reached its time limit, cpu_check_cut_off has every step (_cut_off_record)."""
         try:
             report = await self._check(source, metadata)
         except CheckerOutputOverflow as overflow:
@@ -298,6 +390,12 @@ class CheckedEvaluator:
         report.setdefault('evaluated_by', 'cpu_gate')
         if report.get('evaluated_by') == 'cpu_gate' and report.get('failure_kind') in CPU_UNFINISHED:
             report = await self._evaluate_unfinished(source, metadata, report)
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        if self.early.get(digest) is not None:
+            # The finished checks refused a kernel that had passed on the GPU: that pass is dropped.
+            episode_clock.exclude('gpu_before_cpu_retry', self.early[digest][1])
+            self.early[digest] = None
+        report.update(self._cut_off_record())
         if len(self.gate_runs) > 1:
             report['cpu_gate_runs'] = self.gate_runs
         self.gate_runs = []
@@ -315,15 +413,24 @@ class CheckedEvaluator:
         # These bytes are not proven by a pass here (KcoralEvaluator record_proof): a later evaluation of
         # them takes the usual path, where a hang in the kernel is kernel_timeout.
         large = needs_large_compile(cpu.get('cpu_checks') or {})
-        gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
+        gpu = self._early_pass(source)
+        if gpu is None:
+            with self._part('gpu') as part:
+                gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
+                self._gpu_outcome(part, gpu)
         gpu['evaluated_by'] = 'gpu'
         if gpu.get('correct'):
             report = {**cpu, 'gpu_unchecked_pass': gpu}
         else:
-            report = {**gpu, 'sha256': cpu.get('sha256'), 'cpu_gate_unfinished': cpu,
-                      **{k: cpu[k] for k in ('cpu_gate_time', 'unclassified_finding_kinds') if k in cpu}}
+            report = self._failed_unfinished(cpu, gpu)
         (self.directory / f'preflight-{self.count:03d}').with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
+
+    @staticmethod
+    def _failed_unfinished(cpu, gpu):
+        """The GPU's report of a candidate that did not pass there, beside the CPU gate's that did not finish."""
+        return {**gpu, 'evaluated_by': 'gpu', 'sha256': cpu.get('sha256'), 'cpu_gate_unfinished': cpu,
+                **{k: cpu[k] for k in ('cpu_gate_time', 'unclassified_finding_kinds') if k in cpu}}
 
     def _overflow_report(self, source, overflow):
         """The ungraded report of a candidate whose CPU gate output overflowed its capture, with the
@@ -359,8 +466,28 @@ class CheckedEvaluator:
             report = {**copy.deepcopy(report), 'cpu_checks_reused_from': original}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
+        with self._part('cpu_check') as part:
+            result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
+            part['exit_code'] = result.returncode
         run, escalation = stem, None  # run: the files of the gate run whose result is used
+        if result.returncode == 124 and self.gpu_before_retry and source_hash not in self.early:
+            # Once for these bytes: after a retry the usual order holds, so what a finished check refused does not
+            # reach the GPU.
+            gpu = await self._gpu_before_retry(source, metadata, source_hash)
+            if gpu is not None:
+                del self.early[source_hash]  # no retry ran
+                # The one CPU run is charged as an overrun is, the budget at most.
+                episode_clock.exclude('cpu_gate_overrun', (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
+                cut = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis', 'exit_code': 124,
+                       'sha256': source_hash, 'budget_seconds': self.cpu_gate_seconds,
+                       'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
+                       **self._gate_time(result), **_stopped_checks(result),
+                       'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s limit on these exact bytes '
+                                'and was not run again: they failed the GPU tests.'}
+                report = self._failed_unfinished(cut, gpu)
+                stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+                return report
         if result.returncode == 124:
             # The bytes exceed the budget: run the same checks again with the resources an
             # overrun needs (ESCALATION_CPUS, ESCALATION_SECONDS). The model's clock is charged what an
@@ -372,7 +499,9 @@ class CheckedEvaluator:
             escalation = {'first_attempt': first, 'cpus': self._gate_cpus(escalated=True),
                           'limit_seconds': ESCALATION_SECONDS,
                           'attempt': run.name}
-            result = await self._run_cpu_gate(source, run, escalated=True)
+            with self._part('cpu_retry') as part:
+                result = await self._run_cpu_gate(source, run, escalated=True)
+                part['exit_code'] = result.returncode
             episode_clock.exclude('cpu_gate_overrun',
                                   (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
         if result.returncode == 124:
@@ -413,9 +542,10 @@ class CheckedEvaluator:
             # ends at its time limit leaves the first run's cause too.
             crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **_oom_kills(result),
                      **self._gate_time(result)}
-            with episode_clock.excluded('cpu_gate_crash_retry'):
+            with episode_clock.excluded('cpu_gate_crash_retry'), self._part('cpu_crash_repeat') as part:
                 result = await self._run_cpu_gate(source, run.with_name(run.name + '-retry1'),
                                                   escalated=escalation is not None)
+                part['exit_code'] = result.returncode
             second = _checker_crash(result)
             if result.returncode == 124:
                 return self._ungraded_retry(stem, source_hash, result, crash, 'timed_out')

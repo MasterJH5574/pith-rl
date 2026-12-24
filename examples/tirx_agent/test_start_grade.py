@@ -1180,9 +1180,17 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(explore_b200, 'observation_formatter', lambda *_: qwen_observation), \
                 mock.patch.object(explore_b200, 'assistant_turn_end', lambda *_: '<|im_end|>'), \
                 mock.patch.object(generate, 'make_environment', lambda *_, **__: Sandbox()), \
-                mock.patch('examples.tirx_agent.checked_evaluator.CheckedEvaluator', lambda *_, **__: evaluator):
+                mock.patch('examples.tirx_agent.checked_evaluator.CheckedEvaluator', return_value=evaluator) as self.made:
             segments = await generate.generate(args, sample, {'temperature': 1})
         return sample, segments, evaluator
+
+    async def test_the_config_key_puts_the_gpu_before_the_cpu_retry(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for name, setting, expected in (('absent', {}, False), ('on', {'gpu_before_cpu_retry': True}, True)):
+                await self.run_generate(Path(scratch) / name, **setting)
+                self.assertIs(self.made.call_args.kwargs['gpu_before_retry'], expected)
+            with self.assertRaisesRegex(ValueError, 'gpu_before_cpu_retry must be true or false'):
+                await self.run_generate(Path(scratch) / 'wrong', gpu_before_cpu_retry='yes')
 
     async def test_a_broken_kernel_is_graded_as_the_start_and_trained(self):
         with tempfile.TemporaryDirectory() as scratch:
