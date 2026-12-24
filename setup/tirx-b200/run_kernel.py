@@ -40,7 +40,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        converted to its declared dtype. Arithmetic on them is done in the type they
                        were given in when that is wider; codes given with --raw are read as
                        values, or as codes where EXPR reads their bits. The result of EXPR is not
-                       rounded to NAME's dtype.
+                       rounded to NAME's dtype. A task's output that packs parts of other types into
+                       one integer buffer is compared part by part in their types when EXPR gives
+                       the buffer's own integers; its preview shows the parts too.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
                        A run that saves to the default file first renames the earlier run's file to
@@ -648,7 +650,55 @@ def save_only(text):
     return (text, text) if text.isidentifier() else assignment(text, '--save-only')
 
 
+# The task outputs that hold parts of other types in one integer buffer: {(its dtype, its shape): [(the part's index in
+# it, its dtype, its shape)]}, as the tasks' oracles read them (test_public_case). Compared byte by byte, BF16 values that
+# differ in the last place read "actual 181, expected 53", and a GDN prefill episode spent 65k tokens on such texts.
+PACKED = {
+    ('uint8', (19922944,)): [(slice(0, 16777216), 'bfloat16', (4096, 16, 128)),   # gdn_prefill, kda_prefill
+                             (slice(16777216, 19922944), 'float32', (3, 16, 128, 128))],
+    ('int32', (32768, 2, 8)): [((slice(None), 0), 'int32', (32768, 8)),           # moe_routing
+                               ((slice(None), 1), 'float32', (32768, 8))],
+}
+
+
+def packed_parts(name, array):
+    """[(the part in NumPy notation, its dtype, its values)] of a task's packed output (PACKED, also given flat), else []."""
+    np = _numpy()
+    array = np.asarray(array)
+    for (dtype, shape), parts in PACKED.items():
+        if array.dtype == dtype and array.shape in (shape, (int(np.prod(shape)),)):
+            text = lambda at: ', '.join(':' if x == slice(None) else f'{x.start}:{x.stop}' if isinstance(x, slice) else str(x)
+                                        for x in (at if isinstance(at, tuple) else (at,)))
+            return [(f'{name}[{text(at)}]', kind, np.ascontiguousarray(array.reshape(shape)[at]).view(
+                logical_dtype(kind)).reshape(size)) for at, kind, size in parts]
+    return []
+
+
+def previewed(name, array):
+    """[(heading, text)] that show a changed output: its parts when it is a packed one."""
+    return [(f'{part} as {dtype}{list(values.shape)}', formatted(widened(values))) for part, dtype, values in
+            packed_parts(name, array)] or [(name, formatted(widened(array)))]
+
+
 def compare(printer, name, actual, expected, atol, rtol):
+    """--expect of one output, part by part when it is a packed one and the expression gave its integers."""
+    np = _numpy()
+    parts = packed_parts(name, actual)
+    if parts:
+        whole = np.asarray(expected)
+        if whole.dtype.kind in 'iub' and whole.shape in ((), np.shape(actual)):
+            raw = whole.astype(actual.dtype)
+            if np.array_equal(raw, whole):
+                wanted = packed_parts(name, np.broadcast_to(raw, np.shape(actual)))
+                printer.add(f'expect {name}: the task\'s {name} holds {len(parts)} parts, each compared in its own type')
+                for (part, dtype, got), (_, _, want) in zip(parts, wanted):
+                    compare_values(printer, f'{part} as {dtype}{list(got.shape)}', got, widened(want), atol, rtol, part_of=name)
+                return
+    compare_values(printer, name, actual, expected, atol, rtol)
+
+
+def compare_values(printer, name, actual, expected, atol, rtol, part_of=None):
+    """part_of: the packed output that `name` describes a part of; its indices are the part's."""
     np = _numpy()
     actual = np.asarray(widened(actual), dtype=np.float64)
     try:
@@ -667,7 +717,7 @@ def compare(printer, name, actual, expected, atol, rtol):
                 + ('' if finite.all() else f'; {int((~finite).sum())} non-finite differences'))
     for index in bad[:MISMATCHES]:
         at = tuple(int(i) for i in index)
-        printer.add(f'  {name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
+        printer.add(f'  {"" if part_of else name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
     if len(bad) > MISMATCHES:
         printer.add(f'  ... {len(bad) - MISMATCHES} more')
 
@@ -2200,8 +2250,9 @@ def main(argv=None, stdout=None):
             printer.add(after_launch(expression, shown, '--show', formatted), keep=PREVIEW_LINES * 2)
         if not options.show and not options.expect and case is None:
             for name in previews:
-                printer.add(f'{name} =')
-                printer.add(formatted(widened(outputs[name])), keep=PREVIEW_LINES)
+                for heading, text in previewed(name, outputs[name]):
+                    printer.add(f'{heading} =')
+                    printer.add(text, keep=PREVIEW_LINES)
         for mode, result in report.get('checks', {}).items():
             findings = result.get('findings') or []
             printer.add(f'{mode}: {result.get("verdict")}, {len(findings)} finding(s)')
