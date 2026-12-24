@@ -379,7 +379,9 @@ class StoppedCheckTests(unittest.TestCase):
                                           'os.kill(os.getpid(), 9)/" {work}/tool.py; {tool}; exit $?')
         self.assertEqual((status, len(out.splitlines()), json.loads(out)['status']), (137, 1, 'passed'))
         status, out, saved = self.command('probe', None, 'pass', kernel=None)
-        self.assertEqual((status, json.loads(out)['reason'].split(':')[0]), (1, 'FileNotFoundError'))
+        self.assertRegex(json.loads(out)['reason'], r'^The file \S*kernel\.py does not exist \(working directory: \S+\), so no check ran\.$')
+        self.assertEqual((status, json.loads(out)['status'], json.loads(out)['next_step'], 'verdict on this kernel' in out + str(saved)),
+                         (1, 'failed', 'No kernel was checked.', False))
         self.assertEqual(self.command('nothing', None, 'pass')[:2], (2, ''))
 
 

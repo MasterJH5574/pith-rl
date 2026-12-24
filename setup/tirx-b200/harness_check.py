@@ -365,6 +365,9 @@ def diagnostic(result):
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
+# No file, so no kernel either: three NVFP4 commands whose own script had failed to write the file read INCOMPLETE.
+NO_FILE = 'The file {path} does not exist (working directory: {cwd}), so no check ran.'
+NO_FILE_STEP = 'No kernel was checked.'
 # What each result of the model's own check (main) means, as facts; generic, nothing task-specific.
 # The CPU gate's results carry none, and verdicts and exit codes do not depend on it.
 NEXT_STEPS = {
@@ -376,6 +379,7 @@ NEXT_STEPS = {
     'checker_unsupported': 'The CPU analysis is incomplete, which is not evidence of a wrong result.',
     'checker_findings': 'The check failed because a finding proves a defect in the kernel.',
     'checker_execution': 'The check reached no verdict: it neither clears the kernel nor proves a defect.',
+    'missing_file': NO_FILE_STEP,
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
                           'for each output, the failed elements per axis, a sample of them and, in still_initial, how '
                           'many of them have the same value as before the launch. numsim is a test you can use, on one '
@@ -3059,6 +3063,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     except (OSError, UnicodeDecodeError) as exc:  # the kernel file cannot be read
         result = {'status': 'failed', 'stage': options.mode, 'failure_kind': 'checker_execution', 'tool': options.mode,
                   'source_sha256': None, 'error': f'{type(exc).__name__}: {exc}'}
+        if isinstance(exc, FileNotFoundError) and not os.path.lexists(options.path):
+            result.update(failure_kind='missing_file', error=NO_FILE.format(path=options.path, cwd=os.getcwd()))
     finally:
         PROGRESS = WARNINGS = None
     note_removed(result, removed, workspace)
