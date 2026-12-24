@@ -20,9 +20,12 @@ With x = sum_k A[t, k] W[(kind HEADS + h) D + d, k], in FP32 with one rounding t
 A position is (frame, row, column) of a 16 x 16 x 16 grid; 16 pairs turn with each axis.
 
 A value may be off by one rounding to bfloat16 (half its spacing at the exact value) plus RELATIVE = 2^-17 times a forward
-error bound for FP32 arithmetic: with S = sum_k |A W| for x, r = 1 / sqrt(mean(x^2) + EPS) and
+error bound for FP32 arithmetic: with S = 16 sum_k |A W| for x, r = 1 / sqrt(mean(x^2) + EPS) and
     e = |NORM_W| r (S + |x| r rms(S)) + |y|
 it is S for V, e in channels 96 to 127 of Q and K, and |c| (e_i + |y_i|) + |s| (e_j + |y_j|) for a rotated pair.
+The 16 is for sums on tensor cores, which add 16 channels at a time. If each of these K / 16 = 336 additions is off by less
+than one unit in the last place of a partial sum, whatever the direction, the projection is off by at most
+336 2^-23 = 2^-14.6 of sum_k |A W|; the bound allows 2^-13, 3 times that.
 """
 import numpy as np
 
@@ -34,6 +37,8 @@ S = GRID**3
 PAIRS = 48
 EPS = 1e-5
 RELATIVE = 2.0**-17
+TENSOR_CORE = 16
+FEW = 8
 TASK_ID = 'video_qkv_projection_bf16_b200_512_16_128_5376_v1'
 ENTRY = 'video_qkv_projection'
 BUFFERS = (('A', (M, K), 'bfloat16', 'input'), ('W', (3 * HEADS * D, K), 'bfloat16', 'input'),
@@ -61,7 +66,7 @@ def reference(inputs):
         raise ValueError('POSITIONS outside COS_SIN')
     a, w = (inputs[name].astype('float64') for name in ('A', 'W'))
     heads = lambda x: x.reshape(M, 3, HEADS, D).transpose(0, 2, 1, 3)
-    exact, error = heads(a @ w.T), heads(abs(a) @ abs(w).T)
+    exact, error = heads(a @ w.T), heads(TENSOR_CORE * (abs(a) @ abs(w).T))
     x, size = exact[:, :, :2].copy(), error[:, :, :2].copy()
     weight = np.stack([inputs[name].astype('float64') for name in ('Q_NORM_W', 'K_NORM_W')])
     r = 1 / np.sqrt((x * x).mean(axis=-1, keepdims=True) + EPS)
@@ -81,7 +86,7 @@ def initial_outputs(inputs, expected):
     return {'OUT': bf16_nan((M, HEADS, 3, D))}
 
 
-KINDS = ('near_epsilon', 'cancellation', 'large_values', 'plain')
+KINDS = ('near_epsilon', 'plain', 'cancellation', 'large_values', 'few_channels')
 
 
 def _case(rng, kinds, positions):
@@ -90,7 +95,8 @@ def _case(rng, kinds, positions):
     plain         projections around 1
     near_epsilon  projections whose mean square is around EPS; every eighth such token is zero
     cancellation  a partial sum around 1000 that the last channel takes away again
-    large_values  projections around 1000"""
+    large_values  projections around 1000
+    few_channels  projections of FEW channels: the bound is hardly more than the last rounding, so a second one shows"""
     normal = lambda *shape: rng.standard_normal(size=shape, dtype='float32')
     a, w = normal(M, K), normal(3 * HEADS * D, K) / np.float32(K**0.5)
     w[:, 0] = w[:, -1] = np.exp2(rng.integers(-2, 1, size=len(w)))
@@ -105,6 +111,8 @@ def _case(rng, kinds, positions):
             a[t, 0], a[t, -1] = 1024, -1024
         elif name == 'large_values':
             a[t] *= 1024
+        elif name == 'few_channels':
+            a[t] *= (np.arange(K) % (K // FEW) == 5) * np.float32(16)
     norm = [to_bf16(1 + normal(D) / 8) for _ in range(2)]
     return {'A': a.astype(BF16), 'W': w.astype(BF16), 'Q_NORM_W': norm[0], 'K_NORM_W': norm[1], 'COS_SIN': _rotation(),
             'POSITIONS': np.asarray(positions, dtype='int32')}
@@ -123,7 +131,7 @@ def cases(seed):
     rng = np.random.default_rng(seed)
     yield 'near_epsilon', _case(rng, ('near_epsilon',), rng.integers(0, S, size=M))
     yield 'cancellation', _case(rng, ('cancellation', 'large_values'), S - 1 - np.arange(M))
-    yield 'one_axis', _case(rng, ('plain',), _one_axis(rng))
+    yield 'one_axis', _case(rng, ('plain', 'few_channels'), _one_axis(rng))
     yield 'zero_positions', _case(rng, ('plain',), np.zeros(M))
     # The workers time the candidate on the last case: tokens of the whole grid in no order.
     yield 'random', _case(rng, ('plain',), rng.permutation(S)[:M])

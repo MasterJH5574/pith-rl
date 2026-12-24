@@ -11,8 +11,9 @@ from .test_task_oracles import BF16
 
 class VideoQkvProjectionTests(MixingContract, unittest.TestCase):
     TASK = 'video_qkv_projection'
-    # Correct FP32 kernels: the order of the sums and how the norm is taken.
-    CORRECT = {'whole': {}, 'steps_of_16': {'product': 'steps'}, 'division': {'norm': 'division'},
+    # Correct FP32 kernels: the order and rounding of the sums and how the norm is taken.
+    CORRECT = {'whole': {}, 'steps_of_16': {'product': 'steps'}, 'tensor_core': {'product': 'towards_zero'},
+               'division': {'norm': 'division'},
                'approximate_rsqrt_and_steps': {'norm': 'approximate', 'product': 'steps'}}
     REJECTED = {
         # The projection.
@@ -59,8 +60,8 @@ class VideoQkvProjectionTests(MixingContract, unittest.TestCase):
         'row_ignored': ({'positions': 'no_row'}, ['random', 'one_axis']),
         'column_ignored': ({'positions': 'no_column'}, ['random', 'one_axis']),
         # The numbers and the layout.
-        'projection_in_bf16': ({'between': 'projection'}, ['random', 'zero_positions']),
-        'norm_in_bf16': ({'between': 'norm'}, ['random', 'one_axis']),
+        'projection_in_bf16': ({'between': 'projection'}, ['one_axis']),
+        'norm_in_bf16': ({'between': 'norm'}, ['one_axis']),
         'truncated_to_bf16': ({'rounding': 'down'}, ['random', 'zero_positions']),
         'kinds_before_heads': ({'layout': 'kinds_first'}, ['random', 'zero_positions'])}
 
@@ -77,8 +78,13 @@ class VideoQkvProjectionTests(MixingContract, unittest.TestCase):
             if product in ('whole', 'short'):
                 kept[key] = a @ w[:a.shape[1]]
             else:
-                x, step = np.zeros((len(a), w.shape[1]), F32), 16 if product == 'steps' else 256
+                x, step = np.zeros((len(a), w.shape[1]), F32), 16 if product in ('steps', 'towards_zero') else 256
                 for k in range(0, a.shape[1], step):
+                    if product == 'towards_zero':
+                        exact = x.astype('float64') + a[:, k:k + step].astype('float64') @ w[k:k + step].astype('float64')
+                        x = exact.astype(F32)
+                        x = np.where(abs(x.astype('float64')) > abs(exact), np.nextafter(x, F32(0)), x)
+                        continue
                     x += a[:, k:k + step] @ w[k:k + step]
                     x = x.astype(BF16).astype(F32) if product == 'bf16' else x
                 kept[key] = x
