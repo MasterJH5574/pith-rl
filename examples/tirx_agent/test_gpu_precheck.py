@@ -490,7 +490,14 @@ class RunKernelCheckTest(unittest.TestCase):
         text, code = self.check('--set', 'X=[[1, 2], [3]]')
         self.assertEqual((text.split(':')[0:2], code), (['run_kernel', ' ValueError'], 1))
         text, code = self.check('--show', 'X[0, 0:4], X[1, 0:2]')  # printing a ragged tuple fails for any values
-        self.assertEqual((text.split(':')[0:2], code), (['run_kernel', ' ValueError'], 1))
+        self.assertIn("run_kernel: --show 'X[0, 0:4], X[1, 0:2]': ValueError: ", text)
+        self.assertEqual(code, 2)
+        for expression, expected in {'Y.nothing': 'AttributeError', 'np.nothing(Y)': 'AttributeError', 'Y.reshape(3, 5)': 'ValueError',
+                                     'np.abs(Y - X[:3]).max()': 'ValueError', 'Y.max() + other': "NameError: name 'other'",
+                                     'float(Y[0, 4])': 'IndexError'}.items():
+            for flag, text in (('--show', expression), ('--save-only', 'r=' + expression)):
+                with self.subTest(flag=flag, expression=expression):
+                    self.assertIn(expected, self.check(flag, text)[0])
 
     def test_an_expression_that_uses_a_helper_file(self):
         # 24 counted runs of 5498018.801 that used a helper file ended with an error in their arguments: such an expression
@@ -553,6 +560,34 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIsNone(self.check('--set', 'Z=1', signature=False))
         self.assertIsNotNone(self.check('--set', 'X=np.zeros(3)[4]', signature=False))
         self.assertIsNotNone(self.check('--set', 'Z=(', signature=False))
+
+    def test_what_fails_only_on_a_wrong_output_goes_to_the_gpu(self):
+        # Each of these works on the outputs of a correct kernel and fails on others: only the run can tell.
+        import numpy as np
+        X = np.arange(32, dtype=np.float32).reshape(8, 4)
+        given = ('--set', 'X=np.arange(32.).reshape(8, 4)')
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'judge.py').write_text(
+                'import numpy as np\nwant = np.arange(32.).reshape(8, 4) * 2\n'
+                'def check(Y):\n    assert np.allclose(Y, want)\n    return "good"\n'
+                'def raises(Y):\n    if (Y != want).any():\n        raise ValueError("mismatch")\n    return 1\n')
+            self.addCleanup(sys.modules.pop, 'judge', None)
+            with mock.patch.object(self.kernel, 'BESIDE', Path(directory)), \
+                    mock.patch.object(self.kernel, 'GPU_PYTHON', sys.version_info[:2]):
+                for expression in ('judge.check(Y)', 'judge.raises(Y)', 'np.flatnonzero((Y == X * 2).all(1))[0]',
+                                   '{0.0: "zero", 62.0: "last"}[float(Y[7, 3])]',
+                                   'Y[int(Y[7, 3]) - 60]', '1 / (int(Y[0, 1]) + 100)', 'Y[0] if Y.any() else other', 'Y.any() and other'):
+                    for flag, text in (('--show', expression), ('--save-only', 'r=' + expression)):
+                        with self.subTest(flag=flag, expression=expression):
+                            self.assertIsNone(self.check(*given, flag, text))
+                            if 'other' in expression:
+                                continue
+                            use = lambda value: value
+                            self.kernel.after_launch(expression, {'X': X, 'Y': X * 2}, flag, use)
+                            with self.assertRaises(self.kernel.RunError) as failed:
+                                self.kernel.after_launch(expression, {'X': X, 'Y': X * 0 - 100}, flag, use)
+                            self.assertTrue(str(failed.exception).startswith(
+                                f'after the launch, on the outputs of this run: {flag} {expression!r}: '), failed.exception)
 
     def test_a_kernel_that_does_not_trace_is_refused_here(self):
         # Blockwise FP8 episodes 0, 3 and 6 spent 14 counted runs on such errors, each after minutes in the queue.
