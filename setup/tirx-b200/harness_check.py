@@ -80,6 +80,7 @@ import time
 import traceback
 
 import check_record
+import endless_iteration
 from check_record import Kernel, called_from, clip, outcome, say, statement
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
@@ -500,6 +501,7 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     every later poll. Outside the main thread (no signals) it is load_kernel."""
     seconds = TRACE_SECONDS if seconds is None else seconds
     memory = TRACE_BYTES if memory is None else memory
+    endless_iteration.install()
     if threading.current_thread() is not threading.main_thread():
         return load_kernel(path, entry=entry, parameters=parameters)
     started, base, active, noted = time.monotonic(), resident_bytes(), [True], [0]
@@ -1542,9 +1544,6 @@ FUTURE_ANNOTATIONS = ('line {line}: `from __future__ import annotations`: remove
                       '{where}) as the name of a dtype.')
 POSITIONAL_TYPE = ('line {line}: `{code}`: the type is a keyword argument here: {call}(value, ty={type}). Passed by '
                    'position it is not read as the type, so the result has no dtype and cannot be used as an operand.')
-ENDLESS = ('line {line}: `{code}`: `{name}` is a TIRx value, which Python cannot iterate over or unpack{how}: it has '
-           'no length that Python can see, so the iteration never ends. Name its elements by index: {name}[0], '
-           '{name}[1], ...')
 UNTYPED = re.compile(r"\), got Call\b|ir\.MissingType|(?:'Call' and '|and 'Call')")
 STOPPED = 'Loading the kernel did not finish: '
 
@@ -1596,12 +1595,16 @@ def trace_cause(source, exc, path):
                 uses.append((node, node.value))
             elif isinstance(node, ast.Call) and ast.unparse(node.func) in ('list', 'tuple', 'enumerate', 'zip', 'map'):
                 uses.extend((node, arg) for arg in node.args)
+        # A call of several lines runs as if at its first one, so all lines of a statement without a body count.
+        whole = next((n for n in ast.walk(tree) if isinstance(n, ast.stmt) and not hasattr(n, 'body') and frame
+                      and n.lineno <= at <= n.end_lineno), None)
         for node, value in uses:
             node = value if isinstance(node, ast.comprehension) else node
-            if frame and isinstance(value, ast.Name) and node.lineno <= at <= node.end_lineno and endless(
-                    frame.f_locals.get(value.id, frame.f_globals.get(value.id))):
+            here = node.lineno <= at <= node.end_lineno or whole and whole.lineno <= node.lineno <= whole.end_lineno
+            held = frame.f_locals.get(value.id, frame.f_globals.get(value.id)) if frame and isinstance(value, ast.Name) else None
+            if here and endless(held):
                 how = f' (`*{value.id}`)' if isinstance(node, ast.Starred) else ''
-                text = ENDLESS.format(line=node.lineno, code=code(node), name=value.id, how=how)
+                text = endless_iteration.said(held, node.lineno, code(node), value.id, how)
                 return f'{text}\n{message}'
     return None
 

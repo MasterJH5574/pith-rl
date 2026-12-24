@@ -30,7 +30,7 @@ class Tuple(Expr):
         return 3
 '''
 SAID = ('is a TIRx value, which Python cannot iterate over or unpack{how}: it has no length that Python can see, so the iteration '
-        'never ends. Name its elements by index: {name}[0], {name}[1], ...')
+        'never ends.')
 
 
 class EndlessIterationTests(unittest.TestCase):
@@ -51,25 +51,39 @@ class EndlessIterationTests(unittest.TestCase):
         return subprocess.run([sys.executable, *(args or ('-c', 'import probe'))], cwd=self.root, capture_output=True, text=True,
                               timeout=60, env={**os.environ, 'PYTHONPATH': path})
 
-    def ends(self, code, line, text, name, how=''):
+    def ends(self, code, line, text, name, how='', elements=''):
         done = self.python(code)
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(done.stderr.splitlines()[-1],
-                         f'TypeError: line {line}: `{text}`: `{name}` ' + SAID.format(name=name, how=how))
+                         f'TypeError: line {line}: `{text}`: `{name}` ' + SAID.format(name=name, how=how) + elements)
 
     def test_a_plain_import_ends_at_the_iteration_and_names_it(self):
         self.ends('regs = Expr()\nfor r in regs:\n    pass\n', 3, 'for r in regs:', 'regs')
         self.ends('regs = Expr()\nprint(*regs)\n', 3, 'print(*regs)', 'regs', ' (`*regs`)')
         self.ends('def k(regs):\n    return [r for r in regs]\nk(Expr())\n', 3, 'return [r for r in regs]', 'regs')
         self.ends('regs = Expr()\nx = list(regs)\n', 3, 'x = list(regs)', 'regs')
+        self.ends('regs = Expr()\nprint(\n    1,\n    *regs)\n', 5, '*regs)', 'regs', ' (`*regs`)')
         self.ends('acc = Expr()\nfor r in acc[0:4]:\n    pass\n', 3, 'for r in acc[0:4]:', 'acc[0:4]')
 
-    def test_the_text_is_harness_checks(self):
-        guard = self.module()
+    def test_a_buffer_of_known_size_ends_soon_after_its_last_item(self):
+        head = 'import types\nregs = Expr()\nregs.ty = types.SimpleNamespace(shape=[8])\nread = 0\n'
+        done = self.python(head + 'try:\n    for r in regs:\n        read += 1\nexcept TypeError:\n    print(read)\n')
+        self.assertEqual(done.stdout, f'{8 + self.module().PAST_EXTENT}\n', done.stderr)
+        # What ends by itself is unchanged: zip that reads one item past the end, and an index the source writes.
+        done = self.python(head + 'assert len(list(zip(regs, range(8)))) == 8\nfor i in range(5000):\n    regs[i]\nprint("ok")\n')
+        self.assertEqual(done.stdout, 'ok\n', done.stderr)
+
+    def test_an_element_is_named_with_an_index_for_each_dimension(self):
+        for shape, text in ('[4]', ' An index names one element: regs[0], regs[1], ...'), (
+                '[4, 2]', ' One index for each of its 2 dimensions names one element: regs[0, 0], ...'), (
+                '[4, 2, 8]', ' One index for each of its 3 dimensions names one element: regs[0, 0, 0], ...'):
+            self.ends(f'import types\nregs = Expr()\nregs.ty = types.SimpleNamespace(shape={shape})\nprint(*regs)\n', 5,
+                      'print(*regs)', 'regs', ' (`*regs`)', text)
+
+    def test_harness_check_gives_the_same_text(self):
         source = (BASE / 'harness_check.py').read_text()
-        wanted = {}
-        exec(source[source.index('ENDLESS = ('):source.index('UNTYPED = ')], wanted)
-        self.assertEqual(guard.ENDLESS, wanted['ENDLESS'])
+        self.assertIn('endless_iteration.said(', source)
+        self.assertNotIn('the iteration never ends', source)
 
     def test_everything_that_ends_is_unchanged(self):
         code = ('a, b = Expr(), Expr()\n'
@@ -109,6 +123,9 @@ class EndlessIterationTests(unittest.TestCase):
         remote = (BASE / 'remote_runner.py').read_text()
         self.assertIn("'endless_iteration.py'", remote[remote.index('\nTRUSTED = '):remote.index('\nTASK_CASE = ')])
         self.assertEqual(enroot_worker.COMMAND_PYTHON, f'{run_tool.DIRECTORY}/python')
+        # The model's own checks and the CPU gate install it in the load itself.
+        check = (BASE / 'harness_check.py').read_text()
+        self.assertIn('endless_iteration.install()', check[check.index('def bounded_load('):check.index('def poll(')])
         # The CPU gate, the source read and the snapshot keep their environment, which NumSim's build depends on.
         self.assertFalse(any('PYTHONPATH' in entry for entry in enroot_worker.sandbox_environment('gemm', 2)))
 

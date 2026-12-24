@@ -3,22 +3,24 @@
 A TIRx value has items (`regs[0]`) but no length and no iterator, so Python's `for r in regs` and `f(*regs)` ask for
 item 0, 1, 2, ... without end. harness_check.py stops such a load by its memory limit and names the line; run_kernel.py
 and a plain import of the kernel ran to their time limit (run 5486805.1457, episode 19: three commands of 900 s). Here the
-iteration itself ends, with harness_check.py's text (ENDLESS).
+iteration itself ends, with the text that harness_check.py gives (said).
 
-run_kernel.py calls install(). In an episode's sandbox this file is also seeded as sitecustomize.py (run_tool.py), so every
-Python a command starts has it. The CPU gate and the build of a candidate never load it. Only an iteration ends: an index that
-the source writes (`x[70000]`) is never refused, nor is an iteration that something else stops before LIMIT items.
+run_kernel.py and harness_check.py's load, which the CPU gate shares, call install(). In an episode's sandbox this file is
+also seeded as sitecustomize.py (run_tool.py), so every Python a command starts has it. The build of a candidate never loads
+it. Only an iteration ends: an index that the source writes (`x[70000]`) is never refused, nor is an iteration that something
+else stops before last_item.
 """
 import sys
 
 LIMIT = 65536
+PAST_EXTENT = 1024  # items past a buffer's own first extent, which no working kernel reads
 MODULE = 'tvm_tirx.ir.expr'
-# harness_check.ENDLESS (test_endless_iteration requires them to match).
 ENDLESS = ('line {line}: `{code}`: `{name}` is a TIRx value, which Python cannot iterate over or unpack{how}: it has '
-           'no length that Python can see, so the iteration never ends. Name its elements by index: {name}[0], '
-           '{name}[1], ...')
+           'no length that Python can see, so the iteration never ends.')
+ELEMENTS = ' An index names one element: {name}[0], {name}[1], ...'
+ELEMENTS_ND = ' One index for each of its {count} dimensions names one element: {name}[{zeros}], ...'
 UNNAMED = ('line {line}: `{code}`: Python iterates over a TIRx value here: it has no length that Python can see, so the '
-           'iteration never ends. Name its elements by index.')
+           'iteration never ends.')
 
 
 def subscript(frame):
@@ -30,6 +32,18 @@ def subscript(frame):
     return dis.opname[code[at]] in ('BINARY_SUBSCR', 'BINARY_OP')
 
 
+def said(value, line, code, name, how=''):
+    """ENDLESS for value, and how an element of it is named where its number of dimensions is known (not for a slice)."""
+    text = ENDLESS.format(line=line, code=code, name=name, how=how)
+    try:
+        count = len(value.ty.shape)
+    except (AttributeError, TypeError):
+        return text
+    if count < 2:
+        return text + (ELEMENTS.format(name=name) if count else '')
+    return text + ELEMENTS_ND.format(name=name, count=count, zeros=', '.join('0' * count))
+
+
 def message(value, frame):
     """ENDLESS for the iteration over value that frame, or a library it called, runs."""
     import ast
@@ -38,11 +52,12 @@ def message(value, frame):
         frame = frame.f_back
     if 'site-packages' in frame.f_code.co_filename:
         frame = inner
-    line, text = frame.f_lineno, ''
+    line, text, lines = frame.f_lineno, '', []
     try:
         with open(frame.f_code.co_filename, encoding='utf-8') as file:
             source = file.read()
-        text = source.splitlines()[line - 1].strip()[:160]
+        lines = source.splitlines()
+        text = lines[line - 1].strip()[:160]
         at = [node for node in ast.walk(ast.parse(source)) if getattr(node, 'lineno', line + 1) <= line <= node.end_lineno]
         # Then the whole statement: the script builder runs a call of several lines as if at its first.
         whole = max((node for node in at if isinstance(node, ast.stmt)), key=lambda node: (node.lineno, -node.end_lineno))
@@ -58,12 +73,22 @@ def message(value, frame):
     found = named[0] if named else uses[0] if frame is inner and len(uses) == 1 else None
     if found is None:
         return UNNAMED.format(line=line, code=text)
-    name = ast.unparse(found)
-    return ENDLESS.format(line=line, code=text, name=name, how=f' (`*{name}`)' if id(found) in starred else '')
+    name, line = ast.unparse(found), found.lineno
+    text = lines[line - 1].strip()[:160]
+    return said(value, line, text, name, f' (`*{name}`)' if id(found) in starred else '')
+
+
+def last_item(value, limit=LIMIT):
+    """The item at which an iteration over value ends: soon after the end of a buffer of known size, so that a loop whose
+    body is slow or large ends at once too."""
+    try:
+        return min(limit, int(value.ty.shape[0]) + PAST_EXTENT)
+    except (AttributeError, TypeError, ValueError, IndexError):  # a slice, or a size known only when the kernel runs
+        return limit
 
 
 def guard(kind, limit=LIMIT):
-    """Give the class kind a __getitem__ that ends an iteration at item `limit`."""
+    """Give the class kind a __getitem__ that ends an iteration at last_item."""
     original, following = kind.__getitem__, {}
 
     def __getitem__(self, index):
@@ -74,7 +99,7 @@ def guard(kind, limit=LIMIT):
                 following[id(self)] = 1
             elif following.get(id(self)) == index:
                 following[id(self)] = index + 1
-                if index >= limit and not subscript(sys._getframe(1)):
+                if index >= PAST_EXTENT and index >= last_item(self, limit) and not subscript(sys._getframe(1)):
                     del following[id(self)]
                     raise TypeError(message(self, sys._getframe(1)))
         return original(self, index)

@@ -480,13 +480,13 @@ class TaskMountTests(unittest.TestCase):
         pins = task_registry.gate_file_pins()
         self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py', '/opt/check_record.py',
                                      '/opt/factory_contract.py', '/opt/exploration_contract.py',
-                                     '/opt/public_case.py', '/opt/load_check.py'})
+                                     '/opt/public_case.py', '/opt/endless_iteration.py', '/opt/load_check.py'})
         self.assertEqual(worker.gate_files(pins, root=BASE),
                          {path: (BASE / pin['source']).read_bytes() for path, pin in pins.items()})
         # An executor promoted before gate pins keeps the image's copies.
         self.assertEqual(worker.gate_files({}, root=BASE), {})
         # One promoted before the load check existed mounts the others.
-        before = {path: pin for path, pin in pins.items() if path != '/opt/load_check.py'}
+        before = {path: pin for path, pin in pins.items() if path not in ('/opt/load_check.py', '/opt/endless_iteration.py')}
         self.assertEqual(set(worker.gate_files(before, root=BASE)), set(before))
         # One promoted before the contracts were pinned mounts its three files; the contracts stay
         # the image's.

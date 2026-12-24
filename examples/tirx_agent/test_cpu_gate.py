@@ -203,7 +203,9 @@ class TraceLimitTests(unittest.TestCase):
 def load_tool(check):
     """The model-facing harness_check.py with check() replaced; its own imports stubbed."""
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
-    stubs['check_record'] = check_record  # beside harness_check.py in /opt
+    # Beside harness_check.py in /opt.
+    stubs['check_record'] = check_record
+    stubs['endless_iteration'] = types.SimpleNamespace(install=lambda: None)
     stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
     for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'representative_check'):
         setattr(stubs['checker_compat'], name, None)

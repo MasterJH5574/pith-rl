@@ -158,7 +158,7 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'check_record.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
-                    'checker_compat.py', 'public_case.py', 'load_check.py', 'tirx-exec.py'}
+                    'checker_compat.py', 'public_case.py', 'load_check.py', 'endless_iteration.py', 'tirx-exec.py'}
 
 
 # Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
@@ -445,8 +445,8 @@ def opt_view(image_opt, view, files, binds=None, masks=()):
 # pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest. Only an executor that
 # pins load_check.py has the load check; the CPU gate alone decides for the others.
 GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'check_record.py', 'factory_contract.py',
-              'exploration_contract.py', 'public_case.py', 'load_check.py')
-GATE_FILES_WITHOUT_LOAD_CHECK = GATE_FILES[:-1]
+              'exploration_contract.py', 'public_case.py', 'endless_iteration.py', 'load_check.py')
+GATE_FILES_WITHOUT_LOAD_CHECK = tuple(name for name in GATE_FILES if name not in ('endless_iteration.py', 'load_check.py'))
 LEGACY_GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
 
 

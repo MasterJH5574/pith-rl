@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -18,6 +19,8 @@ from .test_harness_messages import BASE, HarnessTool, load
 
 class Tensor:
     """A stand-in for a TIRx value: it has items, but no length and no iterator."""
+    ty = types.SimpleNamespace(shape=[4])
+
     def __getitem__(self, index):
         return index
 
@@ -81,6 +84,9 @@ def k(A: txl.Tensor((64, 64), "uint32")):
                 at = self.line(source, statement.splitlines()[0])
                 self.assertTrue(text.startswith(f'line {at}: `{statement.splitlines()[0]}`: `r` is a TIRx value'), text)
                 self.assertIn('r[0], r[1], ...', text)
+        # The value is on a later line of the call that runs (gemm_swiglu episode 4 read only of its memory).
+        source, text = self.explain('print(\n    1,\n    *r)\n', stop=True)
+        self.assertTrue(text.startswith(f'line {self.line(source, "*r)")}: `*r)`: `r` is a TIRx value'), text)
         for statement in ('while True:\n    x = [0] * 9', 'q = [1]\nfor x in q:\n    q.append(x)'):
             text = self.explain(statement + '\n', stop=True)[1]
             self.assertIn('did not finish', text)
