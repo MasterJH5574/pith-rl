@@ -117,11 +117,11 @@ class EpisodeClock:
 
     def check_judge_wait(self, waited, limit):
         """Before an evaluation asks for the judge again: check_cap, and for an ending episode (disarmed), whose judge has
-        been away for `limit` seconds of this evaluation (`waited`), WaitCapExceeded once the cap is reached."""
+        not taken this evaluation in `limit` seconds of asking and pausing (`waited`), WaitCapExceeded once the cap is reached."""
         self.check_cap()
         if self.disarmed and waited >= limit and self.capped():
             raise WaitCapExceeded(f'The episode is past its cap of {self.cap_seconds:.0f} s of real time, and the judge has '
-                                  f'not taken its last evaluation for {waited:.0f} s')
+                                  f'not taken its last evaluation in {waited:.0f} s of tries')
 
     disarmed = False
 

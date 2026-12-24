@@ -1241,6 +1241,31 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(placeholder.remove_sample)
                         self.assertEqual(placeholder.metadata['tirx_excluded']['failure_kinds'], kinds)
 
+    async def test_a_long_slot_queue_does_not_count_as_a_judge_that_stays_away(self):
+        # The last evaluation is refused as busy five times, each time after a wait for a slot longer than the judge wait.
+        from . import kcoral_evaluator
+        faster, refused = start_kernel.get_variant(VARIANT.id).latency_ms / 4, []
+
+        def queued(evaluator):
+            async def evaluate(source, metadata):
+                if evaluator.sources and len(refused) < 5:
+                    await asyncio.sleep(.4)
+                    error = kcoral_evaluator.EvaluationInfrastructureError(kcoral_evaluator.JUDGE_BUSY)
+                    error.submitted_at = time.monotonic()
+                    refused.append(time.monotonic())
+                    raise error
+                return await Evaluator.__call__(evaluator, source, metadata)
+            return evaluate
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(kcoral_evaluator, 'retry_pause', return_value=.02), \
+                mock.patch.object(kcoral_evaluator, 'judge_wait_seconds', return_value=.3):
+            sample, _, evaluator = await self.run_generate(
+                Path(scratch) / 'queued', latency=[StartCorrectTests.failed(), faster], source=['first', 'last'], wrap=queued,
+                episode_clock='model', episode_seconds=1, episode_wait_cap=1)
+        self.assertGreater(refused[-1] - refused[0], 1)
+        self.assertEqual((len(refused), evaluator.sources), (5, ['first', 'last']))
+        self.assertNotIn('tirx_terminal_judge_failure', sample.metadata)
+        self.assertAlmostEqual(sample.reward, performance_reward.math.log(4.))
+
     async def test_the_config_key_selects_the_shared_grade(self):
         requests = []
 

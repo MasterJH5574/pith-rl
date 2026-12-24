@@ -597,7 +597,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         started = time.monotonic()
         # Busy/disconnect retries stop once the judge has had the request this long (JudgeWindow).
         window = JudgeWindow(judge_wait_seconds())
-        retries, disconnects, waiting = 0, 0, None  # waiting: since when the judge has not taken it
+        # waited: seconds the judge has not taken it, asked or paused between two tries, without the slot queue and the
+        # CPU gate that a try goes through first.
+        retries, disconnects, waited = 0, 0, 0.0
         sandbox_failures = 0
         while True:
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
@@ -626,12 +628,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
                               f'{time.monotonic() - started:.1f}s: {error}', flush=True)
                     raise
-                waiting = waiting or time.monotonic()
-                episode_clock.check_judge_wait(time.monotonic() - waiting, judge_wait_seconds())
+                submitted = getattr(error, 'submitted_at', None)
+                waited += time.monotonic() - submitted if submitted is not None else 0
+                episode_clock.check_judge_wait(waited, judge_wait_seconds())
                 retries += 1
                 print(f'{directory.name}: {error}; retry {retries} after '
                       f'{time.monotonic() - started:.1f}s', flush=True)
                 await asyncio.sleep(pause)
+                waited += pause
             else:
                 if retries:
                     print(f'{directory.name}: kcoral accepted after {retries} busy retries, '
