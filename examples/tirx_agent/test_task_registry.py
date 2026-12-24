@@ -316,7 +316,8 @@ class RegistryRefusalTests(unittest.TestCase):
                     ('gemv_decode', 'm16_n4096_k14336'), ('silu_and_mul', 't512_d14336'),
                     ('add_rmsnorm', 't768_d7168'), ('mxfp8_quantize', 't512_d14336'),
                     ('nvfp4_quantize', 't512_d14336'), ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'),
-                    ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512')]
+                    ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512'),
+                    ('block_sparse_attention', 't16380_h4_d128')]
         self.assertEqual(set(task_registry.shape_controls()), set(variants))
         shape_pins = task_registry.shape_file_pins()
         for name, label in variants:

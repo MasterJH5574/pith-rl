@@ -430,6 +430,10 @@ until synccheck and racecheck run on its lists and its first 20 rollouts are in.
   `bsa_attn_sm100_blk64` (query blocks of 64). The kernel library's three block-sparse kernels follow the same shapes:
   the closest (vsa, blk64) has this layout and 64-token key blocks, but 64-row query blocks and one length for all
   lists. None has 128 rows by 64 tokens with offsets, a partial last block and empty lists; a port has to change these.
+- The second shape, `t16380_h4_d128` (`block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1`), is for evaluation:
+  no training row names a second shape. 16380 tokens, 4 heads, and timed lists of very different lengths: 8 of 64
+  blocks, 24 of 16 to 32 and 96 of 1 to 4, at random places (1317 blocks, 4% of all pairs). 8 of the 128 query
+  blocks hold 39% of the work, so how the lists are spread over the GPU can set the time.
 
 ## 1. Task specifications and promotion (CPU)
 

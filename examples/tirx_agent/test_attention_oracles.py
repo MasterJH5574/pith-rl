@@ -800,5 +800,14 @@ class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
                 o.reference(inputs)
 
 
+class BlockSparseAttentionH4Tests(BlockSparseAttentionTests):
+    """Lists of very different lengths: 8 of 64 blocks, 24 of 16 to 32 and 96 of 1 to 4."""
+    SHAPE = 't16380_h4_d128'
+    TIMED = {'listed': 1317, 'lengths': (1, 64)}
+    # The last key block lacks only 4 tokens here: too few to move the mean of a long list.
+    REJECTED = {**BlockSparseAttentionTests.REJECTED,
+                'missing_tokens_attended': ({'missing': 'zeros'}, ['negative_scores', 'list_extremes'])}
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1283,6 +1283,11 @@
       "worker": "block_sparse_attention_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh block_sparse_attention (control rl/controls/block_sparse_attention.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1": {
+      "worker": "block_sparse_attention_t16380_h4_d128_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh block_sparse_attention --shape t16380_h4_d128 (control rl/controls/block_sparse_attention_t16380_h4_d128.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }
