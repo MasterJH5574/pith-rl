@@ -1,7 +1,7 @@
 {
   "name": "gemm_bf16_nvfp4",
   "status": "cpu_only",
-  "summary": "GEMM with NVFP4 weights: BF16 A [1024, 4096] times packed E2M1 B [4096, 4096] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [1024, 4096].",
+  "summary": "GEMM with NVFP4 weights: BF16 A [512, 4096] times packed E2M1 B [4096, 4096] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [512, 4096].",
   "entry": "gemm_bf16_nvfp4",
   "parameters": ["A", "B", "SFB", "GB", "D"],
   "prompt": "gemm-bf16-nvfp4.txt",
@@ -16,10 +16,10 @@
     "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 4096)"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "compressed_weight_gemm.py", "gemm_bf16_nvfp4_reference.py", "gemm_bf16_nvfp4_m128_n17920_k5120_reference.py"],
-  "default_shape": "m1024_n4096_k4096",
+  "default_shape": "m512_n4096_k4096",
   "shapes": {
-    "m1024_n4096_k4096": {
-      "task_id": "gemm_bf16_nvfp4_b200_1024_4096_4096_v1",
+    "m512_n4096_k4096": {
+      "task_id": "gemm_bf16_nvfp4_b200_512_4096_4096_v1",
       "prompt_fields": {},
       "worker": "gemm_bf16_nvfp4_worker.py",
       "reference": "gemm_bf16_nvfp4_reference.py",

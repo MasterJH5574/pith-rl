@@ -1,4 +1,4 @@
-"""Operator-only reference kernel for gemm_bf16_nvfp4 (1024x4096x4096); never exposed to rollout workspaces.
+"""Operator-only reference kernel for gemm_bf16_nvfp4 (512x4096x4096); never exposed to rollout workspaces.
 
 Built from rl/controls/gemm_mlp.py (itself adapted from tirx_kernels gemm/fp16_bf16_gemm.py): TMA loads of the
 K-major BF16 A tiles, tcgen05.mma kind::f16 with an FP32 accumulator in tensor memory, and a tcgen05.ld 32x32b
@@ -9,7 +9,7 @@ FP32 sums by GB before the only rounding.
 """
 import tirx_kernels.tirx_lite as txl
 
-M = 1024
+M = 512
 N = 4096
 K = 4096
 BM = 256

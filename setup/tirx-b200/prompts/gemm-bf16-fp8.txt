@@ -1,7 +1,7 @@
-Implement a GEMM with FP8 weights on B200 (sm_100a), D = A @ W.T with M=1024, N=3584,
-K=3584. Inputs (contiguous, row-major): A BF16 [1024,3584]; B uint8 [3584,3584], the FP8
+Implement a GEMM with FP8 weights on B200 (sm_100a), D = A @ W.T with M=512, N=3584,
+K=3584. Inputs (contiguous, row-major): A BF16 [512,3584]; B uint8 [3584,3584], the FP8
 E4M3 codes of W [N,K] (K contiguous); SB float32 [1], one scale for the whole of W, which
-multiplies. Write BF16 D [1024,3584]:
+multiplies. Write BF16 D [512,3584]:
   D[m,n] = bf16( sum_k A[m,k] * e4m3(B[n,k]) * SB )
 The codes of B are finite (never 0x7F or 0xFF), with subnormals and zeros of both signs.
 The nonzero values of A have magnitudes in [2^-40,2^40], and SB lies in [2^-30,2^30].

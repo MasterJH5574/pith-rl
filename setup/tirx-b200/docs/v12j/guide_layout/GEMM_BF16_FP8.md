@@ -1,9 +1,9 @@
 # B200 GEMM with FP8 weights
 
 Write `/workspace/kernel.py` exporting `gemm_bf16_fp8(A, B, SB, D)` as a native Function or TIRx-lite
-Kernel, including supported native factory construction. A is BF16 [1024,3584]. The weights W [N,K] are
+Kernel, including supported native factory construction. A is BF16 [512,3584]. The weights W [N,K] are
 FP8: B uint8 [3584,3584] holds their E4M3 codes (K = 3584 contiguous) and SB float32 [1] one scale for
-the whole matrix, which multiplies. D is BF16 [1024,3584], D = A @ W.T, accumulated in FP32. Your task
+the whole matrix, which multiplies. D is BF16 [512,3584], D = A @ W.T, accumulated in FP32. Your task
 prompt states the exact semantics and the accepted error. Preserve inputs and write every output
 element. No instruction family or originality is required. There is no starter or designated example.
 

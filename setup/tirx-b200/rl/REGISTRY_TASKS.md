@@ -410,8 +410,8 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
   integers steer it: with the public ones, a full launch takes 16 s in racecheck and 88 s in synccheck, compilation
   included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
 
-GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_1024_4096_4096_v1`, December 24, `cpu_only`): BF16
-activations of 1024 tokens times a 4096x4096 projection of Llama 3.1 8B in `nvfp4_gemm`'s weight format, BF16 out;
+GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_512_4096_4096_v1`, December 24, `cpu_only`): BF16
+activations of 512 tokens times a 4096x4096 projection of Llama 3.1 8B in `nvfp4_gemm`'s weight format, BF16 out;
 FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
 - The weights stay compressed in memory, so a kernel decodes them on the way to a BF16 MMA; no tensor-core
   instruction takes one BF16 and one FP4 operand. Code times block scale has at most 6 significant bits: exact in BF16.
@@ -422,7 +422,7 @@ FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
   a reciprocal off by 2^-22 stay below 1/16 of E. Rejected by the visible case alone: the global scale left out, applied
   twice, inverted or rounded to BF16; block scales ignored, transposed, swizzled, of the first K block, the pair's first,
   a doubled block, the bytes of a word reversed or the next row's; swapped nibbles; signs dropped; the next row's
-  weights; the last 16 or 64 K dropped; scaled weights rounded to BF16; a BF16 accumulator; a truncated result, one
+  weights; the last 16 or 64 K dropped; scaled weights or activations rounded to BF16; a BF16 accumulator; a truncated result, one
   rounded before the scale, and flushed E4M3 subnormals.
 - A quarter of the rows of W hold one nonzero weight in some cases: with one product, the tolerance is little more than
   the BF16 rounding, which shows an extra rounding that a sum of 4096 terms hides.
@@ -431,12 +431,12 @@ FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
   global scale multiplied) fail the visible case.
 
 Its second shape, `m128_n17920_k5120` (for evaluation), is one branch of Phi-4's gated MLP on 128 decode tokens: 92 million
-weights, 52 MB with their scales, each decoded for 128 rows. In the default shape 1024 rows share each decoded weight. The control
+weights, 52 MB with their scales, each decoded for 128 rows. In the default shape 512 rows share each decoded weight. The control
 has 140 tiles of 128x128.
 
-GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_1024_3584_3584_v1`, December 24, `cpu_only`, for evaluation:
+GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_512_3584_3584_v1`, December 24, `cpu_only`, for evaluation:
 `training_hold` keeps it out of `tasks.jsonl`): `gemm_bf16_nvfp4` with E4M3 codes and one FP32 scale for the whole matrix,
-to see whether its skill carries over. The shape is Qwen2.5 7B's query projection on 1024 tokens; FlashInfer's `mm_bf16_fp8`
+to see whether its skill carries over. The shape is Qwen2.5 7B's query projection on 512 tokens; FlashInfer's `mm_bf16_fp8`
 was added after 0.6.18, the judge's version. This is not MXFP8: no block scales, and the activations are BF16.
 Step 4 does not apply; step 5 remains.
 - The baseline decodes the codes inside the timed part, as the kernel must; keeping BF16 weights takes twice the memory.

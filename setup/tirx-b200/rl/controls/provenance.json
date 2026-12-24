@@ -170,12 +170,12 @@
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "gemm_bf16_nvfp4": {
-    "sha256": "3feca1c202fc0998a77746ca6cd2da33e46330088dba52ad8a4fc5fa422c372f",
+    "sha256": "1d292291d286d49bccf7a005ee2181626e176259322b57446bf4e66abe0323f3",
     "source": "rl/controls/gemm_mlp.py with 256x128 tiles, whose weight tiles are decoded in shared memory: TMA brings the packed E2M1 codes and E4M3 scales, four warps write code times scale as BF16 (conversions as in tirx_kernels ported/msa/sparse_atten_fwd_nvfp4_kv.py), and the epilogue divides by GB",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "gemm_bf16_fp8": {
-    "sha256": "652c6b41e405f5ef30aa1007dcca51c0277c9c4a12431d045cdeeb85a5f8e309",
+    "sha256": "6a93e0ba34c4980a6ce99ff4ab5ce2c33ab514bf24e30cbc878ba8bc4e32fb90",
     "source": "rl/controls/gemm_bf16_nvfp4.py for E4M3 codes and one scale: the decoding warps convert pairs with cvt.rn.bf16x2.e4m3x2 (as in tirx_kernels msa/msa_prefill_multishape.py), and the epilogue multiplies by SB",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },

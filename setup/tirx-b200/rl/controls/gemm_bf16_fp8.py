@@ -1,4 +1,4 @@
-"""Operator-only reference kernel for gemm_bf16_fp8 (1024x3584x3584); never exposed to rollout workspaces.
+"""Operator-only reference kernel for gemm_bf16_fp8 (512x3584x3584); never exposed to rollout workspaces.
 
 rl/controls/gemm_bf16_nvfp4.py for FP8 weights: a TMA load brings the E4M3 codes into shared memory as they are, warps
 2.. write their values as BF16, which holds them exactly, into the swizzled B tile (cvt.rn.bf16x2.e4m3x2, as in
@@ -7,7 +7,7 @@ SB before the only rounding.
 """
 import tirx_kernels.tirx_lite as txl
 
-M = 1024
+M = 512
 N = 3584
 K = 3584
 BM = 256
