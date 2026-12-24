@@ -193,6 +193,16 @@ class Reuse(unittest.TestCase):
         waive(reason='the image has it, the next one not', expires=11); assert 'expired' in str(core.verdict(self.place.version(tree))['failed'])
         waive(reason='', expires=12); assert 'no reason' in str(core.verdict(self.place.version(tree))['failed'])
 
+    def test_less_memory_than_what_ships_is_no_pass(self):
+        tree = self.place.copy('memory', '7'); write(tree / S / 'harness_check.py', (tree / S / 'harness_check.py').read_text() + '\n# m\n')
+        version = self.place.version(tree); small = core.Version(tree, self.place.site, None, 40); items = {i['name']: i for i in version.items()}
+        for item in items.values(): self.place.store(version, item, gate_gb='40')
+        v = core.verdict(version); assert v['result'] == 'INCOMPLETE' and 'recorded-first' in v['not_run'] and 'hidden' not in v['not_run'] and 'truth' not in v['not_run'], core.show(v)
+        v = core.verdict(small); assert v['result'] == 'PASS' and 'recorded-first' in v['less_memory'][40] and 'ACCEPTED WITH 40 GB' in core.show(v) and 'RAN WITH 40 GB' in core.show(v)
+        self.place.store(version, items['recorded-first'], ok=False, why='out of memory', gate_gb='40')
+        for x in (version, small): assert x.state(items['recorded-first'])[0] == 'failed'  # a failure counts for both
+        self.place.store(version, items['recorded-first']); assert version.state(items['recorded-first'])[0] == 'passed' and core.verdict(small)['passed_on_retry']
+
     def test_old_judge_results_expire(self):
         tree = self.place.copy('age', '3'); version = self.place.version(tree); item = next(i for i in version.items() if i['name'] == 'judge-rehearsal')
         assert version.state(item)[0] == 'passed'

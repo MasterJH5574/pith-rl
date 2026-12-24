@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SETUP, AGENT = 'setup/tirx-b200', 'examples/tirx_agent'
+GATE_GB = 64  # memory of a CPU gate in evaluate (task_registry.CPU_GATE_MEMORY)
 OWN = f'{SETUP}/release'
 # The files that decide what is run and what counts: part of every key.
 CORE = tuple(f'{OWN}/{n}' for n in ('core.py', 'step.py', 'names.py', 'layer.sh', 'part.sh', 'env.json', 'groups.json', 'additive.py', 'audit/sitecustomize.py', 'runtime.py'))
@@ -64,10 +65,16 @@ def outside(path):
     return sha(path) if path.is_file() else digest({p.relative_to(path).as_posix(): sha(p) for p in sorted(path.rglob('*')) if p.is_file()})
 
 
+def memory(item, record):
+    """GB that each CPU gate of this result had, for a check that starts gates like evaluate's."""
+    return int(record.get('gate_gb') or GATE_GB) if item['gate'][1] == GATE_GB else GATE_GB
+
+
 class Version:
     """A tree on this cluster, with what else its checks depend on."""
 
-    def __init__(self, tree, site, base=None):
+    def __init__(self, tree, site, base=None, gate_gb=GATE_GB):
+        self.gate_gb = gate_gb  # a pass with less memory per CPU gate than this does not count
         self.tree, self.site = Path(tree).resolve(), json.loads(Path(site).read_text())
         self.release = self.tree / OWN
         self.commit = (self.tree / '.source-commit').read_text().strip() if (self.tree / '.source-commit').is_file() else 'no commit'
@@ -172,6 +179,7 @@ class Version:
         folder = self.folder(item, whole)
         tries = [json.loads(p.read_text()) for p in sorted(folder.glob('try-*.json'))]
         tries = [t for t in tries if t['key'] == whole and t['item'] == item['name']]
+        tries = [t for t in tries if not (t['ok'] and memory(item, t) < self.gate_gb)]  # a failure counts, whatever memory it had
         if not tries: return 'none', None
         last = tries[-1]
         last['earlier_failures'] = [t['why'] for t in tries[:-1] if not t['ok']]
@@ -188,7 +196,7 @@ class Version:
             key, plain = self.key(item), self.key(item, plain=True)
             if key == plain or self.state(item)[0] != 'passed': continue
             to = self.folder(item, plain); to.mkdir(parents=True, exist_ok=True)
-            if any(to.glob('try-*.json')): continue
+            if any(to.glob('try-*.json')): continue  # only after a PASS with the memory that ships
             for p in sorted(self.folder(item).glob('try-*.json')):
                 record = json.loads(p.read_text())
                 if record['key'] != key: continue
@@ -218,11 +226,12 @@ def waivers(version):
 
 def verdict(version, base=None):
     """The answer, as a dict with "result" and every reason."""
-    allowed, failed, waived, open_, reused, judge, retried, warn = *waivers(version)[:2], [], [], [], [], [], []
+    allowed, failed, waived, open_, reused, judge, retried, warn, less_memory = *waivers(version)[:2], [], [], [], [], [], [], {}
     failed_now, items = list(failed), version.items()
     for item in items:
         state, record = version.state(item)
         name = item['name']
+        if record and memory(item, record) < GATE_GB: less_memory.setdefault(memory(item, record), []).append(name)
         if state == 'passed':
             if record['commit'] != version.commit: reused.append({'check': name, 'from': record['commit'][:12], 'at': record['at']})
             if record['earlier_failures']: retried.append(f"{name}: passed after {len(record['earlier_failures'])} failure(s): {record['earlier_failures'][-1]}")
@@ -261,13 +270,14 @@ def verdict(version, base=None):
     if len(waived) > 3: warn.append(f'{len(waived)} waivers in force: more than a few')
     result = 'FAILED' if failed_now else 'INCOMPLETE' if open_ or judge else 'PASS'
     return {'result': result, 'commit': version.commit, 'image': version.inputs['image'], 'files': digest(version.files), 'inputs': digest(version.inputs), 'checks': len(items),
-            'failed': failed_now, 'waived': waived, 'not_run': open_, 'judge_not_run': judge, 'reused': reused, 'passed_on_retry': retried, 'warnings': warn,
+            'failed': failed_now, 'waived': waived, 'not_run': open_, 'judge_not_run': judge, 'reused': reused, 'passed_on_retry': retried, 'warnings': warn, 'gate_gb': version.gate_gb, 'less_memory': less_memory,
             'blocked_starts': blocked, 'additive': version.additive and {k: v for k, v in version.additive.items() if k != 'proven'}}
 
 
 def show(v):
     first = {'PASS': 'PASS', 'FAILED': f"FAILED: {len(v['failed'])}", 'INCOMPLETE': f"INCOMPLETE: {len(v['not_run'])} checks not run" + (f", judge part not run ({len(v['judge_not_run'])} checks)" if v['judge_not_run'] else '')}[v['result']]
-    lines = [f"{first} | commit {v['commit'][:12]} image {v['image'][:12]} | {v['checks']} checks"]
+    lines = [f"{first} | commit {v['commit'][:12]} image {v['image'][:12]} | {v['checks']} checks" + ('' if v['gate_gb'] >= GATE_GB else f" | ACCEPTED WITH {v['gate_gb']} GB PER CPU GATE, NOT THE {GATE_GB} GB THAT SHIP: not a release")]
+    lines += [f'RAN WITH {gb} GB PER CPU GATE, NOT {GATE_GB} ({len(names)}): {" ".join(names)}' for gb, names in v['less_memory'].items()]
     for title, key in (('FAILED', 'failed'), ('WAIVED', 'waived'), ('NOT RUN', 'not_run'), ('JUDGE NOT RUN', 'judge_not_run'), ('PASSED ONLY ON A RETRY', 'passed_on_retry'), ('WARNING', 'warnings')):
         lines += [f'{title}  {x}' for x in v[key]]
     by = {}
@@ -281,8 +291,9 @@ def show(v):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('command', choices=('plan', 'verdict')); p.add_argument('tree'); p.add_argument('site'); p.add_argument('--base'); p.add_argument('--out'); p.add_argument('--json', action='store_true')
+    p.add_argument('--gate-gb', type=int, default=GATE_GB, help='accept results of CPU gates with this much memory; the answer says so and the installer does not take it')
     a = p.parse_args()
-    version = Version(a.tree, a.site, a.base)
+    version = Version(a.tree, a.site, a.base, a.gate_gb)
     if a.command == 'plan':
         rows = []
         for item in version.items():
@@ -294,7 +305,7 @@ def main():
             for r in rows: print(f"{r['state']:7s} {r['name']}{'' if r['from'] in (None, version.commit[:12]) else ' (from ' + r['from'] + ')'}{' JUDGE' if r['phase'] == 'judge' else ''}")
         return 0
     v = verdict(version, a.base)
-    if v['result'] == 'PASS': version.carry()
+    if v['result'] == 'PASS' and a.gate_gb >= GATE_GB: version.carry()
     if a.out:
         tmp = Path(a.out + '.new'); tmp.write_text(json.dumps(v, indent=1) + '\n'); os.replace(tmp, a.out)
     print(show(v))

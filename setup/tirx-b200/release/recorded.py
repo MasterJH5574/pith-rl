@@ -21,11 +21,12 @@ async def main():
     async def one(r):
         kept = KEEP / f"{r['name']}.json"; tries = json.loads(kept.read_text()) if kept.is_file() else []
         source = (sources / f"{r['sha256']}.py").read_text(); assert hashlib.sha256(source.encode()).hexdigest() == r['sha256'], r['name']
+        now = int(os.environ.get('RELEASE_GATE_GB') or 64); tries = [t for t in tries if (t.get('gate_gb') or 64) >= now]  # with less memory it says nothing of this run
         same = lambda t: not t['error'] and (t['checks'] == r['expected'] or bool(r.get('varies')) and {k: v[0] for k, v in t['checks'].items()} == {k: v[0] for k, v in r['expected'].items()})
         while not any(map(same, tries)) and len(tries) < 2:
             x = await gate(source, r['task'], name=f"{r['name']}-{len(tries)}", run=run)
             if x['exit'] is None: broke.append(f"{r['name']}: {x['error'][:200]}"); print('NONE', broke[-1], flush=True); return  # the node's fault: not kept, so the next run asks again
-            tries.append({'checks': brief(x['checks']), 'seconds': x['seconds'], 'late': x['late'], 'error': x['error']})
+            tries.append({'checks': brief(x['checks']), 'seconds': x['seconds'], 'late': x['late'], 'error': x['error'], 'gate_gb': now})
             tmp = kept.with_suffix('.new'); tmp.write_text(json.dumps(tries)); os.replace(tmp, kept)
             print('ok  ' if same(tries[-1]) else 'DIFF', r['name'], x['seconds'], 's', '' if same(tries[-1]) else json.dumps(tries[-1])[:500], flush=True)
         good = [t for t in tries if same(t)]

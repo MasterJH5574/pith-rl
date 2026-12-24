@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 p = argparse.ArgumentParser(); p.add_argument('site_sh'); p.add_argument('tree'); p.add_argument('--on', action='append', required=True); p.add_argument('--base'); p.add_argument('--phase', default='cpu', choices=('cpu', 'judge'))
 p.add_argument('--only', default='.'); p.add_argument('--tier', type=int, default=9); p.add_argument('--retry', action='append', default=[]); p.add_argument('--keep-going', action='store_true')
 p.add_argument('--first', action='append', default=[]); p.add_argument('--until')
-p.add_argument('--gate-gb', type=int, help="memory of each CPU gate, below evaluate's 64 GB"); p.add_argument('--lanes', type=int); p.add_argument('--logs', required=True); a = p.parse_args()
+p.add_argument('--gate-gb', type=int, help="memory of each CPU gate, below the 64 GB of evaluate; the results say so, and a release needs them again with 64"); p.add_argument('--lanes', type=int); p.add_argument('--logs', required=True); a = p.parse_args()
 logs, here, lines = Path(a.logs), Path(tempfile.mkdtemp(prefix='pith-rl-relcheck-drive-')), []  # here: on this machine; kept, small
 COPY, END = 5 * 60, 3 * 60  # before --until: to copy the results, and to end what runs
 
@@ -50,7 +50,7 @@ class Node:
 
 
 def plan():
-    run = subprocess.run([sys.executable, str(Path(a.tree) / 'setup/tirx-b200/release/core.py'), 'plan', a.tree, SITE, '--json', *(['--base', a.base] if a.base else [])], capture_output=True, text=True)
+    run = subprocess.run([sys.executable, str(Path(a.tree) / 'setup/tirx-b200/release/core.py'), 'plan', a.tree, SITE, '--json', *(['--gate-gb', str(a.gate_gb)] if a.gate_gb else []), *(['--base', a.base] if a.base else [])], capture_output=True, text=True)
     if run.returncode: raise RuntimeError('no plan: ' + run.stderr[-1500:])
     return json.loads(run.stdout.splitlines()[-1])
 
@@ -115,7 +115,7 @@ def run(nodes, running):
             node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
             if not node: continue
             todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = re.sub('[^A-Za-z0-9_.-]', '_', r['name'])
-            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
+            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb and r['gate'][1] == 64 else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
             running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], f'{name}.log'), time.time()))
             say('start ', r['name'], 'on', node.name)
         time.sleep(5)
