@@ -4,7 +4,6 @@ TIRX_CHECK_ENGINE_WEIGHTS=1; slime/backends/pithtrain_utils/engine_weight_check.
 Every sync leaves engine-weights/v<version>.json in the run's output: what was compared, by name what did not match,
 how often the weights were sent, and the seconds it took. When the second transfer does not match either, the engines
 stay paused, the weights are saved as at a held batch (alignment_hold.WeightSaver) and the run stops cleanly."""
-import json
 import os
 from pathlib import Path
 
