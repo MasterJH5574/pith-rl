@@ -287,7 +287,7 @@ node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, pe
 Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
 
 Variable-length GQA prefill (`gqa_varlen_prefill`, `gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1`,
-December 23, `cpu_only`): causal prefill over 7 sequences packed in 2048 rows, 32 / 8 heads, d 128, BF16,
+active December 24): causal prefill over 7 sequences packed in 2048 rows, 32 / 8 heads, d 128, BF16,
 with one int32 offset array CU_SEQLENS [8] for queries and keys. It is the contract of FlashInfer's
 BatchPrefillWithRaggedKVCacheWrapper with causal=True and equal query and key offsets, minus the padding:
 the buffers have a fixed size, so the last offset is always 2048. Sequences may be empty and as long as 2048.
@@ -306,6 +306,8 @@ On that branch the control is clean under both checks with the real offsets, and
 at most 0.33 of the tolerance. Four one-line changes of it (offsets ignored, no first key, one key too many, one
 first key per 128 rows) fail NumSim with 18-48% of the output wrong. Production gate on fs-mbz-cpu-003, 4 CPUs of a
 busy node, one run (5493622): 271 s.
+Calibration (5483315.2142): nine correct requests, median 62.9 µs, spread 0.48%, PyTorch 5.91 ms (3.6-7.1, on a busy
+judge host); the kernel with one first key per 128 rows was rejected on the GPU.
 
 Its two starting kernels, written for the task, are start-kernels/kernels/03325cde….py (rung slow) and bbe72a43….py
 (median). start-kernels/variants.json takes a variant only of an active task with a measured latency, so they are
@@ -316,7 +318,7 @@ Race check alone with 4 CPUs on fs-mbz-gpu-642, checkers already built: slow 49,
 57 s, the control 82 and 84 s. Production gate of the slow one: 102 s on fs-mbz-cpu-003, 111 s on fs-mbz-gpu-045,
 where the control took 139 s. The median one has not been through the production gate, and neither has been timed.
 
-MLA decode (`mla_decode`, `mla_decode_bf16_b200_16_128_512_64_p64_v1`, December 23, `cpu_only`): one token for
+MLA decode (`mla_decode`, `mla_decode_bf16_b200_16_128_512_64_p64_v1`, active December 24): one token for
 16 sequences, 128 heads, over a paged latent cache (576 pages of 64 positions, 512 content and 64 positional
 channels, BF16) with an int32 page table and lengths 256..4096. The buffers and the scale 1/sqrt(128 + 64) are
 those of FlashInfer's BatchMLAPagedAttentionWrapper (q_nope, q_pe, ckv_cache, kpe_cache): the value is the
@@ -337,6 +339,8 @@ accumulators (verdict review), so measure its gate time on that branch. Four cha
 partial tile not masked, pages assumed consecutive, no positional channels, the scale 1/sqrt(576)) fail
 NumSim with 78-99% of the output wrong.
 Production gate with that branch on fs-mbz-cpu-003, 4 CPUs, one run (5494337): 143 s.
+Calibration (5486805.1406): nine correct requests, median 256.9 µs, spread 0.07%, PyTorch 5.62 ms (5.0-6.1); the kernel
+that assumes consecutive pages was rejected on the GPU.
 
 ## 1. Task specifications and promotion (CPU)
 

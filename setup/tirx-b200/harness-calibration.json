@@ -804,19 +804,37 @@
         "cupti",
         "cupti"
       ]
+    },
+    "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": {
+      "reference_ms": 0.062945,
+      "worker": "gqa_varlen_prefill_worker.py",
+      "worker_sha256": "bdf3aa6ccd4c1702e414d97faf754d1209a4d95533eb3e1495b34c7ff7fbc694",
+      "reference_sha256": "1122d619a091773cc41586adc91af4c799c8f6de3b109e5c8c754f0a0be6e9fe",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "mla_decode_bf16_b200_16_128_512_64_p64_v1": {
+      "reference_ms": 0.256864,
+      "worker": "mla_decode_worker.py",
+      "worker_sha256": "dececbccff175c680b309553098168b5c402fb71b0556c3a7f95ee4dcef6fe84",
+      "reference_sha256": "714ca61e0f7750c40f108a76629e3eb95edf51a33e756c8d8c82e89e9bb4ca50",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "mla_decode_bf16_b200_16_128_512_64_p64_v1": {
-      "worker": "mla_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh mla_decode (control rl/controls/mla_decode.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": {
-      "worker": "gqa_varlen_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gqa_varlen_prefill (control rl/controls/gqa_varlen_prefill.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,

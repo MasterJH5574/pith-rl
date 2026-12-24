@@ -1,6 +1,6 @@
 {
   "name": "gqa_varlen_prefill",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Causal GQA prefill attention over 7 packed variable-length sequences (int32 offsets CU_SEQLENS [8]), head dimension 128: BF16 Q [2048, 32, 128] and K, V [2048, 8, 128] (query head h reads KV head h // 4), BF16 O.",
   "entry": "gqa_varlen_prefill",
   "parameters": ["Q", "K", "V", "CU_SEQLENS", "O"],

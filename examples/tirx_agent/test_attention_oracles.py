@@ -343,6 +343,7 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
 
 class GqaVarlenPrefillTests(AttentionContract, unittest.TestCase):
     TASK = 'gqa_varlen_prefill'
+    ACTIVE = True
     REJECTED = {**AttentionContract.REJECTED,
                 'offsets_ignored': ({'starts': 'zero'}, ['random', 'oldest_key_dominates', 'previous_sequence_spikes']),
                 'offsets_of_the_public_case': ({'starts': 'public'}, ['random_large', 'uniform_mean', 'negative_scores']),
@@ -450,6 +451,7 @@ class GqaVarlenPrefillTests(AttentionContract, unittest.TestCase):
 
 class MlaDecodeTests(AttentionContract, unittest.TestCase):
     TASK = 'mla_decode'
+    ACTIVE = True
     REJECTED = {**AttentionContract.REJECTED,
                 'positional_part_ignored': ({'positional': 'ignored'}, ['random', 'positional_key_dominates']),
                 # KPE read as if its pages were in order, or one row late.
