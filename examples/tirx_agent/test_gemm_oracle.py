@@ -56,12 +56,7 @@ def nudged(c, steps, rng):
 
 class GemmContract(common.OracleContract):
     TASK = 'gemm'
-
-    def test_real_runs_are_refused_until_calibrated(self):
-        with self.assertRaisesRegex(ValueError, 'cpu_only'):
-            task_registry.require_runnable('gemm', self.SHAPE)
-        with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
-            task_registry.calibration(self.shape.task_id)
+    ACTIVE = CALIBRATED = True
 
     def test_prompt_states_the_shapes_and_the_entry(self):
         prompt = task_registry.task_prompt('gemm', self.SHAPE, 48, 32768)

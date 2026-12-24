@@ -220,6 +220,7 @@ class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
 
 class GqaWindowAttentionD256Tests(GqaWindowAttentionTests):
     SHAPE = 's8192_hq4_hkv1_d256_w512'
+    CALIBRATED = True
     # One key/value head leaves no head mapping to get wrong, and 1/sqrt(256) is exact in BF16.
     REJECTED = {**{k: v for k, v in PrefillContract.REJECTED.items() if k not in ('kv_head_modulo', 'bf16_scaled_q')},
                 'window_one_longer': ({'window': 513}, ['oldest_key_dominates']),
@@ -578,6 +579,7 @@ class MlaDecodeTests(AttentionContract, unittest.TestCase):
 
 class PagedGqaDecodeB64Tests(PagedGqaDecodeTests):
     SHAPE = 'b64_hq32_hkv8_d128_p16'
+    CALIBRATED = True
     # 1/sqrt(128) is no power of two, so a BF16 Q * scale is rounded and refused, as in the prefill tasks.
     REJECTED = {**PagedGqaDecodeTests.REJECTED, 'bf16_scaled_q': ({'bf16_scaled_q': True}, None),
                 'scale_of_d256': ({'scale': 1 / 16}, None)}

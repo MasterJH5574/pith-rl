@@ -2097,6 +2097,7 @@ class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
 
 class GroupedMxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
     TASK = 'grouped_mxfp8_gemm'
+    ACTIVE = True
     WRONG = {'scale_of_a_ignored': ({'missing': ('SFA',)}, None),
              'scale_of_b_ignored': ({'missing': ('SFB',)}, None),
              **{f'{read}_scales_of_{operand}': ({f'sf{operand}': read}, ['independent_scales'])
@@ -2332,6 +2333,7 @@ class Mxfp8T512D14336Tests(Mxfp8Tests):
 
 class Nvfp4T512D14336Tests(Nvfp4Tests):
     SHAPE = 't512_d14336'
+    CALIBRATED = True
 
 
 class ShapeOracleCopyTests(unittest.TestCase):

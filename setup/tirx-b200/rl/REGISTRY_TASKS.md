@@ -55,7 +55,7 @@ a measurement-only executor on a private f88de extraction) and re-measured on th
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
 `gemm_2048.jsonl`). Calibrate each shape with `calibrate_registry_task.sh gemm [--shape 1024|2048]`: until December
 23 GEMM had its own worker and a TIRx kernel as baseline (task IDs up to v12); from v13 it runs in `task_worker.py`,
-with a PyTorch baseline, as every other task does. None of its shapes is calibrated yet, so it is `cpu_only` until then.
+with a PyTorch baseline, as every other task does. All three were timed on December 24.
 
 GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` December 22): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
 window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with
@@ -369,7 +369,7 @@ Step 4 does not apply. Calibration (step 5486805.1439): nine correct requests, m
   racecheck (93 s on zeros, peak 1.5 GiB) and 90 s in synccheck, with 4 CPUs of a GPU node.
 - 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
 
-New shapes, a new task and new references (December 23; none timed on the judge yet):
+New shapes, a new task and new references (December 23; timed on the judge December 24):
 - `nvfp4_quantize` `t512_d14336`: 512 rows at Llama 3.1 8B's MLP width, as `mxfp8_quantize` has. 896 blocks of
   16 per row, Q of 3,670,016 + 458,752 bytes. The oracle is the default shape's with other constants.
 - `paged_gqa_decode` `b64_hq32_hkv8_d128_p16`: 64 sequences, 32 query / 8 KV heads of dimension 128 (Llama 3.1
@@ -379,15 +379,15 @@ New shapes, a new task and new references (December 23; none timed on the judge 
 - `gqa_window_attention` `s8192_hq4_hkv1_d256_w512`: Gemma 3 1B's local layers, 4 query heads on one KV head of
   dimension 256 with a 512-position window, over the same 8192 positions and as many (query, key) pairs as the default
   shape. A 128-position tile of Q, K or V is 64 KiB instead of 32, and a query tile meets five key tiles instead of three.
-- `grouped_mxfp8_gemm` (`grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1`, cpu_only, for evaluation): `mxfp8_gemm`'s
+- `grouped_mxfp8_gemm` (`grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1`, for evaluation: held out of `tasks.jsonl`): `mxfp8_gemm`'s
   operands in `grouped_gemm`'s segments, 2048 tokens through the up projections of four DeepSeek-V3 experts (K 7168,
   N 2048). The timed case is `independent_scales` with fixed segments of 613, 290, 747 and 398 rows. `M_INDPTR` steers
   the kernel, so the synccheck and racecheck need the case's real offsets, as for `grouped_gemm`.
 - `gemv_decode`, both shapes: the first controls took 155.6 and 608.4 µs, against 30.0 and 28.4 µs for PyTorch
   (cuBLAS, `baseline-times.json`). The new ones use `mma.sync`. The oracles, prompts, timed cases and task IDs are
-  unchanged, so latencies measured before stay comparable, but `reference_ms` is still the old control's until step 5
-  runs again, and a reward from before that step is on another scale.
-- `gemm` `2048`: the control now has one CTA per 128x256 tile (128 CTAs instead of 256). Its entry is still pending.
+  unchanged, so latencies measured before stay comparable, but rewards are on another scale since December 24, when
+  `reference_ms` became PyTorch's time (30.7 and 28.4 µs; the new controls take 48.9 and 42.9 µs).
+- `gemm` `2048`: the control now has one CTA per 128x256 tile (128 CTAs instead of 256).
 
 Calibrate them with step 5 and `--shape`, then `python3 setup/tirx-b200/rl/record_calibration.py <evidence
 directory>...` writes the entries, PyTorch's time and the golden record. For a new shape, also set `CALIBRATED = True`
