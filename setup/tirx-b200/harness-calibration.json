@@ -475,7 +475,7 @@
       "requests": 3,
       "worker": "mla_decode_worker.py",
       "worker_sha256": "dececbccff175c680b309553098168b5c402fb71b0556c3a7f95ee4dcef6fe84",
-      "reference_sha256": "fbcde046c4f6c4488adb384abebf53e11d995968f71aeb1fbd0315de5ba99587",
+      "reference_sha256": "e3b3698ae7f3ed1c5dfae3391fdd4bc45ea81b5c310a3f57eda8ba122b6d74b7",
       "timing_backends": [
         "cupti",
         "cupti",
