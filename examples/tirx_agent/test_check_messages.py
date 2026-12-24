@@ -92,6 +92,21 @@ def k(A: txl.Tensor((64, 64), "uint32")):
             self.assertIn('did not finish', text)
             self.assertNotIn('TIRx value', text)
 
+    def test_the_part_of_the_line_that_python_marks_is_quoted(self):
+        def library(*values):
+            raise TypeError('no such operand')
+        for body, code, part in (
+                # The mxfp8_gemm episode 2 changed d[...] four times; vals[c] was the error.
+                ('fail(d[c * 128], vals[c])\n', 'fail(d[c * 128], vals[c])', 'vals[c]'),
+                ('x = "é", vals[c]\n', 'x = "é", vals[c]', 'vals[c]'),
+                ('fail(d,\n     vals[\n         c])\n', 'vals[', 'vals[ c]')):
+            source, text = self.explain('vals, d, c = [1, 2], r, 1.5\n' + body, library)
+            self.assertEqual(text, f'line {self.line(source, code)}: `{code}`: in `{part}`: '
+                                   'list indices must be integers or slices, not float')
+        # The mark is the whole statement, or the error comes from a library: as before.
+        self.assertRegex(self.explain('[1][1.5]\n')[1], r'^line \d+: `\[1\]\[1\.5\]`: list indices')
+        self.assertRegex(self.explain('x = fail(r)\n', library)[1], r'^line \d+: `x = fail\(r\)`: no such operand$')
+
     def test_a_positional_reinterpret_type_is_named(self):
         def fail(value):
             raise ValueError("mov: operand 'a' must have dtype float32 (from .f32), got Call")

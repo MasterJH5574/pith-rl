@@ -1609,6 +1609,21 @@ def trace_cause(source, exc, path):
     return None
 
 
+def failing_part(exc, path, source):
+    """The part of its line that Python's traceback marks with ^^^, for an error that the kernel's own code raised (`list
+    indices must be integers or slices, not Var` does not say which index); None where a library raised it or the mark is
+    the whole statement."""
+    last = traceback.extract_tb(exc.__traceback__)[-1]
+    if os.path.realpath(last.filename) != os.path.realpath(str(path)) or None in (last.colno, last.end_colno, last.end_lineno):
+        return None
+    lines = [line.encode() for line in source.splitlines()[last.lineno - 1:last.end_lineno]]  # columns count bytes
+    whole = b' '.join(line.strip() for line in lines).decode()
+    lines[-1] = lines[-1][:last.end_colno]
+    lines[0] = lines[0][last.colno:]
+    part = b' '.join(line.strip() for line in lines).decode()
+    return None if part == whole else part[:160]
+
+
 def explain_trace(source, exc, path):
     """A trace failure with the kernel line that raised it and, for the DSL errors in TRACE_RULES, the
     rule; a txl.ptx rejection list closest form first; a missing txl/T name with the closest
@@ -1650,7 +1665,8 @@ def explain_trace(source, exc, path):
             more = f' and {len(found) - OUTSIDE_SHOWN} more' if len(found) > OUTSIDE_SHOWN else ''
             rule += OUTSIDE_BRANCHES.format(where=', '.join(
                 f'line {other}: `{code(other)}`' for other in found[:OUTSIDE_SHOWN]) + more)
-    return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
+    part = None if rule else failing_part(exc, path, source)
+    return f'line {line}: `{code(line)}`: ' + (f'in `{part}`: ' if part else '') + message + (f'\nRule: {rule}' if rule else '')
 
 
 def low_level_ir_lines(exc, path):
