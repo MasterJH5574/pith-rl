@@ -1786,6 +1786,34 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             result, _, _, _ = await self.episode(list(actions), environment=MemoryKilledEnvironment(137, oom_kills))
             self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
 
+    async def test_a_silent_command_says_how_long_it_ran_and_what_ended_with_it(self):
+        class Ran(Environment):
+            def __init__(self, output, timed_out=False, **used):
+                super().__init__()
+                self.output, self.timed_out, self.used = output, timed_out, used
+
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': .1, 'time_limit_seconds': 900, **self.used}
+                return {'exit_code': 0, 'timed_out': self.timed_out, 'truncated': False, 'output': self.output}
+        silent = 'The command ran for 600 s and printed nothing.'
+        one = '1 process of this command was still running when it ended, and was ended with it.'
+        two = '2 processes of this command were still running when it ended, and were ended with it.'
+        for environment, note in ((Ran('', wall_seconds=600.1), silent), (Ran(' \n', wall_seconds=600.1), silent),
+                                  (Ran('', wall_seconds=9.9), None), (Ran('a', wall_seconds=600.1), None), (Ran(''), None),
+                                  (Ran('a', wall_seconds=.1, ended_processes=1), one),
+                                  (Ran('', wall_seconds=600.1, ended_processes=2), two + ' ' + silent)):
+            with self.subTest(note=note, output=environment.output):
+                result, _, _, _ = await self.episode(['{"name":"run_command","arguments":{"command":"python a.py | tail"}}',
+                                                      '{"name":"submit","arguments":{}}'], environment=environment)
+                self.assertEqual(result.metadata['tirx_events'][0]['observation'].get('note'), note)
+        result, _, _, _ = await self.episode(['{"name":"run_command","arguments":{"command":"python a.py"}}',
+                                              '{"name":"submit","arguments":{}}'],
+                                             environment=Ran('', timed_out=True, wall_seconds=900.2))
+        note = result.metadata['tirx_events'][0]['observation']['note']
+        self.assertIn('time limit of 900 s', note)
+        self.assertNotIn('printed nothing', note)
+
     async def test_the_worker_count_of_cpu_time_limit_kills_decides_the_note(self):
         # v12e: 106 harness_check runs killed at RLIMIT_CPU behind `; echo exit=$?` (exit 0) got no note,
         # since the note keyed on the exit status. The worker's count names the kill whatever the status;

@@ -158,7 +158,8 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'check_record.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
-                    'checker_compat.py', 'public_case.py', 'load_check.py', 'endless_iteration.py', 'tirx-exec.py'}
+                    'checker_compat.py', 'public_case.py', 'load_check.py', 'endless_iteration.py', 'tirx-exec.py',
+                    'tirx-command-end.sh'}
 
 
 # Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
@@ -474,6 +475,29 @@ def gate_files(pins, root=SPEC_ROOT):
 
 # On PYTHONPATH in the model's commands only: run_tool.py seeds a sitecustomize.py there (endless_iteration.py).
 COMMAND_PYTHON = '/workspace/.tirx/python'
+# Read by a command's shell when it starts (BASH_ENV). That shell is process 1 of the sandbox, so every process still
+# running when it ends is killed; its EXIT trap counts them, after a moment for those that are ending (the tee of
+# `> >(tee log)`), and prints the count for EnrootEnvironment.run, which takes the line out of the output. A command that
+# replaces the shell (exec) or sets its own EXIT trap prints none. Built-in commands only, but for the sleep.
+COMMAND_END = '/opt/tirx-command-end.sh'
+COMMAND_END_SOURCE = r"""unset BASH_ENV
+if [ $$ = 1 ]; then
+  tirx_running() {
+    local IFS=' ' stat path; tirx_count=0
+    for path in /proc/[0-9]*/stat; do
+      if [ "$path" != /proc/1/stat ] && read -r stat < "$path"; then
+        case ${stat##*) } in Z*|X*) ;; *) tirx_count=$((tirx_count + 1)) ;; esac
+      fi
+    done
+  } 2>/dev/null
+  tirx_end() {
+    shopt -u failglob nullglob; tirx_running
+    if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
+    if [ $tirx_count != 0 ]; then printf '\ntirx-still-running %d\n' $tirx_count >&2; fi
+  }
+  trap '{ set +eufx; } 2>/dev/null; tirx_end' EXIT
+fi
+"""
 
 
 def sandbox_environment(task, cpus):
@@ -1064,7 +1088,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
                                 stderr=subprocess.PIPE, env=env)
         captured = {'stdout': bytearray(), 'stderr': bytearray()}
         totals = {'stdout': 0, 'stderr': 0}
-        deadline = time.monotonic() + timeout
+        begun = time.monotonic()
+        deadline = begun + timeout
         timed_out = False
         watch = CpuLimitWatch(proc.pid, cpu_limit) if cpu_limit else None
         try:
@@ -1097,6 +1122,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
+            ended = time.monotonic()
             proc.stdout.close()
             proc.stderr.close()
             if channel:
@@ -1107,7 +1133,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
             if not timed_out:
                 watch.sample(final=True)
             cpu_limit_kills = watch.kills
-        return {'exit_code': proc.returncode, 'timed_out': timed_out,
+        return {'exit_code': proc.returncode, 'timed_out': timed_out, 'wall_seconds': round(ended - begun, 1),
                 **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
                 **({} if channel is None else {'gpu_requests': channel.count,
                                                'gpu_paused_seconds': round(channel.paused, 3)}),
@@ -1345,7 +1371,10 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     image_opt = state / 'image-opt'
     image_opt.mkdir()
     subprocess.run(['mount', '--bind', str(rootfs / OPT.lstrip('/')), str(image_opt)], check=True)
-    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files, {'tirx-exec.py': entry}, masks)
+    command_end = state / 'command-end.sh'
+    command_end.write_text(COMMAND_END_SOURCE)
+    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files,
+                                       {'tirx-exec.py': entry, Path(COMMAND_END).name: command_end}, masks)
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
@@ -1376,7 +1405,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, '/bin/bash', '-c', request['command']], 16000
+                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, 'BASH_ENV=' + COMMAND_END,
+                               '/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
