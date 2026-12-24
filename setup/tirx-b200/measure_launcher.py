@@ -57,6 +57,7 @@ PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx'
 # The judge-only module of the staged measure (remote_executor.STAGED).
 STAGED = 'staged_measure'
 DEFER_BRIDGE = 'TVM_FFI_DISABLE_TORCH_C_DLPACK'
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'  # remote_executor sets it for a request that asks (manifest quick_exit)
 BAD_USAGE, NOT_READY, TIMED_OUT = 2, 75, 124
 
 
@@ -138,6 +139,24 @@ def _wait_for_go(timeout):
     return 'eof' if line == '' else line.strip()
 
 
+def quick_exit():
+    """With QUICK_EXIT_ENV set, end this process now with code 0: its output is written, and the libraries' own teardown,
+    which holds the GPU for 0.6 s, is left out (the driver frees what a process had when it ends, however it ends). Returns
+    without the switch, or when the output could not be written: the normal end then tells. measure_launcher.py and
+    run_kernel.py hold the same copy (test_quick_exit)."""
+    if os.environ.get(QUICK_EXIT_ENV) != '1':
+        return
+    import ctypes
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if ctypes.CDLL(None).fflush(None):  # what C and C++ code printed
+            return
+    except Exception:
+        return
+    os._exit(0)
+
+
 def main(argv):
     if (len(argv) not in (3, 4) or argv[1] not in ENTRIES
             or (len(argv) == 4 and not argv[3].isidentifier())):
@@ -185,6 +204,8 @@ def main(argv):
         report = sys.modules[STAGED].measure(plan)
         print(json.dumps(report))
         mark('printed')
+        if report.get('failure_kind') != 'execution':  # after a CUDA error the process ends as always
+            quick_exit()
         return 0
     import runpy
     path = os.path.join(TRUSTED, entry)

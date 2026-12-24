@@ -684,6 +684,19 @@ def _timing_only(manifest):
 TIME_BASELINE_ENV = 'TIRX_TIME_BASELINE'
 
 
+# Set for a request whose measure process ends at once after its report (manifest quick_exit, a staged measure only;
+# measure_launcher.quick_exit).
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'
+
+
+def _quick_exit(manifest):
+    """The manifest's quick_exit (a staged measure only)."""
+    quick = manifest.get('quick_exit', False)
+    if quick not in (True, False) or (quick and manifest.get('staged') is not True):
+        raise ValueError('quick_exit must be true or false, and needs the staged measure')
+    return quick
+
+
 def _baseline_env(manifest):
     """The sandbox environment that the manifest's time_baseline adds."""
     asked = manifest.get('time_baseline', False)
@@ -985,7 +998,8 @@ def prepare_measure(files, entry, manifest):
     seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     deadline = _launch_deadline(manifest)
     extra = {**({DEADLINE_ENV: repr(deadline)} if deadline is not None else {}),
-             **({TIMING_ONLY_ENV: '1'} if _timing_only(manifest) else {}), **_baseline_env(manifest)}
+             **({TIMING_ONLY_ENV: '1'} if _timing_only(manifest) else {}), **_baseline_env(manifest),
+             **({QUICK_EXIT_ENV: '1'} if _quick_exit(manifest) else {})}
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
     prepared.artifacts, prepared.large_compile, prepared.seconds = artifacts, large_compile, seconds
@@ -1036,6 +1050,8 @@ def prepare_measure(files, entry, manifest):
                                                _text(prepared.stderr + err), prepared.wall)
             prepared.close()
         prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()], measure_seconds=seconds)
+        if manifest.get('quick_exit'):
+            prepared.marks['quick_exit'] = True
         if prepared.result is None:
             prepared.marks['launcher'] = prepared.launcher
         return prepared

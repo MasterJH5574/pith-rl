@@ -970,9 +970,10 @@ def trusted_files(task, size=None):
 
 class KcoralEvaluator:
     def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid=DEVICE, size=None, task='gemm',
-                 execution_runtime=None, image=None, launch_deadline=True, time_baseline=False):
-        """time_baseline: every request also times the task's reference (baseline_ms), as calibration needs."""
-        self.time_baseline = time_baseline
+                 execution_runtime=None, image=None, launch_deadline=True, time_baseline=False, quick_exit=False):
+        """time_baseline: every request also times the task's reference (baseline_ms), as calibration needs.
+        quick_exit: the measure's process ends at once after its report (measure_launcher.quick_exit)."""
+        self.time_baseline, self.quick_exit = time_baseline, quick_exit
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
@@ -1303,6 +1304,8 @@ class KcoralEvaluator:
         if staged:
             judge_files[STAGED] = self.staged
             manifest['staged'] = True
+            if self.quick_exit:
+                manifest['quick_exit'] = True  # remote_executor._quick_exit
             if timing_only:
                 manifest['timing_only'] = True  # remote_executor._timing_only
             if launch_deadline is not None:

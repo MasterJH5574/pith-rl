@@ -482,6 +482,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     launch_deadline = config.get('launch_deadline', True)
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')
+    # "quick_exit" (default false): the process of a GPU run or a measure that finished without an error ends at once,
+    # without its libraries' teardown, so the GPU is free 0.6 s sooner (run_kernel.quick_exit). Nothing the model sees changes.
+    quick_exit = config.get('quick_exit', False)
+    if not isinstance(quick_exit, bool):
+        raise ValueError('quick_exit must be true or false')
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)
@@ -573,7 +578,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         return output
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
-                               execution_runtime=execution_runtime, launch_deadline=launch_deadline)
+                               execution_runtime=execution_runtime, launch_deadline=launch_deadline, quick_exit=quick_exit)
 
     tracker = SandboxTracker()
 
@@ -863,7 +868,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
                                                                        limit=gpu_run_limit,
                                                                        launch_deadline=launch_deadline,
-                                                                       precompile=precompile_python,
+                                                                       precompile=precompile_python, quick_exit=quick_exit,
                                                                        task=task, size=sandbox_shape(task, shape)))
             if stub is not None:
                 await kernel_stub.seed(env, stub)

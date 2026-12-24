@@ -1801,6 +1801,34 @@ def set_earlier_aside(options):
             pass
 
 
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'  # remote_runner sets it for a request that asks (manifest quick_exit)
+
+
+def quick_exit():
+    """With QUICK_EXIT_ENV set, end this process now with code 0: its output is written, and the libraries' own teardown,
+    which holds the GPU for 0.6 s, is left out (the driver frees what a process had when it ends, however it ends). Returns
+    without the switch, or when the output could not be written: the normal end then tells. measure_launcher.py and
+    run_kernel.py hold the same copy (test_quick_exit)."""
+    if os.environ.get(QUICK_EXIT_ENV) != '1':
+        return
+    import ctypes
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if ctypes.CDLL(None).fflush(None):  # what C and C++ code printed
+            return
+    except Exception:
+        return
+    os._exit(0)
+
+
+def finished(options):
+    """The end of a run without an error. A profiler collects its report at its application's normal end."""
+    if options.stage == 'run' and not options.profiled and not options.profile:
+        quick_exit()
+    return 0
+
+
 def main(argv=None, stdout=None):
     stdout = stdout or sys.stdout
     parser = command_line()
@@ -1913,12 +1941,12 @@ def main(argv=None, stdout=None):
                 if options.profile:
                     profile(printer, options)
                 print(printer.text(), file=stdout)
-                return 0
+                return finished(options)
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
             previews = changed
             if options.out and show_later(options, given, before, outputs, changed, printer):
                 _mark('kept')
-                return 0
+                return finished(options)
         else:
             ctas = None
             if options.ctas is not None:
@@ -2001,7 +2029,7 @@ def main(argv=None, stdout=None):
         print(printer.text(), file=stdout)
         if options.stage == 'run':
             _mark('printed')
-        return 0
+        return finished(options)
     except RunError as error:
         print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
         print(f'run_kernel: {error}', file=stdout)

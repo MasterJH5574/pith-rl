@@ -457,13 +457,14 @@ class GpuRunner:
     request channel (serve)."""
 
     def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True, precompile=False, task=None,
-                 size=None):
+                 size=None, quick_exit=False):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
         # The checked launch's deadline (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS); False sends none, so the
         # run is exactly as before it (the RL config's "launch_deadline").
         self.launch_deadline = launch_deadline
+        self.quick_exit = quick_exit  # a finished run's process ends at once (the RL config's "quick_exit")
         self.precompile = ({'source': PRECOMPILE.read_text(), 'seconds': PRECOMPILE_SECONDS, 'mode': precompile}
                            if precompile else None)
         self.used = 0
@@ -871,6 +872,8 @@ class GpuRunner:
         manifest = {'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
         if self.launch_deadline:
             manifest['launch_deadline'] = True  # remote_runner.compile_user
+        if self.quick_exit:
+            manifest['quick_exit'] = True  # remote_runner.compile_user
         trusted, case = self.trusted, self.case is not None and _options(args).task_case
         if case:
             manifest['task_case'] = True  # remote_runner.run_user

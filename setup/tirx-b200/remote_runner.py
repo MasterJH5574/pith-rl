@@ -60,6 +60,9 @@ RUN_LAUNCH_DEADLINE_SECONDS = 10
 DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
 DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
 DEADLINE_LINE = 'tirx-run-launch-deadline'
+# Set for a run whose process ends at once after its last line (manifest quick_exit: the RL config's "quick_exit";
+# run_kernel.quick_exit).
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'
 FILE_LIMIT = 32 * 1024**2
 ARRAYS = '.out/run-output.npz'
 ARRAY_LIMIT = 4 * 1024**2 + 64 * 1024  # run_kernel.SAVE_LIMIT + SAVE_HEADERS
@@ -403,6 +406,8 @@ def compile_user(trusted, manifest, args):
     try:
         if manifest.get('launch_deadline', False) not in (True, False):
             raise ValueError('launch_deadline must be true or false')
+        if manifest.get('quick_exit', False) not in (True, False):
+            raise ValueError('quick_exit must be true or false')
         files = _user_files(manifest)
         result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args],
                               gpu=False, timeout=COMPILE_SECONDS)
@@ -428,8 +433,10 @@ def compile_user(trusted, manifest, args):
                                           ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *case,
                                            *(['--out', '/work/' + CASE] if manifest.get('shown_later') else []), *args],
                                           gpu=True, artifacts=prepared.artifacts,
-                                          env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
-                                          if manifest.get('launch_deadline') else None)
+                                          env_extra={
+                                              **({DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
+                                                 if manifest.get('launch_deadline') else {}),
+                                              **({QUICK_EXIT_ENV: '1'} if manifest.get('quick_exit') else {})} or None)
         if manifest.get('launch_deadline'):
             prepared.deadline = RUN_LAUNCH_DEADLINE_SECONDS
         prepared.tree = _Reaped().__enter__()
@@ -616,7 +623,8 @@ def run_user(prepared, trusted, manifest, args):
             prepared.proc.kill()
             out, err = prepared.proc.communicate()
             result = {'exit_code': None, 'timed_out': True}
-        marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started))
+        marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started),
+                     **({'quick_exit': True} if manifest.get('quick_exit') else {}))
         failure, out = device_failure(result['exit_code'], out)
         if failure is not None:
             prepared.close()
