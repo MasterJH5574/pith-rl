@@ -1278,5 +1278,11 @@
       ]
     }
   },
-  "pending": {}
+  "pending": {
+    "causal_conv_silu_bf16_b200_32_8192_4096_w4_v1": {
+      "worker": "causal_conv_silu_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh causal_conv_silu (control rl/controls/causal_conv_silu.py), then record_calibration.py moves this entry into tasks"
+    }
+  }
 }

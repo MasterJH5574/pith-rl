@@ -408,6 +408,16 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
   integers steer it: with the public ones, a full launch takes 16 s in racecheck and 88 s in synccheck, compilation
   included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
 
+Causal convolution with a history state and SiLU (`causal_conv_silu`, `causal_conv_silu_bf16_b200_32_8192_4096_w4_v1`,
+cpu_only): a Mamba layer's per-channel convolution of width 4 over 8192 packed BF16 tokens of 4096 channels in 32
+sequences, as FlashInfer's `causal_conv1d_fn`, fused with SiLU. Step 4 does not apply. FlashInfer 0.6.18 and
+tirx_kernels have no such kernel, so PyTorch is the only other baseline.
+- A sequence continues from three history rows, and the new ones go to the end of OUT, since a kernel writes one buffer.
+  Of a sequence with fewer than three tokens the state keeps old rows. State and padding are compared bit for bit.
+- Tolerance: one BF16 rounding plus 2^-18 of the summed magnitudes. 30 wrong kernels fail the visible case.
+- Only OFFSETS steers the control (16 rows per CTA). With the public ones, synccheck takes 13 s and racecheck 15 s with 8
+  CPUs of a GPU node. It passes NumSim on every case.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

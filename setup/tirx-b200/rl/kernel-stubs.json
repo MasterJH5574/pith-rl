@@ -147,6 +147,12 @@
       "parameters": [["K_NEW", [8192, 8, 128], "bfloat16"], ["V_NEW", [8192, 8, 128], "bfloat16"],
                      ["ROPE", [4096, 64, 2], "float32"], ["OFFSETS", [33], "int32"], ["POS", [32], "int32"],
                      ["PAGE_TABLE", [32, 64], "int32"], ["KV_CACHE", [2, 512, 64, 8, 128], "bfloat16"]]
+    },
+    "causal_conv_silu": {
+      "task_id": "causal_conv_silu_bf16_b200_32_8192_4096_w4_v1",
+      "parameters": [["X", [8192, 4096], "bfloat16"], ["W", [4096, 4], "float32"], ["BIAS", [4096], "float32"],
+                     ["OFFSETS", [33], "int32"], ["STATE", [32, 3, 4096], "bfloat16"],
+                     ["OUT", [8288, 4096], "bfloat16"]]
     }
   }
 }
