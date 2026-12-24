@@ -12,8 +12,16 @@ O=$(layer_folder "$image")
 if [[ ${3:-} == clean ]]; then drop_own "$O"; ls -d /tmp/pith-rl-tirx-rootfs-$UID-$SLURM_JOB_ID 2>/dev/null; exit 0; fi
 spool=/tmp/pith-rl-relcheck-spool-$(cut -c1-12 .source-commit)
 collect() { [[ ! -d $spool ]] || { "$PYTHON" setup/tirx-b200/release/collect.py "$spool" "$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["results"])' "$SITE")" && drop_own "$spool"; }; }
-if [[ ${3:-} == collect ]]; then collect; exit; fi
+sweep() {  # what a check left that was killed before it could clean up (part.sh): its sandboxes, then its folder
+  local live d s; live=$(squeue -h -s -j "$SLURM_JOB_ID" -o %i) && [[ -n $live ]] || return 0; live=" $(sed 's/.*\.//' <<< "$live" | tr '\n' ' ') "
+  for d in /tmp/pith-rl-relcheck-"$SLURM_JOB_ID"-*; do
+    s=${d##*-}; [[ -O $d && $d == /tmp/pith-rl-relcheck-$SLURM_JOB_ID-$s && $s =~ ^[0-9]+$ && $live != *" $s "* ]] || continue
+    for w in "$d/state" "$d/out"; do timeout 60 python3 setup/tirx-b200/rl/cancel_sandbox_steps.py --job "$SLURM_JOB_ID" --state-root "$w" > /dev/null; done
+    drop_own "$d"; echo "cleaned up after killed step $s"
+  done; }
+if [[ ${3:-} == collect ]]; then sweep; collect; exit; fi
 exec 8> "$O.lock"; flock 8
+sweep
 collect; [[ -d $spool ]] || make_own "$spool" || exit 1
 [[ -f $O/path && -f $(cat "$O/path") ]] && { echo "$(hostname) has it"; exit 0; }
 drop_own "$O"; make_own "$O" || exit 1; chmod 700 "$O"; unset SLURM_IMMEDIATE SLURM_OVERLAP

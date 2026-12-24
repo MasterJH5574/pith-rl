@@ -66,21 +66,27 @@ def order(r):
     return next((n for n, x in enumerate(a.first) if re.search(x, r['name'])), len(a.first)), r['tier'], -r['minutes'], r['name']
 
 
+def log_of(r): return re.sub('[^A-Za-z0-9_.-]', '_', r['name']) + '.log'
+
+
 def finish_steps(steps):
-    """part.sh ends its sandboxes at SIGTERM, which srun passes on; a step that is still there after END seconds is ended by force."""
-    for s in steps: s.send_signal(signal.SIGTERM)
-    limit = time.time() + END
-    while any(s.poll() is None for s in steps) and time.time() < limit: time.sleep(2)
-    for s in [s for s in steps if s.poll() is None]:
-        say('ended by force:', ' '.join(x for x in s.args if x.startswith('--job-name')))
-        for _ in range(2): s.send_signal(signal.SIGINT); time.sleep(.5)
+    """[(node, srun, log)]. part.sh ends its sandboxes at SIGTERM. srun does not pass that on, it kills: so scancel sends it to exactly this step, whose number part.sh
+    writes first. A step without a number yet, or still there after END seconds, is ended by force; layer.sh ends what those leave."""
+    limit, asked = time.time() + END, set()
+    while (open_ := [x for x in steps if x[1].poll() is None]) and time.time() < limit:
+        for node, s, log in open_:
+            m = re.search(rf'^== .* step ({node.job}\.\d+) ', (here / log).read_text(errors='replace'), re.M)
+            if m and s.pid not in asked: asked.add(s.pid); subprocess.run(['scancel', '--signal=TERM', m[1]], stdin=subprocess.DEVNULL)
+            elif not m and time.time() > limit - END + 20: s.terminate()
+        time.sleep(2)
+    for node, s, log in open_: say('ended by force:', log); s.terminate()
 
 
 def run(nodes, running):
     until = None
     if a.until:
         now = datetime.now(timezone.utc); h, m = map(int, a.until.split(':')); until = now.replace(hour=h, minute=m, second=0); until += timedelta(days=until <= now); until = until.timestamp()
-    failed, late, stop = [], [], ''
+    failed, late, stop, halt = [], [], '', False
     for n in nodes:  # the image and its simulator once per node; also copies what an earlier run left there
         s, text = n.layer(); n.ready = s == 0; say('image on', n.name, 'ready' if n.ready else f'FAILED {s}: ' + text)
     nodes = [n for n in nodes if n.ready]
@@ -93,31 +99,31 @@ def run(nodes, running):
     if bad and not a.keep_going: say('a check has failed: --retry NAME, or --keep-going to run the others'); return bad
     for r in list(todo):
         if not any(need(r)[0] <= n.cpus and need(r)[1] <= n.gb for n in nodes): todo.remove(r); failed.append(r['name']); say('NO ROOM', r['name'], need(r)[:2])
-    while todo and not stop or running:
+    while todo and not stop and not halt or running:
         if not stop and (logs / 'stop').exists(): stop = f'stopped by {logs}/stop'  # written by whoever stops the run, on any login node
         if not stop and until and time.time() > until - COPY - END: stop = f'the time given ends at {a.until}Z'
         if stop and running:
-            say(stop); finish_steps([x[2] for x in running])
+            say(stop); finish_steps([(node, step, log_of(r)) for r, node, step, _ in running])
             for r, _, step, _ in running: say('cut    ', r['name'], step.returncode); late.append(r['name'])
             running.clear(); break
         for item in list(running):
             r, node, step, began = item
             if step.poll() is None: continue
             running.remove(item); node.cpus += need(r)[0]; node.gb += need(r)[1]; ok = step.returncode in (0, 5)
-            last = (here / f"{re.sub('[^A-Za-z0-9_.-]', '_', r['name'])}.log").read_text(errors='replace').splitlines()[-3:]
+            last = (here / log_of(r)).read_text(errors='replace').splitlines()[-3:]
             say('ok    ' if step.returncode == 0 else 'waived' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else ' / '.join(last)[:700])
             if not ok:
                 failed.append(r['name'])
-                if not a.keep_going: stop = 'a check failed'
+                halt = halt or not a.keep_going  # what runs may end, nothing new starts
         for r in list(todo):
-            if stop: break
+            if halt: break
             if until and time.time() + (10 if r.get('resumes') else r['minutes']) * 60 > until - COPY - END: todo.remove(r); late.append(r['name']); continue
             if running and min(x[0]['tier'] for x in running) < r['tier'] and not a.keep_going: break  # the short, telling ones first
             node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
             if not node: continue
-            todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = re.sub('[^A-Za-z0-9_.-]', '_', r['name'])
+            todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = log_of(r)[:-4]
             env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb and r['gate'][1] == 64 else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
-            running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], f'{name}.log'), time.time()))
+            running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], log_of(r)), time.time()))
             say('start ', r['name'], 'on', node.name)
         time.sleep(5)
     if todo or late: say(len(todo) + len(late), 'not run to the end:', *[r['name'] for r in todo], *late)
@@ -131,7 +137,7 @@ def main():
     signal.signal(signal.SIGTERM, ended)
     try: open_ = run(nodes, running)
     except (Exception, SystemExit): say('DRIVER ERROR', traceback.format_exc()[-1200:])
-    if running: finish_steps([x[2] for x in running])
+    if running: finish_steps([(node, step, log_of(r)) for r, node, step, _ in running])
     for n in nodes:
         if n.ready: s, text = n.layer('collect'); say('results of', n.name, 'copied' if s == 0 else f'NOT COPIED, run again to go on: {text}'); open_ += [f'results on {n.name}'] * bool(s)
     missing = share(); say('end:', len(open_), 'open or failed', *open_, *([f'| {len(missing)} logs only in {here}'] if missing else []))

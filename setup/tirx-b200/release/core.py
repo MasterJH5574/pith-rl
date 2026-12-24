@@ -176,7 +176,7 @@ class Version:
         return self.told(item, self.key(item))
 
     def told(self, item, whole, later=None):
-        def of(key): return [t for t in (json.loads(p.read_text()) for p in sorted(self.folder(item, key).glob('try-*.json'))) if t['key'] == key and t['item'] == item['name']]
+        def of(key): return [t for t in sorted((json.loads(p.read_text()) for p in sorted(self.folder(item, key).glob('try-*.json'))), key=lambda t: t['ended']) if t['key'] == key and t['item'] == item['name']]
         tries = of(whole)
         if later: tries += [t for t in of(later) if t['ended'] > tries[-1]['ended']]  # the plain key's failure, then what --retry said under the other
         tries = [t for t in tries if not (t['ok'] and memory(item, t) < self.gate_gb)]  # a failure counts, whatever memory it had
