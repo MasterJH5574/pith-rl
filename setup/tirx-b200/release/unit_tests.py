@@ -9,7 +9,7 @@ from runtime import OUT, REPO, ROOTFS, SETUP, finish, side_by_side
 ORACLES = ['test_attention_oracles', 'test_task_oracles', 'test_selection_oracles', 'test_gemm_oracle', 'test_b200_numerics']
 AGENT = REPO / 'examples/tirx_agent'
 M = Path(ROOTFS or '/none') / 'opt/tirx-docs/tirx-wiki/references'
-ENV = {k: v for k, v in os.environ.items() if k != 'TIRX_KNOWLEDGE_BASE'}  # tests expect the default and set it where they need it
+ENV = {k: v for k, v in os.environ.items() if k not in ('TIRX_KNOWLEDGE_BASE', 'TIRX_SANDBOX_BACKEND')}  # tests expect the defaults and set what they need
 ENV.update(TIRX_KB_TREE=str(M / 'repos/tirx-kernels'), TIRX_KB_DOCS=f'{ROOTFS}/opt/tirx-docs', PTX_ISA_MANUAL=str(M / 'manuals/ptx_isa.rst'),
            TIRX_HARNESS_NUMSIM=next(iter(glob.glob(f'{ROOTFS}/opt/venv/lib/python3.*/site-packages/tirx_harness/numsim')), ''))
 ENV['PYTHONPATH'] = f"{REPO}:{ENV.get('PYTHONPATH', '')}"
@@ -17,7 +17,8 @@ ENV['PYTHONPATH'] = f"{REPO}:{ENV.get('PYTHONPATH', '')}"
 
 def work(part):
     """[(label, folder, unittest name)]"""
-    if part == 'own': return [('release/test_core', SETUP / 'release', 'test_core')]
+    # The second reads every Python file below setup/, so also what "rest" does not depend on: the release check's own.
+    if part == 'own': return [('release/test_core', SETUP / 'release', 'test_core'), ('judge requests', REPO, 'examples.tirx_agent.test_slot_holds.HolderTests.test_every_caller_names_its_kind')]
     agent = [p.stem for p in sorted(AGENT.glob('test_*.py'))]
     if part == 'oracles':
         out = []
