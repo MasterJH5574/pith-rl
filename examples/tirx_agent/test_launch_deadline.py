@@ -765,6 +765,7 @@ class RunnerTests(unittest.TestCase):
                 seen.update(kwargs)
                 raise Stop()
             with patch.object(runner, '_user_files', return_value={}), \
+                    patch.object(runner, '_tirx_files', return_value=({}, None)), \
                     patch.object(runner, '_launch', return_value=({'exit_code': 0}, box)), \
                     patch.object(runner, '_command', command), self.assertRaises(Stop):
                 runner.compile_user({}, manifest, [])

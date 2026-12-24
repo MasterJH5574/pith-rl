@@ -53,6 +53,26 @@ def gemm(A: T.Tensor((128, 128), "bfloat16"), B: T.Tensor((128, 128), "bfloat16"
     Ct = T.decl_tensor(C.data, ty_args=[T.Tensor((128, 128), T.bfloat16, layout=T.TileLayout.from_iters(shard=[T.Iter(128, 1, "m"), T.Iter(128, 128, "m")], replica=[]))])
     Ct[b * 8, t] = A[b * 8, t]
 '''
+# 4096 blocks that pass each word through a local array with st.local and ld.local.
+LOCAL_ACCESS = '''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((4096, 64), "bfloat16"),
+    B: txl.Tensor((4096, 64), "bfloat16"),
+    C: txl.Tensor((4096, 64), "bfloat16"),
+):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=4096, block=64))
+    tid = txl.thread_id()
+    cta = txl.cta_id()
+    array = txl.alloc_local((8,), "uint16")
+    word = txl.local_scalar("uint16")
+    txl.ptx.ld.global_.b16(word, A.ptr_to([cta, tid]))
+    txl.ptx.st.local_.b16(array.ptr_to([INDEX]), word)
+    txl.ptx.ld.local_.b16(word, array.ptr_to([INDEX]))
+    txl.ptx.st.global_.b16(C.ptr_to([cta, tid]), word)
+'''
 CLEAN = {'FROM': 'ROW', 'ROW': 'cta * 8', 'BARRIER': 'txl.cuda.cta_sync()', 'PRELUDE': 'pass', 'EXTRA': 'pass'}
 
 def kernel(**changes):
@@ -275,6 +295,20 @@ class CtaClassTests(unittest.TestCase):
                 self.assertEqual(found, classes)
                 gate, full = self.gate(source), self.full(self.normalized(source))
                 self.assertEqual({mode: verdict for mode, (verdict, _) in gate.items()}, full)
+
+    def test_a_local_access_by_pointer_still_reduces(self):
+        """TIRx converts the pointer of an st.local and ld.local (tirx.cuda.cvta_generic_to_local)."""
+        source = LOCAL_ACCESS
+        for index, reps in (('0', [0]), ('tid % 8', [0]), ('cta % 3', [0, 1, 2])):
+            with self.subTest(index):
+                self.path.write_text(source.replace('INDEX', index))
+                func = normalize_for_checks(load_kernel(self.path))[0]
+                self.assertIn('cvta_generic_to_local', str(func))
+                self.assertEqual(analyze_ctas(func)['reps'], reps)
+                self.assertEqual(checker_compat.data_independent(func), (True, None))
+        self.path.write_text(source.replace('INDEX', '0').replace('array.ptr_to([0]), word)', 'A.ptr_to([cta, tid]), word)'))
+        with self.assertRaises(CtaRefuse):  # a global address that the conversion hides
+            analyze_ctas(normalize_for_checks(load_kernel(self.path))[0])
 
     def test_only_the_proxy_fence_of_the_cta_reduces(self):
         for fence, checked in (('.shared::cta', 1), ('.shared::cluster', None), ('.global', None), ('', None)):

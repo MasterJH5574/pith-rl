@@ -594,6 +594,7 @@ _ALLOWED = _PURE | {
     'tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.decl_tensor', 'tirx.alloc_tensor', 'tirx.ptr_byte_offset',
     'tirx.cuda.block_idx', 'tirx.cuda.warp_id', 'tirx.cuda.lane_id', 'tirx.cuda.linear_thread_id',
     'tirx.cuda.thread_idx', 'tirx.cuda.cta_sync', 'tirx.cuda.warp_sync', 'tirx.cuda.cvta_generic_to_shared',
+    'tirx.cuda.cvta_generic_to_local',
     # register arithmetic and conversion
     'tirx.ptx.add', 'tirx.ptx.sub', 'tirx.ptx.mul', 'tirx.ptx.fma', 'tirx.ptx.and',
     'tirx.ptx.or', 'tirx.ptx.xor', 'tirx.ptx.shl', 'tirx.ptx.shr', 'tirx.ptx.max', 'tirx.ptx.min',
@@ -2287,8 +2288,8 @@ def _ops(prefix, names):
 # Value functions of their operands alone.
 _VALUE_CALLS = _PURE | _ops('prim.', 'sin cos tan atan log1p isnan isfinite isinf') | _ops(
     'tirx.cuda.', 'float_as_uint make_float2 float2_x float2_y float22bfloat162_rn bfloat1622float2 '
-    'bfloat162float float22bfloat162_rn_from_float2 fadd2_rn fmul2_rn cvta_generic_to_shared get_tmem_addr '
-    'ffs_u32 half2float float22half2 fdividef tcgen05_encode_instr_descriptor '
+    'bfloat162float float22bfloat162_rn_from_float2 fadd2_rn fmul2_rn cvta_generic_to_shared '
+    'cvta_generic_to_local get_tmem_addr ffs_u32 half2float float22half2 fdividef tcgen05_encode_instr_descriptor '
     'tcgen05_encode_instr_descriptor_block_scaled tcgen05_encode_matrix_descriptor '
     'wgmma_encode_matrix_descriptor smem_addr_from_uint64') | _ops('tirx.', 'ptr_byte_offset')
 # What a thread reads of the launch: no data.
@@ -2517,7 +2518,7 @@ class _DataFlow:
         return None
 
     def place(self, e):
-        """(object Var, lowest, highest first byte) of a pointer into shared memory, or None."""
+        """(object Var, lowest, highest first byte) of a pointer into shared or local memory, or None."""
         name = _cls(e)
         if name == 'Var':
             return self.views.get(_key(e)) or self.places.get(_key(e))
@@ -2530,6 +2531,8 @@ class _DataFlow:
             return self.element_place(args[0].source, args[0].indices)
         if op in ('tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.cuda.cvta_generic_to_shared'):
             return self.place(args[0])
+        if op == 'tirx.reinterpret' and _cls(args[0]) == 'Call' and _op(args[0]) == 'tirx.cuda.cvta_generic_to_local':
+            return self.place(args[0].args[0])  # the operand of an ld.local or st.local
         if op == 'tirx.ptr_byte_offset':
             base, offset = self.place(args[0]), self.interval(args[1])
             return base and offset and (base[0], base[1] + offset[0], base[2] + offset[1])

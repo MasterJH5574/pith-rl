@@ -764,6 +764,7 @@ class RemoteRunnerTests(unittest.TestCase):
             with mock.patch.multiple(self.runner, _launch=mock.Mock(return_value=({'exit_code': 0, 'stdout': ''}, box)),
                                      _keep_compiled=keep, _make_case=mock.Mock(return_value=failed),
                                      _command=mock.DEFAULT, _user_files=mock.Mock(return_value={}),
+                                     _tirx_files=mock.Mock(return_value=({}, None)),
                                      _application=mock.Mock(return_value=[sys.executable, 'run_kernel.py', 'k.py',
                                                                           '--task-case'])) as mocks:
                 prepared = self.runner.compile_user({}, {'files': {}, 'task_case': True}, ['k.py', '--task-case'])

@@ -26,6 +26,10 @@ Shown later: a request with --expect, --show or --save-only (manifest shown_late
 sandbox keeps what the expressions see (run_kernel.show_later), and they are evaluated after the lease; the run's time
 limit covers both parts.
 
+TIRx: the sandboxes see this machine's TIRx with the fix that the sandbox image has (tvm_tirx_patch.py), mounted
+read-only over the installed files. When the installed TIRx is neither the pinned one nor one with the fix, a request
+ends as ``unavailable``: a kernel compiled here could differ from the evaluated one, and that is not the kernel's fault.
+
 Canary: after a run that timed out, reached its launch deadline or ended by a signal or a CUDA error,
 ``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox: gpu_check.py, and at any doubt
 in it the full check (run_kernel.py --stage canary), which alone can fail the GPU. If that fails, a marker on this host
@@ -36,7 +40,8 @@ affected by the marker.
 import time as _time
 
 LOADED = _time.monotonic()
-TRUSTED = ('run_kernel.py', 'endless_iteration.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
+TRUSTED = ('run_kernel.py', 'endless_iteration.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py',
+           'tvm_tirx_patch.py')
 # A run_kernel request with --task-case (manifest task_case) brings the task's public case as well: this
 # file and what it reads, all of which the task's own sandbox shows the model.
 TASK_CASE = 'public_case.py'
@@ -277,6 +282,59 @@ class _Prepared:
             self.artifacts = None
 
 
+# The start of every problem below. A run it ends is 'unavailable': never the kernel's fault, and not counted.
+TIRX_UNUSABLE = "this machine's TIRx cannot be used: "
+
+
+def _tirx_files(trusted):
+    """({installed TIRx file: its patched bytes}, None), or ({}, why this machine's TIRx cannot be used)."""
+    import pathlib
+    try:
+        import tvm_tirx as tvm
+    except (ImportError, RuntimeError, OSError) as error:  # absent, or its library does not load
+        return {}, f'{TIRX_UNUSABLE}it cannot be imported: {type(error).__name__}: {error}'
+    patch = _tirx_patch(trusted)
+    package = pathlib.Path(tvm.__file__).parent
+    try:
+        return {package / file: data for file, data in patch.patched_files(package).items()}, None
+    except patch.UnknownTirx as error:
+        return {}, TIRX_UNUSABLE + str(error)
+
+
+def _tirx_patch(trusted):
+    import types
+    patch = types.ModuleType('tvm_tirx_patch')
+    exec(compile(trusted['tvm_tirx_patch.py'], 'tvm_tirx_patch.py', 'exec'), patch.__dict__)
+    return patch
+
+
+def _tirx_sha256(trusted):
+    """{file: sha256 of what the sandboxes see of it} of the files that tvm_tirx_patch.py changes."""
+    import hashlib
+    import pathlib
+    import tvm_tirx as tvm
+    mounted, package = _tirx_files(trusted)[0], pathlib.Path(tvm.__file__).parent
+    return {file: hashlib.sha256(mounted.get(package / file) or (package / file).read_bytes()).hexdigest()
+            for file in _tirx_patch(trusted).SOURCE_SHA256}
+
+
+def _names_tirx(entry):
+    """The result of a GPU request says which TIRx its kernels were compiled with (tirx_sha256; None if unknown)."""
+    import functools
+    import inspect
+    parameters = inspect.signature(entry)
+
+    @functools.wraps(entry)
+    def run(*args, **kwargs):
+        result = entry(*args, **kwargs)
+        try:
+            found = _tirx_sha256(parameters.bind(*args, **kwargs).arguments['trusted'])
+        except Exception:  # a record only: it never loses a finished run
+            found = None
+        return {**result, 'tirx_sha256': found}
+    return run
+
+
 def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_extra=None, binds=()):
     """(box, command, environment) of a fresh sandbox holding the model's files in /work that runs
     run_kernel.py with ``args`` (or ``program``, an argv); the caller closes the box."""
@@ -307,6 +365,11 @@ def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_ext
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         end = len(cmd) - 1 - cmd[::-1].index('--remount-ro')
         mounts = ['--ro-bind', str(directory), '/opt/trusted']
+        for number, (path, data) in enumerate(_tirx_files(trusted)[0].items()):
+            source = box.root / f'tirx-{number}.py'
+            source.write_bytes(data)
+            source.chmod(0o444)
+            mounts += ['--ro-bind', str(source), str(path)]
         if artifacts is not None:
             mounts += ['--ro-bind', str(artifacts), '/opt/artifacts']
         for path in binds:  # a tool's own install tree, read-only at its host path
@@ -404,6 +467,10 @@ def compile_user(trusted, manifest, args):
         if manifest.get('launch_deadline', False) not in (True, False):
             raise ValueError('launch_deadline must be true or false')
         files = _user_files(manifest)
+        problem = _tirx_files(trusted)[1]
+        if problem is not None:
+            prepared.result = {'step': 'unavailable', 'error': problem}
+            return prepared
         result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args],
                               gpu=False, timeout=COMPILE_SECONDS)
         try:
@@ -588,6 +655,7 @@ def _suspect(result):
     return None
 
 
+@_names_tirx
 def run_user(prepared, trusted, manifest, args):
     """Under the GPU lease: `go` to the prepared sandbox, collect the result, check the GPU after a
     suspect end."""
@@ -797,7 +865,11 @@ def _executable(name, *fallbacks):
 
 
 def _check_gpu(trusted, marks):
-    """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
+    """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check, or this machine's
+    TIRx is not one that a kernel may be compiled with)."""
+    problem = _tirx_files(trusted)[1]
+    if problem is not None:
+        return {'step': 'unavailable', 'error': problem, 'returncode': 1, 'stdout': '', 'stderr': '', 'marks': marks}
     marker = _unhealthy_path()
     if marker.exists():
         check = _canary(trusted, marks, MARKED)
@@ -1006,6 +1078,7 @@ def prepare_python(trusted, archive, arguments, overrides, precompile=None):
         raise
 
 
+@_names_tirx
 def run_python(prepared, trusted):
     """Under the GPU lease: run the prepared Python request; harness outcome plus stdout/stderr."""
     import subprocess
@@ -1116,6 +1189,9 @@ def _run_kernel_application(trusted, files, application):
             arg = '/work/' + relative
         args.append(arg)
     args += ['--save', '/work/.out/run-output.npz']
+    problem = _tirx_files(trusted)[1]
+    if problem is not None:
+        return None, None, {'step': 'unavailable', 'error': problem, 'returncode': 1, 'stdout': '', 'stderr': ''}
     result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args], gpu=False,
                           timeout=COMPILE_SECONDS)
     try:
@@ -1315,6 +1391,7 @@ def _rendered(trusted, render):
         return {'render_error': f'{type(error).__name__}: {error}'[:500]}
 
 
+@_names_tirx
 def ncu(trusted, archive, ncu_args, application, overrides, prepared):
     """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes. ``prepared`` is
     prepare_profile's handle: an application that is run_kernel.py profiles that kernel's launch, compiled
@@ -1406,6 +1483,7 @@ def _prepare_trusted(trusted, archive, arguments, start):
     return {'arguments': arguments, 'artifacts': str(artifacts) if artifacts is not None else None, 'failed': failed}
 
 
+@_names_tirx
 def compute_sanitizer(trusted, archive, fetch, overrides, prepared):
     """Under the GPU lease: Compute Sanitizer with the arguments of ``prepared`` (prepare_sanitizer's
     handle); ``fetch`` names files under /work to return. An application that is the workspace's
@@ -1428,6 +1506,7 @@ def compute_sanitizer(trusted, archive, fetch, overrides, prepared):
             __import__('shutil').rmtree(artifacts, ignore_errors=True)
 
 
+@_names_tirx
 def iket(trusted, archive, overrides, prepared):
     """Under the GPU lease: an IKET profile with the arguments of ``prepared`` (prepare_iket's handle); its
     output directory comes back as files. An application that is the workspace's run_kernel.py profiles
@@ -1491,6 +1570,7 @@ def _nsys_summary(stats):
     return '\n'.join(table)
 
 
+@_names_tirx
 def nsys(trusted, archive, nsys_args, application, overrides, prepared):
     """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes. ``prepared`` is
     prepare_profile's handle, as for ncu; render_profile then makes the text form and summary of the
