@@ -395,6 +395,12 @@
    "silu_and_mul_worker.py",
    "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
    "185a20cf3b0f53d8564250ec36ef12dc0ca3e666eb0e5dcbe878a35dcdafc115"
+  ],
+  "top_k_top_p_fp32_b200_64_32000_v1": [
+   0.041856,
+   "top_k_top_p_worker.py",
+   "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
+   "c364462bccb1bce4f86949d03c976f5129b3bd94bc7f56bca875f090af6b9b0e"
   ]
  },
  "committed_jsonl_sha256": {
@@ -422,7 +428,8 @@
   "nvfp4_quantize": "c55f9be3d42ba58bb068a4b4f467b2cd1c210caa461903cf8f2294c23da3dcbe",
   "paged_gqa_decode": "770b2acfb3fc5ea986cd1205ba926b6b5fdfe5af00acada20200c82ef91fc404",
   "silu_and_mul": "ee381ad02a5710eb8be04c3945553533c7541255b72345c74b2ddd60acaffa35",
-  "tasks": "0a09cf1edb3ad22f776a77545f71c5d700d66ef6ca569820ff1065154a674069"
+  "tasks": "0a09cf1edb3ad22f776a77545f71c5d700d66ef6ca569820ff1065154a674069",
+  "top_k_top_p": "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d"
  },
  "default_image": {
   "attention": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a",
@@ -456,7 +463,8 @@
   "nvfp4_gemm": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
   "nvfp4_quantize": "nvfp4_quantize_bf16_b200_512_4096_v2",
   "paged_gqa_decode": "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1",
-  "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4"
+  "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4",
+  "top_k_top_p": "top_k_top_p_fp32_b200_64_32000_v1"
  },
  "harness_calibration_tasks": [
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
@@ -516,7 +524,8 @@
   "silu_and_mul_bf16_b200_256_8192_v1",
   "silu_and_mul_bf16_b200_512_14336_v1",
   "silu_and_mul_bf16_b200_768_8192_v3",
-  "silu_and_mul_bf16_b200_768_8192_v4"
+  "silu_and_mul_bf16_b200_768_8192_v4",
+  "top_k_top_p_fp32_b200_64_32000_v1"
  ],
  "kcoral_evaluator": {
   "attention/1024": "ValueError",
@@ -633,7 +642,8 @@
   "0d9d1a5e845652c8aa9e8b431c6d4dbac2e97857a04c280dc3541843ffedaf08",
   "0fb8656056aa84d55948c7ed8ea1568a299944df4d69b324484f912e476344c0",
   "1e74e8f413dc0ed70bb8f61d853134dea4fa55cf87691330e44115a6fa6fd57b",
-  "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98"
+  "f34fd189a6889ceb3aa02f3fbffbd338242a1443893bc47cbb8a40ef93700d98",
+  "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d"
  ],
  "task_prompt_errors": {
   "(1024, 48, 1, 'attention')": "ValueError",

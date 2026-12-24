@@ -205,6 +205,7 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
 
 class TopKTopPTests(SelectionContract, unittest.TestCase):
     TASK = 'top_k_top_p'
+    ACTIVE = True
     REJECTED = {
         'top_k_ignored': ({'top_k': False}, ['random', 'top_p_of_the_rest', 'last_bit_differences']),
         'top_p_ignored': ({'top_p': False}, ['random', 'top_p_of_the_rest', 'one_token']),

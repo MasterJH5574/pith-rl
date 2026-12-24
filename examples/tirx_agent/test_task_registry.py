@@ -360,12 +360,12 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_a_held_task_runs_but_is_in_no_training_rows(self):
         hold = task_registry.training_hold()
-        self.assertEqual(set(hold), {'moe_routing'})
+        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p'})
         for path in [ROOT / 'setup/tirx-b200/rl/tasks.jsonl', *(ROOT / 'setup/tirx-b200/rl/data').glob('*/tasks.jsonl')]:
             with self.subTest(file=str(path)):
                 rows = [json.loads(line)['metadata']['task'] for line in path.read_text().splitlines()]
                 self.assertEqual(rows, [name for name in task_registry.tasks('active') if name not in hold])
-                self.assertTrue((path.parent / 'moe_routing.jsonl').exists())
+                self.assertTrue(all((path.parent / f'{name}.jsonl').exists() for name in hold))
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         for bad in ({'nope': 'x'}, {'moe_routing': ''}, ['moe_routing']):
             with self.subTest(training_hold=bad), tempfile.TemporaryDirectory() as directory:
@@ -393,7 +393,7 @@ class RegistryRefusalTests(unittest.TestCase):
                           'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode', 'gemm_mlp',
                           'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
-                          'mxfp8_gemm', 'nvfp4_gemm', 'moe_routing'])
+                          'mxfp8_gemm', 'nvfp4_gemm', 'moe_routing', 'top_k_top_p'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

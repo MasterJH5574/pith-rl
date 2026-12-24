@@ -818,6 +818,20 @@
         "cupti",
         "cupti"
       ]
+    },
+    "top_k_top_p_fp32_b200_64_32000_v1": {
+      "reference_ms": 0.041856,
+      "worker": "top_k_top_p_worker.py",
+      "worker_sha256": "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
+      "reference_sha256": "c364462bccb1bce4f86949d03c976f5129b3bd94bc7f56bca875f090af6b9b0e",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
@@ -825,11 +839,6 @@
       "worker": "rope_kv_append_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh rope_kv_append (control rl/controls/rope_kv_append.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "top_k_top_p_fp32_b200_64_32000_v1": {
-      "worker": "top_k_top_p_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh top_k_top_p (control rl/controls/top_k_top_p.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
       "worker": "gemm_2048_worker.py",
