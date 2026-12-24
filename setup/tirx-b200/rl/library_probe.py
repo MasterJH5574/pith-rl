@@ -28,7 +28,9 @@ def assess(before, after, expected):
         tensors = [to_torch(before[name], 'cuda') for name, *_ in BUFFERS]
         out = _library_run(tensors)[output]
         after = {name: from_torch(tensor, kind) for tensor, (name, _, kind, _) in zip(tensors, BUFFERS)}  # it may write inputs
-        found = {'ok': bool(_assess_kernel(before, {**after, output: from_torch(out, dtype)}, expected)['ok'])}
+        judged = _assess_kernel(before, {**after, output: from_torch(out, dtype)}, expected)
+        # How much of the accepted error it uses, under the name the oracle gives it.
+        found = {'ok': bool(judged['ok']), **{k: v for k, v in judged.items() if k in ('max_error_ratio', 'max_error_to_allowed')}}
     except Exception as error:
         found = {'ok': False, 'error': f'{type(error).__name__}: {error}'[:300]}
     _LIBRARY['last'] = found
