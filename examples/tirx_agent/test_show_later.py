@@ -140,6 +140,49 @@ class SameTextTests(unittest.TestCase):
                 self.assertEqual((split, saved_later), (now, saved))
                 self.assertIn('ran k once on a stub', now[0])
 
+    def test_save_only_of_a_bfloat16_parameter(self):
+        """On every route of a GPU run: after the lease, in the run itself, and after a --task-case run. The file holds
+        the values as float32, bit for bit."""
+        bits = np.array([[0x3F80, 0xBF80, 0x3DCD, 0x7F80], [0xFF80, 0x0001, 0x8000, 0x4049],
+                         [0x7F7F, 0x0080, 0x42F7, 0xC2F7], [0, 1, 2, 3]], np.uint16)
+        H = bits.view(ml_dtypes.bfloat16)
+        exact = (bits.astype(np.uint32) << 16).view(np.float32)
+        expected = {'H': exact, 'part': exact[1:3, ::2], 'twice': (H * 2).astype(np.float32), 'one': exact[0, 2]}
+        saves = ['--save-only', 'H', '--save-only', 'part=H[1:3, ::2]', '--save-only', 'twice=H * 2', '--save-only', 'one=H[0, 2]']
+        given = ['--set', f'H=np.array({bits.tolist()}, np.uint16).view(ml_dtypes.bfloat16)']
+        saved = {}
+
+        def keep(name):
+            with np.load(self.root / 'out.npz') as archive:
+                saved[name] = {key: archive[key] for key in archive.files}
+            (self.root / 'out.npz').unlink()
+        code = self.run_stage([*given, *saves], None)[2]  # a run with a helper file or --bench evaluates them itself
+        self.assertEqual(code, 0)
+        keep('in the run')
+        out = self.root / 'kept'
+        self.assertEqual(self.run_stage([*given, *saves], out)[2], 0)
+        self.assertTrue((out / self.tool.SHOWN_LATER).exists())
+        tool, printed = module('run_kernel'), io.StringIO()
+        compare = ['kernel.py', '--stage', 'compare', '--compiled', str(out), *saves, '--save', str(self.root / 'out.npz')]
+        self.assertEqual(tool.main([*compare, *given], stdout=printed), 0, printed.getvalue())
+        keep('after the lease')
+        # A --task-case run keeps the changed buffers' bits, and the case gives the others.
+        zeros = np.zeros((4, 4), ml_dtypes.bfloat16)
+        values = {'H': zeros, 'Y': np.zeros((8, 16), np.float32)}
+        params = [one for one in PARAMS if one[0] in values]
+        tool.keep_outputs(out, {'H': H}, ['H'])
+        with mock.patch.object(tool, 'open_task_case', lambda *_: (mock.Mock(), values)), \
+                mock.patch.object(tool, 'compiled_signature', lambda options: ('k', params)), \
+                mock.patch.object(tool, 'compare_case'):
+            self.assertEqual(tool.main([*compare, '--task-case'], stdout=printed), 0, printed.getvalue())
+        keep('after a --task-case run')
+        self.assertEqual(len(saved), 3)
+        for route, arrays in saved.items():
+            with self.subTest(route):
+                self.assertEqual({key: (value.dtype, value.shape, value.tobytes()) for key, value in arrays.items()},
+                                 {key: (np.dtype(np.float32), np.shape(value), np.asarray(value).tobytes())
+                                  for key, value in expected.items()})
+
     def test_an_output_of_exactly_the_limit_is_saved(self):
         # mla_decode's O: 4 MiB as float32, and the file's own headers (5498018.522).
         params = [('X', (64,), 'float32'), ('N', (8,), 'int32'), ('Y', (16, 128, 512), 'float32')]
