@@ -1,11 +1,11 @@
 # B200 GEMM with NVFP4 weights
 
 Write `/workspace/kernel.py` exporting `gemm_bf16_nvfp4(A, B, SFB, GB, D)` as a native Function or
-TIRx-lite Kernel, including supported native factory construction. A is BF16 [2048,4096]. The weights W
+TIRx-lite Kernel, including supported native factory construction. A is BF16 [1024,4096]. The weights W
 [N,K] are NVFP4: B uint8 [4096,2048] holds their FP4 E2M1 codes packed two per byte (K = 4096
 contiguous, the even element in the low nibble), SFB uint8 [4096,256] an FP8 E4M3 scale code per row and
 16 K in plain row-major order (linear, not swizzled), and GB float32 [1] the global scale, which
-divides. D is BF16 [2048,4096], D = A @ W.T, accumulated in FP32. Your task prompt states the exact
+divides. D is BF16 [1024,4096], D = A @ W.T, accumulated in FP32. Your task prompt states the exact
 semantics and the accepted error. Preserve inputs and write every output element. No instruction family
 or originality is required. There is no starter or designated example.
 

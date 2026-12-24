@@ -170,12 +170,12 @@
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "gemm_bf16_nvfp4": {
-    "sha256": "0baa24e8350e821f6060a4773a833329711a51dd1c03d6a98dc1db9711c0990a",
-    "source": "rl/controls/gemm_mlp.py with 128x256 tiles, whose weight tiles are decoded in shared memory: TMA brings the packed E2M1 codes and E4M3 scales, eight warps write code times scale as BF16 (conversions as in tirx_kernels ported/msa/sparse_atten_fwd_nvfp4_kv.py), and the epilogue divides by GB",
+    "sha256": "3feca1c202fc0998a77746ca6cd2da33e46330088dba52ad8a4fc5fa422c372f",
+    "source": "rl/controls/gemm_mlp.py with 256x128 tiles, whose weight tiles are decoded in shared memory: TMA brings the packed E2M1 codes and E4M3 scales, four warps write code times scale as BF16 (conversions as in tirx_kernels ported/msa/sparse_atten_fwd_nvfp4_kv.py), and the epilogue divides by GB",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "gemm_bf16_fp8": {
-    "sha256": "3705e0a7632a806f205b494eaec4dbfcbee875abc6677e2e31a672effe8aec90",
+    "sha256": "652c6b41e405f5ef30aa1007dcca51c0277c9c4a12431d045cdeeb85a5f8e309",
     "source": "rl/controls/gemm_bf16_nvfp4.py for E4M3 codes and one scale: the decoding warps convert pairs with cvt.rn.bf16x2.e4m3x2 (as in tirx_kernels msa/msa_prefill_multishape.py), and the epilogue multiplies by SB",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
@@ -184,8 +184,8 @@
     "source": "Written for the task in TIRx-lite: three rounds of radix histograms find the K-th largest score of a row (as rl/controls/top_k_top_p.py; the radix selection of tirx_kernels 0.1.3 ported/flashinfer/topk/radix_topk_single_cta.py uses 8-bit digits), then two scans over 1024 threads place the chosen positions in order",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
-  "gemm_bf16_nvfp4_m128_n18432_k7168": {
-    "sha256": "3fe422af9e3fea49aca4e1f97eac22cafad6f8f64bdd0c9cf552bd18dc199c50",
+  "gemm_bf16_nvfp4_m128_n17920_k5120": {
+    "sha256": "b315ba067bc0734b5d62a88bfdaa0249fd99418dbcdd7b1a132075458e6e76d8",
     "source": "rl/controls/gemm_bf16_nvfp4.py with 128x128 tiles",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },

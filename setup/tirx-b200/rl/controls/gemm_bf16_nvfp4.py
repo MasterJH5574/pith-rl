@@ -1,4 +1,4 @@
-"""Operator-only reference kernel for gemm_bf16_nvfp4 (2048x4096x4096); never exposed to rollout workspaces.
+"""Operator-only reference kernel for gemm_bf16_nvfp4 (1024x4096x4096); never exposed to rollout workspaces.
 
 Built from rl/controls/gemm_mlp.py (itself adapted from tirx_kernels gemm/fp16_bf16_gemm.py): TMA loads of the
 K-major BF16 A tiles, tcgen05.mma kind::f16 with an FP32 accumulator in tensor memory, and a tcgen05.ld 32x32b
@@ -9,11 +9,12 @@ FP32 sums by GB before the only rounding.
 """
 import tirx_kernels.tirx_lite as txl
 
-M = 2048
+M = 1024
 N = 4096
 K = 4096
-BM = 128
-BN = 256
+BM = 256
+BN = 128
+HALVES = BM // 128  # an MMA takes at most 128 rows
 BK = 64
 MT = (M + BM - 1) // BM
 NT = N // BN
@@ -24,7 +25,7 @@ THREADS = 32 * (2 + DECODERS)
 A_BYTES = BM * BK * 2
 CODE_BYTES = BK // 2
 SCALE_BYTES = 16  # the scales of 256 K, the smallest TMA box: four stages read the same one
-TMEM_COLS = 256
+TMEM_COLS = HALVES * BN
 TMA_LOAD = "cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes"
 MMA = "tcgen05.mma.cta_group::1.kind::f16"
 COMMIT = "tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64"
@@ -37,7 +38,7 @@ def gemm_bf16_nvfp4(A: txl.Tensor((M, K), "bfloat16"), B: txl.Tensor((N, K // 2)
     a_map = txl.stack_alloca("tensormap", 1)
     b_map = txl.stack_alloca("tensormap", 1)
     s_map = txl.stack_alloca("tensormap", 1)
-    # 2-D maps: A in boxes of 64 K x 128 rows, 128B swizzle; codes and scales in plain boxes of BN rows.
+    # 2-D maps: A in boxes of 64 K x 256 rows, 128B swizzle; codes and scales in plain boxes of BN rows.
     txl.cu_tensor_map_encode_tiled(a_map, "bfloat16", 2, A.data, K, M, K * 2, BK, BM, 1, 1, 0, 3, 2, 0)
     txl.cu_tensor_map_encode_tiled(b_map, "uint8", 2, B.data, K // 2, N, K // 2, CODE_BYTES, BN, 1, 1, 0, 0, 2, 0)
     txl.cu_tensor_map_encode_tiled(s_map, "uint8", 2, SFB.data, K // 16, N, K // 16, SCALE_BYTES, BN, 1, 1, 0, 0, 2, 0)
@@ -103,13 +104,13 @@ def gemm_bf16_nvfp4(A: txl.Tensor((M, K), "bfloat16"), B: txl.Tensor((N, K // 2)
                                   txl.cast(kb * BK, "int32"), txl.cast(m0, "int32"), a_full.ptr_to([stage]))
 
     with txl.if_(warp == 1), txl.then_():
-        # MMA issuer: one elected lane issues four K=16 MMAs per stage.
+        # MMA issuer: one elected lane issues four K=16 MMAs per stage and half of the rows.
         elected = txl.local_scalar("uint32")
         elected_lane = txl.local_scalar("uint32")
         txl.ptx.elect_sync(elected_lane, elected, txl.uint32(0xFFFFFFFF))
         idesc = txl.alloc_local((1,), "uint32")
         txl.cuda.tcgen05.encode_instr_descriptor(txl.address_of(idesc[0]), d_dtype="float32", a_dtype="bfloat16",
-                                                 b_dtype="bfloat16", M=BM, N=BN, K=16, trans_a=False,
+                                                 b_dtype="bfloat16", M=128, N=BN, K=16, trans_a=False,
                                                  trans_b=False, n_cta_groups=1)
         a_desc = txl.SmemDescriptor()
         b_desc = txl.SmemDescriptor()
@@ -122,10 +123,13 @@ def gemm_bf16_nvfp4(A: txl.Tensor((M, K), "bfloat16"), B: txl.Tensor((N, K // 2)
             # K-major 128B-swizzled tiles: 8-row core groups 1024 B apart (SBO 64 x 16 B).
             a_desc.init(a_tile[stage].ptr_to(0, 0), ldo=0, sdo=64, swizzle=3)
             b_desc.init(b_tile[stage].ptr_to(0, 0), ldo=0, sdo=64, swizzle=3)
-            with txl.unroll(0, BK // 16) as ki:
-                # One K=16 step is 32 bytes inside the swizzle atom: +2 in 16-byte units.
-                txl.ptx[MMA](tmem, a_desc.desc + txl.cast(2 * ki, "uint64"), b_desc.desc + txl.cast(2 * ki, "uint64"),
-                             idesc[0], 0, 0, 0, 0, txl.Or(ki > 0, kb > 0), pred=elected)
+            for part in range(HALVES):
+                # The second 128 rows lie 128 * 128 bytes on in A's tile and BN columns on in tensor memory.
+                with txl.unroll(0, BK // 16) as ki:
+                    # One K=16 step is 32 bytes inside the swizzle atom: +2 in 16-byte units.
+                    txl.ptx[MMA](tmem + txl.uint32(part * BN), a_desc.desc + txl.cast(1024 * part + 2 * ki, "uint64"),
+                                 b_desc.desc + txl.cast(2 * ki, "uint64"), idesc[0], 0, 0, 0, 0,
+                                 txl.Or(ki > 0, kb > 0), pred=elected)
             txl.ptx[COMMIT](empty.ptr_to([stage]), pred=elected)
         txl.ptx[COMMIT](done.ptr_to([0]), pred=elected)
 
@@ -169,9 +173,8 @@ def gemm_bf16_nvfp4(A: txl.Tensor((M, K), "bfloat16"), B: txl.Tensor((N, K // 2)
             txl.ptx.mbarrier.arrive.shared.b64(b_full.ptr_to([stage]), txl.uint32(1))
 
     with txl.if_(txl.And(warp >= 2, warp < 6)), txl.then_():
-        # Epilogue: warp w reads TMEM lanes 32 (w % 4) .. +31, one output row per thread.
+        # Epilogue: warp w reads TMEM lanes 32 (w % 4) .. +31 of each half, one output row of it per thread.
         quadrant = warp % 4
-        row = m0 + quadrant * 32 + lane
         acc = txl.alloc_local((32,), "uint32")
         packed = txl.alloc_local((16,), "uint32")
         gb = txl.local_scalar("float32")
@@ -180,17 +183,20 @@ def gemm_bf16_nvfp4(A: txl.Tensor((M, K), "bfloat16"), B: txl.Tensor((N, K // 2)
         txl.ptx.div.rn.f32(alpha, txl.float32(1.0), gb)
         txl.cuda.mbarrier_wait(done.ptr_to([0]), 0)
         txl.ptx.tcgen05.fence__after_thread_sync()
-        with txl.serial(BN // 32) as c:
-            txl.ptx["tcgen05.ld.sync.aligned.32x32b.x32.b32"](
-                *[acc[j] for j in range(32)],
-                tmem + txl.shift_left(txl.cast(quadrant * 32, "uint32"), txl.uint32(16)) + txl.cast(c * 32, "uint32"))
-            txl.ptx.tcgen05.wait__ld.sync.aligned()
-            with txl.unroll(0, 16) as j:
-                txl.ptx.cvt.rn.bf16x2.f32(packed[j], txl.reinterpret(acc[2 * j + 1], ty="float32") * alpha,
-                                          txl.reinterpret(acc[2 * j], ty="float32") * alpha)
-            with txl.unroll(0, 4) as j:
-                txl.ptx.st.global_.v4.b32(D.ptr_to([row, n0 + c * 32 + j * 8]), packed[4 * j], packed[4 * j + 1],
-                                          packed[4 * j + 2], packed[4 * j + 3])
+        for part in range(HALVES):
+            row = m0 + part * 128 + quadrant * 32 + lane
+            with txl.serial(BN // 32) as c:
+                txl.ptx["tcgen05.ld.sync.aligned.32x32b.x32.b32"](
+                    *[acc[j] for j in range(32)],
+                    tmem + txl.shift_left(txl.cast(quadrant * 32, "uint32"), txl.uint32(16))
+                    + txl.cast(part * BN + c * 32, "uint32"))
+                txl.ptx.tcgen05.wait__ld.sync.aligned()
+                with txl.unroll(0, 16) as j:
+                    txl.ptx.cvt.rn.bf16x2.f32(packed[j], txl.reinterpret(acc[2 * j + 1], ty="float32") * alpha,
+                                              txl.reinterpret(acc[2 * j], ty="float32") * alpha)
+                with txl.unroll(0, 4) as j:
+                    txl.ptx.st.global_.v4.b32(D.ptr_to([row, n0 + c * 32 + j * 8]), packed[4 * j], packed[4 * j + 1],
+                                              packed[4 * j + 2], packed[4 * j + 3])
     txl.ptx.tcgen05.fence__before_thread_sync()
     txl.ptx.bar.sync(txl.uint32(0))
     with txl.if_(warp == 1), txl.then_():

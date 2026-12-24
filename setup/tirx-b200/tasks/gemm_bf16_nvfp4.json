@@ -1,7 +1,7 @@
 {
   "name": "gemm_bf16_nvfp4",
   "status": "cpu_only",
-  "summary": "GEMM with NVFP4 weights: BF16 A [2048, 4096] times packed E2M1 B [4096, 4096] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [2048, 4096].",
+  "summary": "GEMM with NVFP4 weights: BF16 A [1024, 4096] times packed E2M1 B [4096, 4096] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [1024, 4096].",
   "entry": "gemm_bf16_nvfp4",
   "parameters": ["A", "B", "SFB", "GB", "D"],
   "prompt": "gemm-bf16-nvfp4.txt",
@@ -15,37 +15,37 @@
     "cases": ["random", "scaled_rows_and_zero_blocks", "saturated_operands", "e4m3_subnormal_scales", "cancellation", "independent_scales"],
     "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 4096)"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "compressed_weight_gemm.py", "gemm_bf16_nvfp4_reference.py", "gemm_bf16_nvfp4_m128_n18432_k7168_reference.py"],
-  "default_shape": "m2048_n4096_k4096",
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "compressed_weight_gemm.py", "gemm_bf16_nvfp4_reference.py", "gemm_bf16_nvfp4_m128_n17920_k5120_reference.py"],
+  "default_shape": "m1024_n4096_k4096",
   "shapes": {
-    "m2048_n4096_k4096": {
-      "task_id": "gemm_bf16_nvfp4_b200_2048_4096_4096_v1",
+    "m1024_n4096_k4096": {
+      "task_id": "gemm_bf16_nvfp4_b200_1024_4096_4096_v1",
       "prompt_fields": {},
       "worker": "gemm_bf16_nvfp4_worker.py",
       "reference": "gemm_bf16_nvfp4_reference.py",
       "generated_files": {"gemm_bf16_nvfp4_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_bf16_nvfp4_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
     },
-    "m128_n18432_k7168": {
-      "task_id": "gemm_bf16_nvfp4_b200_128_18432_7168_v1",
+    "m128_n17920_k5120": {
+      "task_id": "gemm_bf16_nvfp4_b200_128_17920_5120_v1",
       "prompt_fields": {},
-      "worker": "gemm_bf16_nvfp4_m128_n18432_k7168_worker.py",
-      "reference": "gemm_bf16_nvfp4_m128_n18432_k7168_reference.py",
+      "worker": "gemm_bf16_nvfp4_m128_n17920_k5120_worker.py",
+      "reference": "gemm_bf16_nvfp4_m128_n17920_k5120_reference.py",
       "generated_files": {
-        "gemm_bf16_nvfp4_m128_n18432_k7168_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_bf16_nvfp4_m128_n18432_k7168_reference')))\n"
+        "gemm_bf16_nvfp4_m128_n17920_k5120_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_bf16_nvfp4_m128_n17920_k5120_reference')))\n"
       },
       "artifacts": ["prepare.json", "candidate.so"],
-      "summary": "GEMM with NVFP4 weights at DeepSeek-V3's dense MLP up projection: BF16 A [128, 7168] times packed E2M1 B [18432, 7168] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [128, 18432].",
-      "prompt": "gemm-bf16-nvfp4-m128-n18432-k7168.txt",
-      "docs": "GEMM_BF16_NVFP4_M128_N18432_K7168.md",
+      "summary": "GEMM with NVFP4 weights at one branch of Phi-4's gated MLP: BF16 A [128, 5120] times packed E2M1 B [17920, 5120] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [128, 17920].",
+      "prompt": "gemm-bf16-nvfp4-m128-n17920-k5120.txt",
+      "docs": "GEMM_BF16_NVFP4_M128_N17920_K5120.md",
       "oracle": {
-        "module": "gemm_bf16_nvfp4_m128_n18432_k7168_reference.py",
+        "module": "gemm_bf16_nvfp4_m128_n17920_k5120_reference.py",
         "cases": ["random", "scaled_rows_and_zero_blocks", "saturated_operands", "e4m3_subnormal_scales", "cancellation", "independent_scales"],
-        "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 7168)"
+        "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 5120)"
       },
       "cpu_gate": {
         "checks": ["synccheck", "racecheck"],
-        "numsim": "gemm_bf16_nvfp4_m128_n18432_k7168_reference.numsim_case (mixed), assessed by gemm_bf16_nvfp4_m128_n18432_k7168_reference.assess"
+        "numsim": "gemm_bf16_nvfp4_m128_n17920_k5120_reference.numsim_case (mixed), assessed by gemm_bf16_nvfp4_m128_n17920_k5120_reference.assess"
       }
     }
   },

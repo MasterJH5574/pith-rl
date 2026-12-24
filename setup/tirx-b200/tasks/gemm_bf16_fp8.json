@@ -1,7 +1,7 @@
 {
   "name": "gemm_bf16_fp8",
   "status": "cpu_only",
-  "summary": "GEMM with FP8 weights: BF16 A [1024, 5120] times E4M3 B [8192, 5120] with one float32 scale for the whole matrix, BF16 out [1024, 8192].",
+  "summary": "GEMM with FP8 weights: BF16 A [1024, 3584] times E4M3 B [3584, 3584] with one float32 scale for the whole matrix, BF16 out [1024, 3584].",
   "entry": "gemm_bf16_fp8",
   "parameters": ["A", "B", "SB", "D"],
   "prompt": "gemm-bf16-fp8.txt",
@@ -13,13 +13,13 @@
   "oracle": {
     "module": "gemm_bf16_fp8_reference.py",
     "cases": ["random", "scaled_rows", "saturated_operands", "e4m3_subnormal_codes", "cancellation", "independent_codes"],
-    "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 5120)"
+    "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 3584)"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "compressed_weight_gemm.py", "gemm_bf16_fp8_reference.py"],
-  "default_shape": "m1024_n8192_k5120",
+  "default_shape": "m1024_n3584_k3584",
   "shapes": {
-    "m1024_n8192_k5120": {
-      "task_id": "gemm_bf16_fp8_b200_1024_8192_5120_v1",
+    "m1024_n3584_k3584": {
+      "task_id": "gemm_bf16_fp8_b200_1024_3584_3584_v1",
       "prompt_fields": {},
       "worker": "gemm_bf16_fp8_worker.py",
       "reference": "gemm_bf16_fp8_reference.py",

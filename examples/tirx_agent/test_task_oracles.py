@@ -2489,8 +2489,8 @@ class Nvfp4T512D14336Tests(Nvfp4Tests):
     CALIBRATED = True
 
 
-class GemmBf16Nvfp4M128N18432K7168Tests(GemmBf16Nvfp4Tests):
-    SHAPE = 'm128_n18432_k7168'
+class GemmBf16Nvfp4M128N17920K5120Tests(GemmBf16Nvfp4Tests):
+    SHAPE = 'm128_n17920_k5120'
 
 
 class ShapeOracleCopyTests(unittest.TestCase):

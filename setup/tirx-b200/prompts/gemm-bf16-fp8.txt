@@ -1,13 +1,13 @@
-Implement a GEMM with FP8 weights on B200 (sm_100a), D = A @ W.T with M=1024, N=8192,
-K=5120. Inputs (contiguous, row-major): A BF16 [1024,5120]; B uint8 [8192,5120], the FP8
+Implement a GEMM with FP8 weights on B200 (sm_100a), D = A @ W.T with M=1024, N=3584,
+K=3584. Inputs (contiguous, row-major): A BF16 [1024,3584]; B uint8 [3584,3584], the FP8
 E4M3 codes of W [N,K] (K contiguous); SB float32 [1], one scale for the whole of W, which
-multiplies. Write BF16 D [1024,8192]:
+multiplies. Write BF16 D [1024,3584]:
   D[m,n] = bf16( sum_k A[m,k] * e4m3(B[n,k]) * SB )
 The codes of B are finite (never 0x7F or 0xFF), with subnormals and zeros of both signs.
 The nonzero values of A have magnitudes in [2^-40,2^40], and SB lies in [2^-30,2^30].
 Accumulate in FP32 (any order).
 The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
-E = 2 gamma_(K+8) sum_k|products| * SB (gamma_n = n u/(1-n u), u = 2^-24, K = 5120),
+E = 2 gamma_(K+8) sum_k|products| * SB (gamma_n = n u/(1-n u), u = 2^-24, K = 3584),
 against a float64 reference. Preserve the inputs and write every element of D. Choose
 instructions freely.
 

@@ -1,12 +1,12 @@
-"""Operator-only reference kernel for gemm_bf16_nvfp4 at m128_n18432_k7168; never exposed to rollout workspaces.
+"""Operator-only reference kernel for gemm_bf16_nvfp4 at m128_n17920_k5120; never exposed to rollout workspaces.
 
-rl/controls/gemm_bf16_nvfp4.py with 128x128 tiles, 144 of them, so that the weights are spread over all SMs.
+rl/controls/gemm_bf16_nvfp4.py with 128x128 tiles, 140 of them, so that the weights are spread over all SMs.
 """
 import tirx_kernels.tirx_lite as txl
 
 M = 128
-N = 18432
-K = 7168
+N = 17920
+K = 5120
 BM = 128
 BN = 128
 BK = 64

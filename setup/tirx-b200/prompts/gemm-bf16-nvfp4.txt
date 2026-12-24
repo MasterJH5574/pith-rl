@@ -1,10 +1,10 @@
-Implement a GEMM with NVFP4 weights on B200 (sm_100a), D = A @ W.T with M=2048,
-N=4096, K=4096. Inputs (contiguous, row-major): A BF16 [2048,4096]; B uint8
+Implement a GEMM with NVFP4 weights on B200 (sm_100a), D = A @ W.T with M=1024,
+N=4096, K=4096. Inputs (contiguous, row-major): A BF16 [1024,4096]; B uint8
 [4096,2048], the FP4 E2M1 codes of W [N,K] (K contiguous) packed two per byte, W[n,2j]
 in the low nibble and W[n,2j+1] in the high nibble of byte j; SFB uint8 [4096,256], FP8
 E4M3 scale codes, SFB[n,j] for the 16 elements W[n,16j:16j+16], plain row-major (linear,
 not swizzled); GB float32 [1], the global scale of W, which divides. Write BF16 D
-[2048,4096]:
+[1024,4096]:
   D[m,n] = bf16( sum_k A[m,k] * e2m1(B[n,k])*e4m3(SFB[n,k/16]) / GB )
 E2M1 codes are sign<<3 | index of |value| in (0,0.5,1,1.5,2,3,4,6). Scale codes lie
 in [0x00,0x7E]: finite and non-negative, with subnormals and zero. The nonzero values
