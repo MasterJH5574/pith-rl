@@ -231,12 +231,14 @@ def groups(findings, found):
     return sorted(grouped, key=lambda one: (_severity(one[0].get('status')), -one[2]))
 
 
-def no_verdict_stop(checks, source=None):
+def no_verdict_stop(checks, source=None, engine=True):
     """Why the CPU checks ({tool: item}) gave no verdict: the engine error that one stopped at, else what else kept the
-    first of them from one, in the words of the model's own check; None when their reports do not say."""
+    first of them from one, in the words of the model's own check; None when their reports do not say. engine=False leaves
+    engine errors out."""
     found = [check_record.check_record({'tool': tool, **item}, Kernel(source)) for tool, item in (checks or {}).items()
              if isinstance(item, dict) and item.get('failure_kind') == 'checker_execution']
-    return next((text for part in ('engine', 'stop') for text in (say(record, part) for record in found) if text), None)
+    parts = ('engine', 'stop') if engine else ('stop',)
+    return next((text for part in parts for text in (say(record, part) for record in found) if text), None)
 
 
 # ---------------------------------------------------------------------------------------------

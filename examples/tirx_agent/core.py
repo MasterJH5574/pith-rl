@@ -538,6 +538,8 @@ DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceede
                           'checker_unsupported', 'checker_execution', 'cpu_check_crashed')
 NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
                              'same kernel.py again gives the same result.')
+# In both, where a CPU check names what it stopped at, a deadlock for example (details.cpu_check): that may be the kernel.
+NOTHING_WRONG = ' and nothing was found wrong with the kernel'
 NEXT_STEPS = {
     'source_rules': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
     'trace': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
@@ -564,9 +566,9 @@ def next_step_setting(config):
 MEMORY_FAULT = re.compile(r'illegal ?(memory access|address)|misaligned ?address', re.IGNORECASE)
 
 
-def next_step(shown, kind=None, version=True, evaluated_by=None):
+def next_step(shown, kind=None, version=True, evaluated_by=None, stopped=False):
     """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
-    kind and evaluated_by are the report's."""
+    kind and evaluated_by are the report's; stopped: a CPU check names what kept it from a verdict."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if kind == 'gpu_evaluator_error':
@@ -574,9 +576,8 @@ def next_step(shown, kind=None, version=True, evaluated_by=None):
     if shown.get('status') == 'not_graded':
         if kind == 'gpu_timeout':
             return NEXT_STEP_TIMEOUT
-        if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
-            return NEXT_STEP_NOT_GRADED_SAME
-        return NEXT_STEP_NOT_GRADED
+        step = NEXT_STEP_NOT_GRADED_SAME if version == 'v2' and kind in DETERMINISTIC_UNGRADED else NEXT_STEP_NOT_GRADED
+        return step.replace(NOTHING_WRONG, '') if stopped else step
     stage = shown.get('stage')
     if stage == 'gpu_run' and not MEMORY_FAULT.search(str(shown.get('message'))):
         return None
@@ -652,6 +653,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # timing and why the CPU checks reached no verdict (UNCHECKED_PASS), without a next step or CPU check time.
     record = feedback.candidate(report)
     unchecked = record['unscored_pass']
+    # What kept the CPU checks from a verdict, in the words of the model's own check: those of a GPU outcome are
+    # beside it (checked_evaluator._evaluate_unfinished).
+    unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
+    stop = None
     if record['outcome'] == 'passed':
         shown.update(status='passed', **_timing(report, start_ms))
     else:
@@ -709,14 +714,17 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
+            # On a result without a GPU verdict an engine error's message is for the logs only.
+            stop = feedback.no_verdict_stop(unfinished or report.get('cpu_checks'), source, engine=bool(unchecked))
             if unchecked:
-                stop = feedback.no_verdict_stop(report.get('cpu_checks'), source)
                 reason = shown['message']
                 for ending in (NOT_GRADED, CPU_NO_VERDICT, COMPILE_FAILED):
                     reason = reason.removesuffix(ending)
                 shown['message'] = UNCHECKED_PASS.format(reason=stop or reason)
                 if stop:
                     details.pop('error', None)
+            elif stop:
+                details['cpu_check'] = stop
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:
@@ -761,10 +769,6 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             frames = _kernel_frames(check.get('traceback') or report.get('traceback'))
             if frames:
                 details['where'] = frames
-            # A GPU failure of a candidate the CPU checks did not finish on (checked_evaluator
-            # _evaluate_unfinished): where the engine stopped them, and what the checker reported or, at a
-            # barrier or an access past the shared memory's end, saw.
-            unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
             stop = feedback.no_verdict_stop(unfinished, source)
             if stop:
                 details['cpu_check'] = stop
@@ -788,7 +792,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
     failed_before = shown['status'] == 'not_graded' and same_as is not None and feedback.candidate(same_as['report'])['outcome'] == 'failed'
     if next_steps and not unchecked and not failed_before:
-        step = next_step(shown, kind, next_steps, report.get('evaluated_by'))
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), bool(stop))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,
                                               (shown.get('details') or {}).get('full_report'))

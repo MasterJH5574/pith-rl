@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from . import performance_reward
+
 ROOT = Path(__file__).resolve().parents[2]
 TRUTH = ROOT / 'setup/tirx-b200/truth'
 sys.path.insert(0, str(TRUTH))
@@ -53,6 +55,29 @@ class MessagesAreTrue(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name, where=view['where']):
                     truth_of = checks.expected(facts, view['check'])
                     self.only_known(name, [*checks.check_view(view, facts['source']), *checks.check_story([view], truth_of)])
+
+    def test_evaluate_names_the_deadlock_that_a_check_stopped_at(self):
+        for name, seen in (('deadlock_count_too_high', '64 of 65 arrivals'), ('deadlock_two_init_loops', '0 of 1 arrivals'),
+                           ('barrier_in_a_branch', '32 of 64 threads')):
+            facts, cpu = corpus.CORPUS[name], truth.evaluation(RECORDED[name])
+            lost = {'correct': False, 'eligible': False, 'failure_kind': 'gpu_environment_error', 'evaluated_by': 'gpu',
+                    'error': 'no device', 'cpu_gate_unfinished': cpu}
+            for report in (cpu, lost):
+                before = json.dumps(report)
+                view = {**self.texts.evaluate(report, facts['source']), 'check': 'evaluate'}
+                shown = view['text']
+                with self.subTest(name, by=report['evaluated_by']):
+                    self.assertIn(seen, shown['details']['cpu_check'])
+                    self.assertEqual([p for p in checks.check_view(view, facts['source'], facts) if p[1] in ('missing', 'false')], [])
+                    self.assertNotIn('nothing was found wrong', json.dumps(shown))
+                    self.assertTrue(shown['next_step'].startswith('No verdict was reached. '))
+                    # The verdict and the credit are those from before the text named the deadlock.
+                    self.assertEqual((shown['status'], shown['stage'], shown['best'], performance_reward.failure_credit(report)),
+                                     ('not_graded', 'sync_check' if report is cpu else 'gpu_run', None, None))
+                    self.assertEqual(json.dumps(report), before)
+        # A check that says nothing about its stop keeps the old text.
+        report = {'correct': False, 'eligible': False, 'failure_kind': 'checker_execution', 'evaluated_by': 'cpu_gate'}
+        self.assertIn('nothing was found wrong', self.texts.evaluate(report, '')['text']['next_step'])
 
     async def test_all_places_tell_one_story(self):
         unscored = {'correct': False, 'eligible': False, 'failure_kind': 'checker_unsupported', 'evaluated_by': 'cpu_gate',
