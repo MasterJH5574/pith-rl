@@ -213,6 +213,7 @@ class _Prepared:
         self.ready = None
         self.deadline = None    # the checked launch's deadline (seconds) this run was started with
         self.case = None        # a --task-case run's files for compare_case, once it has launched
+        self.beside = {}        # a --task-case run's Python files, whose functions its expressions may call there
         self.later = None       # a shown_later run's (file, seconds left, stdout, stderr) for compare_case
 
     def close(self):
@@ -372,6 +373,7 @@ def compile_user(trusted, manifest, args):
         case = []
         if manifest.get('task_case'):
             case = ['--out', '/work/' + CASE]
+            prepared.beside = {name: data for name, data in files.items() if name.endswith('.py')}
             failed = _make_case(trusted, prepared.artifacts)
             if failed is not None:
                 prepared.result = failed
@@ -600,7 +602,7 @@ def run_user(prepared, trusted, manifest, args):
             result['task_case'] = True
             outputs = prepared.box.workspace / CASE / 'outputs.npz'
             if outputs.is_file() and not outputs.is_symlink() and outputs.stat().st_size <= CASE_LIMIT:
-                prepared.case = {CASE + '/outputs.npz': outputs.read_bytes(),
+                prepared.case = {**prepared.beside, CASE + '/outputs.npz': outputs.read_bytes(),
                                  CASE + '/kernel.json': (prepared.artifacts / 'kernel.json').read_bytes()}
         if manifest.get('shown_later') and result['exit_code'] == 0:
             later = prepared.box.workspace / CASE / SHOWN_LATER
