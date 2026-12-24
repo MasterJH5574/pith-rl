@@ -124,6 +124,55 @@ class SameTextTests(unittest.TestCase):
                     self.assertEqual((split[0], split[2], saved_later), (now[0], now[2], saved))
                     self.assertTrue(now[0])
 
+    def test_a_large_low_precision_tensor(self):
+        # Over 1,000 bytes NumPy loads an ml_dtypes array around the pickle's own bytes (mla_decode, 5498018.522).
+        params = [('X', (64, 32), 'bfloat16'), ('Q', (64, 32), 'float8_e4m3fn'), ('N', (8,), 'int32'), ('Y', (64, 32), 'bfloat16')]
+        (self.root / 'compiled/kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': params}))
+        sets = ['--set', 'X=np.random.default_rng(0).normal(size=(64, 32))', '--set', 'Q=X * 3', '--set', 'N=np.arange(8)']
+        for args in (['--expect', 'Y=X * 2'], ['--expect', 'Y=X * 3', '--atol', '0.5'], ['--show', 'Y[:2]', '--show', 'Q'],
+                     ['--save-only', 'Y', '--save-only', 'half=Y / 2'], ['--save-only', 'Q', '--show', 'X.sum()', '--expect', 'Y=X + X'],
+                     ['--raw', 'Q', '--set', 'Q=np.arange(2048, dtype=np.uint8).reshape(64, 32)', '--show', 'Q', '--expect', 'N=N + 1'],
+                     ['--set', 'X=np.asfortranarray(np.random.default_rng(0).normal(size=(64, 32)))', '--show', 'np.ravel(X, "K")[:9]']):
+            with self.subTest(args=args):
+                (now, saved), (split, saved_later), was_later = self.both([*sets, *args])
+                self.assertTrue(was_later)
+                self.assertEqual((split, saved_later), (now, saved))
+                self.assertIn('ran k once on a stub', now[0])
+
+    def test_the_arrays_come_back_as_they_were(self):
+        small = [getattr(ml_dtypes, name) for name in ml_dtypes.__all__ if isinstance(getattr(ml_dtypes, name), type)
+                 and issubclass(getattr(ml_dtypes, name), np.generic)]
+        self.assertIn(ml_dtypes.bfloat16, small)
+        self.assertIn(ml_dtypes.int4, small)
+        types = [*small, *'?bBhHiIqQefdFD', 'V2', 'S3', [('a', '<f4'), ('b', 'u1')], '>f4']
+        order = lambda a: (a.flags.c_contiguous, a.flags.f_contiguous, a.strides if a.size else None)
+        for kind in types:
+            size = np.dtype(kind).itemsize
+            for shape in ((), (0,), (3, 0), (4, 5), (1000 // size,), (1000 // size + 1,), (64, 48)):
+                for layout in 'CF':
+                    for writeable in (True, False):
+                        with self.subTest(kind=str(np.dtype(kind)), shape=shape, layout=layout, writeable=writeable):
+                            count = int(np.prod(shape)) * size
+                            data = np.random.default_rng(1).integers(0, 2, count, np.uint8).tobytes()
+                            array = np.frombuffer(bytearray(data) or bytearray(size), kind)[:count // size].reshape(shape, order=layout)
+                            array.flags.writeable = writeable
+                            options = self.tool.command_line().parse_args(['k.py', '--show', 'X', '--out', str(self.root / 'o')])
+                            other = np.array(array, order='K')
+                            self.assertTrue(self.tool.show_later(options, {'X': array, 'n': 3}, {'X': array}, {'X': array, 'Y': other},
+                                                                 ['Y'], self.tool.Printer()))
+                            given, before, outputs, changed = self.tool.shown_later(self.root / 'o', self.tool.Printer())
+                            found = given['X']
+                            self.assertTrue(found is before['X'] and found is outputs['X'] and outputs['Y'] is not found)
+                            self.assertEqual((given['n'], changed), (3, ['Y']))
+                            self.assertEqual((found.dtype, found.shape, order(found), found.tobytes('A'), found.flags.writeable,
+                                              found.flags.aligned), (array.dtype, array.shape, order(array), array.tobytes('A'),
+                                                                     writeable, array.flags.aligned))
+                            self.assertTrue(outputs['Y'].flags.writeable)
+                            if writeable and count:  # an expression may write into it, and only into it
+                                found.view(np.ndarray)[...] = np.zeros((), kind)
+                                self.assertEqual(found.tobytes(), np.zeros(shape, kind).tobytes())
+                                self.assertEqual(outputs['Y'].tobytes('A'), other.tobytes('A'))
+
     def test_what_cannot_be_kept_exactly_stays(self):
         keep = lambda given, outputs=None: self.tool.show_later(
             self.tool.command_line().parse_args(['k.py', '--show', 'X', '--out', str(self.root / 'o')]), given, {}, outputs or {},
