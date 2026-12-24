@@ -1797,11 +1797,12 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.last_run = {'cpu_seconds': .1, 'time_limit_seconds': 900, **self.used}
                 return {'exit_code': 0, 'timed_out': self.timed_out, 'truncated': False, 'output': self.output}
         silent = 'The command ran for 600 s and printed nothing.'
-        one = '1 process of this command was still running when it ended, and was ended with it.'
-        two = '2 processes of this command were still running when it ended, and were ended with it.'
+        one = '[1 background process was stopped when this command ended]'
+        two = '[2 background processes were stopped when this command ended]'
         for environment, note in ((Ran('', wall_seconds=600.1), silent), (Ran(' \n', wall_seconds=600.1), silent),
                                   (Ran('', wall_seconds=9.9), None), (Ran('a', wall_seconds=600.1), None), (Ran(''), None),
                                   (Ran('a', wall_seconds=.1, ended_processes=1), one),
+                                  (Ran('a', wall_seconds=.1, ended_processes=0), None),
                                   (Ran('', wall_seconds=600.1, ended_processes=2), two + ' ' + silent)):
             with self.subTest(note=note, output=environment.output):
                 result, _, _, _ = await self.episode(['{"name":"run_command","arguments":{"command":"python a.py | tail"}}',

@@ -147,8 +147,8 @@ MEMORY_LIMIT_NOTE = ("A process of this command was killed because the sandbox r
                      "under /workspace use this memory; the same command will need as much again.")
 # Processes that a command left in the background (enroot_worker.COMMAND_END): an episode started a check with `&` and
 # slept in later commands to wait for it.
-ENDED_ONE_NOTE = '1 process of this command was still running when it ended, and was ended with it.'
-ENDED_NOTE = '{count} processes of this command were still running when it ended, and were ended with it.'
+ENDED_ONE_NOTE = '[1 background process was stopped when this command ended]'
+ENDED_NOTE = '[{count} background processes were stopped when this command ended]'
 # Of a command that printed nothing: `timeout 900 python probe.py | tail` was stopped before it printed, and its exit code
 # 0 was tail's. Said from SILENT_SECONDS on, so not of every cp or `cat > file`.
 SILENT_NOTE = 'The command ran for {seconds:.0f} s and printed nothing.'

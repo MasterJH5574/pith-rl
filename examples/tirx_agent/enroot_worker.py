@@ -477,8 +477,10 @@ def gate_files(pins, root=SPEC_ROOT):
 COMMAND_PYTHON = '/workspace/.tirx/python'
 # Read by a command's shell when it starts (BASH_ENV). That shell is process 1 of the sandbox, so every process still
 # running when it ends is killed; its EXIT trap counts them, after a moment for those that are ending (the tee of
-# `> >(tee log)`), and prints the count for EnrootEnvironment.run, which takes the line out of the output. A command that
-# replaces the shell (exec) or sets its own EXIT trap prints none. Built-in commands only, but for the sleep.
+# `> >(tee log)`), and prints the count for take_ended, which takes the line out of the output. There is no count when the
+# command replaces the shell (exec), sets its own EXIT trap or sends the shell's stderr to a file, and none when the shell is
+# killed, as at the time limit: only the shell knows which processes were in the background. Built-in commands only, but
+# for the sleep.
 COMMAND_END = '/opt/tirx-command-end.sh'
 COMMAND_END_SOURCE = r"""unset BASH_ENV
 if [ $$ = 1 ]; then
@@ -493,11 +495,26 @@ if [ $$ = 1 ]; then
   tirx_end() {
     shopt -u failglob nullglob; tirx_running
     if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
-    if [ $tirx_count != 0 ]; then printf '\ntirx-still-running %d\n' $tirx_count >&2; fi
+    if [ $tirx_count != 0 ] && [ -p /dev/fd/2 ]; then printf '\ntirx-still-running %d\n' $tirx_count >&2; fi
   }
   trap '{ set +eufx; } 2>/dev/null; tirx_end' EXIT
 fi
 """
+
+STILL_RUNNING = re.compile(rb'\ntirx-still-running (\d+)\n')
+ENDED_TAIL = 4096  # the end of each stream in which take_ended looks for the line: the output kept may stop before it
+
+
+def take_ended(captured, totals, tails):
+    """The count that COMMAND_END printed at the end of a stream, taken out of the stream; None when there is none."""
+    for name, tail in tails.items():  # both: `exec 2>&1` sends it to stdout
+        found = list(STILL_RUNNING.finditer(tail))
+        if found:
+            start = totals[name] - len(tail) + found[-1].start()
+            del captured[name][start:start + len(found[-1][0])]
+            totals[name] -= len(found[-1][0])
+            return int(found[-1][1])
+    return None
 
 
 def sandbox_environment(task, cpus):
@@ -1072,10 +1089,11 @@ class GpuChannel:
             self.poll(wait=1.0)
 
 
-def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None):
+def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None, count_ended=False):
     """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
     limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch).
-    gpu: the workspace whose GPU-tool requests the command may send (GpuChannel), or None."""
+    gpu: the workspace whose GPU-tool requests the command may send (GpuChannel), or None. count_ended: argv runs a shell
+    with COMMAND_END, whose count of the processes that ended with it becomes ended_processes."""
     # A regular temporary input file avoids deadlocks when source is larger
     # than a pipe buffer. It is never mounted into the candidate filesystem.
     import tempfile
@@ -1088,6 +1106,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
                                 stderr=subprocess.PIPE, env=env)
         captured = {'stdout': bytearray(), 'stderr': bytearray()}
         totals = {'stdout': 0, 'stderr': 0}
+        tails = {'stdout': b'', 'stderr': b''}
         begun = time.monotonic()
         deadline = begun + timeout
         timed_out = False
@@ -1112,6 +1131,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
                             continue
                         name = key.data
                         totals[name] += len(chunk)
+                        tails[name] = (tails[name] + chunk)[-ENDED_TAIL:]
                         cap = limit if name == 'stdout' else 16000
                         captured[name].extend(chunk[:max(0, cap - len(captured[name]))])
             if proc.poll() is None:
@@ -1133,8 +1153,10 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
             if not timed_out:
                 watch.sample(final=True)
             cpu_limit_kills = watch.kills
+        ended_processes = take_ended(captured, totals, tails) if count_ended else None
         return {'exit_code': proc.returncode, 'timed_out': timed_out, 'wall_seconds': round(ended - begun, 1),
                 **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
+                **({} if ended_processes is None else {'ended_processes': ended_processes}),
                 **({} if channel is None else {'gpu_requests': channel.count,
                                                'gpu_paused_seconds': round(channel.paused, 3)}),
                 'truncated': totals['stdout'] > limit or totals['stderr'] > 16000,
@@ -1430,7 +1452,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             killed_before = oom_kills()
             result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=seconds, limit=limit,
                              env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
-                             gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None)
+                             gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None,
+                             count_ended=method == 'run')
             result['cpu_time_limit'] = cpu_seconds
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()

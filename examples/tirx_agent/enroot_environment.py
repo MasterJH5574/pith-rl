@@ -4,7 +4,6 @@ import base64
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import tempfile
 import time
@@ -22,9 +21,6 @@ JUDGE_LOADER = {'libcuda.so.1': f'{CUDA_HOME}/lib64/stubs/libcuda.so',
                 'libcudart.so.13': f'{CUDA_HOME}/lib64/libcudart.so.13'}
 TOOL_LOADER = JUDGE_LOADER | {'libnvrtc.so.13': f'{CUDA_HOME}/lib64/libnvrtc.so.13',
                               'libnvJitLink.so.13': f'{CUDA_HOME}/lib64/libnvJitLink.so.13'}
-
-
-STILL_RUNNING = re.compile(r'\ntirx-still-running (\d+)\n')
 
 
 def size_bytes(value):
@@ -315,15 +311,10 @@ class EnrootEnvironment:
                                      output_limit_bytes=result.get('stdout_limit'))
             if isinstance(result.get('wall_seconds'), (int, float)):
                 self.last_run['wall_seconds'] = result['wall_seconds']
-        # The processes that ended with the command (enroot_worker.COMMAND_END): a line of the worker's, not of the command.
-        errors, running = result['stderr'], None
-        for running in STILL_RUNNING.finditer(errors):
-            pass
-        if running:
-            errors = errors[:running.start()] + errors[running.end():]
-            if self.last_run is not None:
-                self.last_run['ended_processes'] = int(running[1])
-        output = result['stdout'].decode(errors='replace') + errors
+            # The background processes that were stopped when the command ended (enroot_worker.COMMAND_END).
+            if isinstance(result.get('ended_processes'), int):
+                self.last_run['ended_processes'] = result['ended_processes']
+        output = result['stdout'].decode(errors='replace') + result['stderr']
         if self.log_dir:
             stem = self.log_dir / f'command-{self.command_count:03d}'
             stem.with_suffix('.sh').write_text(command)
