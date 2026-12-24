@@ -57,7 +57,7 @@ class ValidateStartTimingTests(unittest.TestCase):
             validate.chosen(['gemm'])
         sent, message, printed = self.run_main('--plan')
         self.assertEqual((sent, message), ([], None))
-        self.assertIn('68 requests to send, about 680 GPU seconds', printed)
+        self.assertIn('70 requests to send, about 700 GPU seconds', printed)
         self.assertFalse(self.output.exists())
 
     def test_it_continues_where_it_stopped(self):
