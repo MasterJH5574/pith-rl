@@ -14,6 +14,9 @@ after `go`; on a failure it exits DEVICE_FAILED without running anything else. r
 that line (device_failure): the GPU machine failing to initialise its device is the service's fault,
 never the model's. The request's code runs only after the line, so it cannot write it first.
 
+With LAUNCH_LIMIT_ENV set, a kernel launch of the request's code that the GPU has not finished that many seconds after it
+began ends the process, as run_kernel.py's launch deadline does (LaunchLimit).
+
 usage: tool_launcher.py PYTHON_ARGS...
 """
 import os
@@ -50,6 +53,87 @@ def mark(name):
             handle.write(f'{name} {time.monotonic():.4f}\n')
     except Exception:  # never the run's failure, whatever its code has done to this process
         pass
+
+
+# The time limit of one launch (remote_runner.prepare_python sets it; taken out of the environment, so that the request's
+# code and what it starts are as without it), and how a breach is told: run_kernel's exit code and line.
+LAUNCH_LIMIT_ENV = 'TIRX_SCRIPT_LAUNCH_SECONDS'
+DEADLINE_EXCEEDED, DEADLINE_LINE = 86, 'tirx-run-launch-deadline'
+NOT_FINISHED = 600  # CUDA_ERROR_NOT_READY
+
+
+class LaunchLimit:
+    """Ends the process when one launch of a TIRx Executable runs too long on the GPU.
+
+    An event goes before and after each launch on the default stream, and a thread looks at them: the script's launches
+    stay asynchronous, and nothing waits. The time of a launch counts from when the thread first sees its start event done,
+    so neither the launches queued before it nor other work ahead of it count, however long all of them take together."""
+
+    def __init__(self, seconds, cuda=None, poll=.1, clock=time.monotonic):
+        import collections
+        import ctypes
+        self.seconds, self.poll, self.clock, self.pointer, self.byref = seconds, poll, clock, ctypes.c_void_p, ctypes.byref
+        self.cuda = cuda or ctypes.CDLL('libcuda.so.1')
+        self.pending, self.free, self.context = collections.deque(), collections.deque(), None
+
+    def event(self):
+        """An event recorded now, or None where that is not possible (no context yet, or it failed)."""
+        event = self.free.popleft() if self.free else self.pointer()
+        if not event and self.cuda.cuEventCreate(self.byref(event), 2):  # without a timestamp
+            return None
+        return None if self.cuda.cuEventRecord(event, None) else event
+
+    def guard(self, launch):
+        import functools
+
+        @functools.wraps(launch)
+        def guarded(*args, **options):
+            start = self.event()
+            result = launch(*args, **options)
+            end = self.event()
+            if end is not None:
+                self.pending.append((start, end))
+                if self.context is None:
+                    self.watch()
+            return result
+        return guarded
+
+    def watch(self):
+        import threading
+        self.context = self.pointer()
+        self.cuda.cuCtxGetCurrent(self.byref(self.context))
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        self.cuda.cuCtxSetCurrent(self.context)
+        began = None  # when the oldest unfinished launch was first seen to have begun
+        while True:
+            time.sleep(self.poll)
+            while self.pending:
+                start, end = self.pending[0]
+                if self.cuda.cuEventQuery(end) != NOT_FINISHED:
+                    self.pending.popleft()
+                    self.free.extend(event for event in (start, end) if event is not None)
+                    began = None
+                    continue
+                now = self.clock()
+                if began is None:
+                    if start is None or self.cuda.cuEventQuery(start) != NOT_FINISHED:
+                        began = now
+                elif now - began > self.seconds and self.cuda.cuEventQuery(end) == NOT_FINISHED:
+                    self.stop(now - began)
+                break
+
+    def stop(self, waited):
+        os.write(2, f'\n{DEADLINE_LINE} outcome=exceeded waited={waited:.3f} limit={self.seconds:g}\n'.encode())
+        os._exit(DEADLINE_EXCEEDED)
+
+
+def limit_launches(seconds):
+    """Put every call of a TIRx Executable in this process under LaunchLimit."""
+    codegen = sys.modules.get('tvm_tirx.codegen')
+    if seconds and codegen is not None:
+        codegen.Executable.__call__ = LaunchLimit(float(seconds)).guard(codegen.Executable.__call__)
 
 
 def gpu_touched():
@@ -224,9 +308,11 @@ def run(argv):
 
 
 def main(argv):
+    seconds = os.environ.pop(LAUNCH_LIMIT_ENV, None)
     code = wait_for_go()
     if code is not None:
         return code
+    limit_launches(seconds)
     try:
         return run(argv)
     finally:

@@ -104,6 +104,8 @@ STOPPED = {
     'cpu': '{tool}: exit 152: {what} itself used ' + f'{CPU_SECONDS} s of CPU time, the full limit of one process in a GPU '
            'run, and was stopped. CPU time adds up all threads and includes the imports and any thread that spins while '
            f'it waits for the GPU. {NOT_THE_QUEUE}',
+    'launch': '{tool}: exit 124: {what} was stopped: one kernel launch in it had run on the GPU for '
+              '{seconds:g} s, the full time limit of one launch.',
     'kill': '{tool}: exit 137: {what} was killed (SIGKILL){after}. A GPU run is limited to '
             f'{RUN_SECONDS} s of wall-clock time and {CPU_SECONDS} s of CPU time per process, and a process that goes on '
             f'is killed at {CPU_KILL_SECONDS} s of CPU time. {NOT_THE_QUEUE}',
@@ -120,6 +122,7 @@ EVALUATE_COMPILE = (f"evaluate compiles the task's kernel, once its CPU checks h
                     f'{PREPARE_CPU[False][0]} s of CPU time. ')
 # run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
 STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
+DEADLINE_NOTE = re.compile(r'\n?^tirx-run-launch-deadline outcome=.*\n?', re.MULTILINE)  # for remote_runner.launch_deadline
 # What Compute Sanitizer said first about the device (remote_runner._device_errors). Causal prefill episode 4 ran it five
 # times and saw only the end of its output: host frames and the API errors that followed.
 DEVICE_ERROR = ('{tool}: the first device error in its output: {kind} at {at}, by {by}{more}. It printed this error at this '
@@ -717,6 +720,9 @@ class GpuRunner:
             return {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, []
         stdout, said = outcome.get('stdout', ''), outcome.get('stderr', '')
         stderr = STAGE_NOTES.sub('', said)
+        deadline = outcome.get('launch_deadline') if tool == 'kcoral_python' else None
+        if deadline:
+            stderr = DEADLINE_NOTE.sub('', stderr)
         found = api_hints.hint(stdout + stderr, archive_kernel(archive))
         if found:
             lines.append(found)
@@ -728,14 +734,17 @@ class GpuRunner:
             lines.append(_tail(stderr, SHOWN_BYTES // 2))
         code = outcome.get('returncode')
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
-        limit = 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
+        if deadline:
+            code = 124
+        limit = 'launch' if deadline else 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
         if limit in ('wall', 'cpu') and outcome.get('step') == 'compile':
             lines.append(compile_stopped(tool, said, argv))
         elif limit:
             wall = outcome.get('wall_seconds')
             lines.append(STOPPED[limit].format(
                 tool=tool, what='the script' if tool == 'kcoral_python' else 'the tool with the program it ran',
-                after=f' after {wall:.0f} s' if isinstance(wall, (int, float)) else '')
+                after=f' after {wall:.0f} s' if isinstance(wall, (int, float)) else '',
+                seconds=(deadline or {}).get('limit_seconds', 0))
                 + (SHOWN_ABOVE if stdout.strip() or stderr.strip() else PRINTED_NOTHING))
         writes = []
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
@@ -912,7 +921,7 @@ class GpuRunner:
         if tool == 'kcoral_python':
             prepare = p.get_function(module=m, name='prepare_python', cpu_only=True)
             run = p.get_function(module=m, name='run_python')
-            options = [self.precompile] if self.precompile else []
+            options = [self.precompile or None, True] if self.launch_deadline else [self.precompile] if self.precompile else []
             r = p.run(fn=run, args=[p.run(fn=prepare, args=[self.trusted, inputs, request['arguments'], env, *options]),
                                     self.trusted])
         elif tool in ('kcoral_ncu', 'kcoral_nsys'):

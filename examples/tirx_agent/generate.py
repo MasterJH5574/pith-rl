@@ -475,10 +475,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
     gpu_run_limit = config.get('gpu_run_limit', gpu_run.DEFAULT_LIMIT)
     if isinstance(gpu_run_limit, bool) or not isinstance(gpu_run_limit, int) or gpu_run_limit < 0:
         raise ValueError('gpu_run_limit must be a non-negative integer')
-    # "launch_deadline" (default true): a test launch of the judge's measure, and the checked launch of a
-    # GPU run, that the GPU has had unfinished for 10 s ends there (kcoral_evaluator.LAUNCH_DEADLINE_SECONDS,
-    # remote_runner.RUN_LAUNCH_DEADLINE_SECONDS) instead of at the 90 s CPU-time limit. False sends no
-    # deadline, so the judge measures and runs exactly as before it.
+    # "launch_deadline" (default true): a test launch of the judge's measure, the checked launch of a GPU run, and a
+    # launch in a script of the model (tool_launcher.LaunchLimit), that the GPU has had unfinished for 10 s ends there
+    # (kcoral_evaluator.LAUNCH_DEADLINE_SECONDS, remote_runner.RUN_LAUNCH_DEADLINE_SECONDS) instead of at the 90 s
+    # CPU-time limit. False sends no deadline, so the judge measures and runs exactly as before it.
     launch_deadline = config.get('launch_deadline', True)
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')

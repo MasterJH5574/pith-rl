@@ -987,10 +987,16 @@ def _precompile(trusted, files, arguments, overrides, options, directory):
     return record
 
 
-def prepare_python(trusted, archive, arguments, overrides, precompile=None):
+# The time limit of one launch in a request's script, when the client asks for it (tool_launcher.LAUNCH_LIMIT_ENV; it ends
+# as a run's launch deadline does, launch_deadline).
+LAUNCH_LIMIT_ENV = 'TIRX_SCRIPT_LAUNCH_SECONDS'
+
+
+def prepare_python(trusted, archive, arguments, overrides, precompile=None, limited=False):
     """cpu_only: start the request's Python sandbox up to `ready` (imports done, GPU untouched). With
     ``precompile`` ({'source', 'seconds', 'mode'}), also compile the kernels the request sent, meanwhile, in a
-    sandbox of their own without a GPU device; the script's compiles find them (precompile.py)."""
+    sandbox of their own without a GPU device; the script's compiles find them (precompile.py). ``limited``: one launch
+    of the script may take RUN_LAUNCH_DEADLINE_SECONDS on the GPU."""
     import subprocess
     prepared = _Prepared()
     try:
@@ -1003,7 +1009,10 @@ def prepare_python(trusted, archive, arguments, overrides, precompile=None):
         prepared.box, cmd, env = _command(trusted, files, (), gpu=True, artifacts=prepared.artifacts,
                                           program=(__import__('sys').executable, '/opt/trusted/tool_launcher.py',
                                                    *arguments),
-                                          env_extra=_tool_env(overrides))
+                                          env_extra={**_tool_env(overrides), **({
+                                              LAUNCH_LIMIT_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)} if limited else {})})
+        if limited:
+            prepared.deadline = RUN_LAUNCH_DEADLINE_SECONDS
         prepared.tree = _Reaped().__enter__()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1056,6 +1065,9 @@ def run_python(prepared, trusted):
                         'files': {}, 'missing': [], 'marks': marks}
             result.update(stdout=_tool_text(prepared.stdout + out), stderr=_tool_text(prepared.stderr + err),
                           wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
+            deadline = launch_deadline(result, prepared.deadline, marks['exit'] - marks['go'])
+            if deadline is not None:
+                result['launch_deadline'] = deadline
             prepared.close()
             marks['reaped'] = _time.monotonic()
             _after(trusted, result, marks)
