@@ -20,7 +20,11 @@ from examples.tirx_agent.enroot_worker import sandbox_masks, select_shape
 from examples.tirx_agent.kcoral_evaluator import trusted_files
 from examples.tirx_agent.task_registry import (BASE, CPU_GATE_SECONDS, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
                                                shape_file_pins, task_file_pins, task_masks, tasks as registry_tasks)
-from test_rc0 import SOURCE
+from test_rc0 import SOURCE as SMALL_SOURCE
+
+# With the gemm task's buffers: a check in a task's sandbox refuses a kernel that declares others (harness_check.check_declared).
+# The kernel uses the first 64 elements in blocks of 8, so each fault planted in it stays the same.
+SOURCE = SMALL_SOURCE.replace('(8,8)', '(128,128)')
 
 
 def introduction(guide):
