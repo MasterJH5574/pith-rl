@@ -58,7 +58,7 @@ def plan():
 def need(r):
     """(CPUs, GB) of the step and of the sandboxes it starts beside it."""
     lanes = min(a.lanes or r['lanes'], r['lanes']); gate = r['gate'][1]
-    if a.gate_gb and gate == 64: gate = a.gate_gb
+    if a.gate_gb and gate == 64 and not r.get('own_gate'): gate = a.gate_gb
     return r['cpus'] + lanes * r['gate'][0], r['mem'] + lanes * gate, lanes
 
 
@@ -122,7 +122,7 @@ def run(nodes, running):
             node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
             if not node: continue
             todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = log_of(r)[:-4]
-            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb and r['gate'][1] == 64 else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
+            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb and r['gate'][1] == 64 and not r.get('own_gate') else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
             running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], log_of(r)), time.time()))
             say('start ', r['name'], 'on', node.name)
         time.sleep(5)
@@ -135,6 +135,7 @@ def main():
 
     def ended(number, _): raise SystemExit(f'the driver got signal {number}')
     signal.signal(signal.SIGTERM, ended)
+    say('begins on', *a.on, '| this machine keeps its log in', here)
     try: open_ = run(nodes, running)
     except (Exception, SystemExit): say('DRIVER ERROR', traceback.format_exc()[-1200:])
     if running: finish_steps([(node, step, log_of(r)) for r, node, step, _ in running])

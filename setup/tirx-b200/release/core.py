@@ -67,7 +67,7 @@ def outside(path):
 
 def memory(item, record):
     """GB that each CPU gate of this result had, for a check that starts gates like evaluate's."""
-    return int(record.get('gate_gb') or GATE_GB) if item['gate'][1] == GATE_GB else GATE_GB
+    return int(record.get('gate_gb') or GATE_GB) if item['gate'][1] == GATE_GB and not item.get('own_gate') else GATE_GB
 
 
 class Version:
@@ -196,11 +196,12 @@ class Version:
             key, plain = self.key(item), self.key(item, plain=True)
             if key == plain or self.state(item)[0] != 'passed': continue
             to = self.folder(item, plain); to.mkdir(parents=True, exist_ok=True)
-            if any(to.glob('try-*.json')): continue  # only after a PASS with the memory that ships
+            if self.told(item, plain)[0] == 'passed': continue
+            after = max((json.loads(p.read_text())['ended'] for p in to.glob('try-*.json')), default=0)  # a failure of this very tree that --retry has cleared here
             for p in sorted(self.folder(item).glob('try-*.json')):
                 record = json.loads(p.read_text())
-                if record['key'] != key: continue
-                tmp = to / f'{p.name}.{os.getpid()}.new'; tmp.write_text(json.dumps({**record, 'key': plain, 'by_proof': {'key': key, 'in': self.commit}}, indent=1) + '\n'); os.replace(tmp, to / p.name)
+                if record['key'] != key or record['ended'] <= after: continue
+                tmp = to / f'.{p.name}.{os.getpid()}.new'; tmp.write_text(json.dumps({**record, 'key': plain, 'by_proof': {'key': key, 'in': self.commit}}, indent=1) + '\n'); os.replace(tmp, to / f'{p.stem}-by-proof.json')
 
     def ignored_reads(self, item, seen):
         """Files that the check opened although it declares that it does not depend on them."""
@@ -305,7 +306,7 @@ def main():
             state, record = version.state(item)
             if state == 'failed' and excused(allowed, item['name'], record['why']): state = 'waived'
             rows.append({'name': item['name'], 'state': state, 'from': record and record['commit'][:12], 'key': version.key(item), 'phase': item['phase'], 'tier': item.get('tier', 5), 'folder': str(version.folder(item)),
-                         **{k: item.get(k) for k in ('cpus', 'mem', 'lanes', 'gate', 'minutes', 'resumes')}})
+                         **{k: item.get(k) for k in ('cpus', 'mem', 'lanes', 'gate', 'minutes', 'resumes', 'own_gate')}})
         if a.json: print(json.dumps(rows))
         else:
             for r in rows: print(f"{r['state']:7s} {r['name']}{'' if r['from'] in (None, version.commit[:12]) else ' (from ' + r['from'] + ')'}{' JUDGE' if r['phase'] == 'judge' else ''}")

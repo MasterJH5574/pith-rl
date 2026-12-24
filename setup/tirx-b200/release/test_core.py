@@ -141,7 +141,7 @@ class Reuse(unittest.TestCase):
         ran = next(i for i in version.items() if i['name'] == 'recorded-first'); plain = self.place.version(tree)
         self.place.store(plain, ran, ok=False, why='failed for this very tree'); assert version.state(ran)[0] == 'failed'
         self.place.store(version, ran); state, record = version.state(ran); assert state == 'passed' and record['earlier_failures'] == ['failed for this very tree']  # --retry
-        self.place.store(plain, ran)
+        assert core.verdict(version)['result'] == 'PASS'; version.carry(); state, record = plain.state(ran); assert state == 'passed' and record['earlier_failures']  # and it stays cleared
         later = self.place.version(tree); assert all(later.state(i)[0] == 'passed' for i in later.items())
         assert core.verdict(later)['reused'] and next(later.state(i)[1] for i in later.items() if i['name'].startswith('recorded-rest:'))['commit'] == 'a' * 40
 

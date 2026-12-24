@@ -35,6 +35,7 @@ shutil.copytree(L / 'out', folder / name, dirs_exist_ok=True); shutil.copy(L / '
 record = {'item': a.check, 'key': key, **{k: answer.get(k) for k in ('ok', 'why', 'warnings', 'data', 'broke')}, 'commit': version.commit, 'node': socket.gethostname(), 'step': f"{os.environ.get('SLURM_JOB_ID')}.{os.environ.get('SLURM_STEP_ID')}",
           'seconds': a.seconds, 'ended': time.time(), 'at': time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime()), 'gate_gb': os.environ.get('RELEASE_GATE_GB'), 'cpu': next((m[1] for m in [re.search(r'model name\s*:\s*(.*)', Path('/proc/cpuinfo').read_text())] if m), ''), 'opened': sorted(seen)}
 tmp = folder / (name + '.new'); tmp.write_text(json.dumps(record, indent=1) + '\n'); os.link(tmp, folder / (name + '.json')); tmp.unlink()  # a second writer of the same number fails here
+for row in (record['data'] or {}).get('forget') or {}: (folder / 'kept' / f'{row}.json').write_text('[]')  # only now that the failure is on record: --retry measures it anew
 waived = not record['ok'] and core.excused(core.waivers(version)[0], a.check, record['why'])
 print('ok' if record['ok'] else ('WAIVED: ' if waived else 'FAILED: ') + record['why'])
 sys.exit(0 if record['ok'] else 5 if waived else 1)  # drive.py: 5 is no reason to stop

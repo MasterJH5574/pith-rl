@@ -31,14 +31,14 @@ async def main():
             print('ok  ' if same(tries[-1]) else 'DIFF', r['name'], x['seconds'], 's', '' if same(tries[-1]) else json.dumps(tries[-1])[:500], flush=True)
         good = [t for t in tries if same(t)]
         if not good:
-            wrong[r['name']] = tries; kept.write_text('[]')  # told in the result; --retry measures it anew
+            wrong[r['name']] = tries  # step.py forgets these rows once the result is stored, so --retry measures them anew
             bad.append(f"{r['name']} ({r['task']}): recorded {r['expected']}, now {tries[-1]['checks'] or tries[-1]['error'][:200]}")
         elif len(tries) > 1: retried.append(r['name'])
         elif tries[0]['checks'] != r['expected']: varied.append(r['name'])
         if tries[-1]['late'] and not r['late']: late.append(r['name'])
     await side_by_side([one(r) for r in rows], int(os.environ['RELEASE_LANES']))
     warnings = [f'{n} differed once and agreed on the second run' for n in retried] + ([f'reach the time limit now and did not before: {" ".join(late)}'] if late else [])
-    finish(not bad and not broke, f'{len(bad)} of {len(rows)} kernels have another result, {len(broke)} got none: ' + ' | '.join(sorted(bad)[:6] + broke[:3]), warnings, broke=not bad, kernels=len(rows), different=bad, tries_of_the_different=wrong, vary_as_known=varied)
+    finish(not bad and not broke, f'{len(bad)} of {len(rows)} kernels have another result, {len(broke)} got none: ' + ' | '.join(sorted(bad)[:6] + broke[:3]), warnings, broke=not bad, kernels=len(rows), different=bad, forget=wrong, vary_as_known=varied)
 
 
 asyncio.run(main())
