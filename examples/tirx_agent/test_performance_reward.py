@@ -230,12 +230,12 @@ class BaselineTests(unittest.TestCase):
     def test_every_active_task_shows_a_stored_pytorch_time(self):
         from . import task_registry
         stored=json.loads((performance_reward._SETUP/'baseline-times.json').read_text())
-        self.assertEqual((stored['device_uuid'],stored['compiler_version'],stored['timer_id']),
-                         (DEVICE,COMPILER,performance_reward.HARNESS_CALIBRATION['timer_id']))
+        script=self.baseline_script()
+        self.assertEqual((stored['device_uuid'],stored['timer_id']),(DEVICE,performance_reward.HARNESS_CALIBRATION['timer_id']))
+        self.assertLessEqual(set(stored['compiler_versions']),{COMPILER,*script.EARLIER_COMPILERS})
         shapes={shape.task_id for task in task_registry.tasks('active').values() for shape in task.shapes.values()
                 if shape.task_id in performance_reward.HARNESS_CALIBRATION['tasks']}
         self.assertEqual(shapes-set(stored['tasks']),set())
-        script=self.baseline_script()
         self.assertEqual(stored['source'],script.SOURCE)
         for task,entry in stored['tasks'].items():
             self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['p90_ms']<=entry['max_ms'])
@@ -274,9 +274,12 @@ class BaselineTests(unittest.TestCase):
                 *candidates,dict(good,service_request_id='4',device_uuid='other'),self.report(task,False),
                 dict(good,service_request_id='5',reference_sha256='other'),dict(good,evaluation_reused_from={})]]}})
             write('run/train/group-0-episode-0/evaluations/evaluation-001.json',candidates[0])  # the same request
-            write('harness-timing/1-silu/result.json',{'reports':[dict(good,service_request_id='6',baseline_ms=.052)]})
+            write('harness-timing/1-silu/result.json',{'reports':[dict(good,service_request_id='6',baseline_ms=.052,
+                                                                         compiler_version=script.EARLIER_COMPILERS[0])]})
             write('run/train/group-0-episode-1/episode.json',None)
             rows=[row for name in script.files([root]) for row in script.read(name)]
+        self.assertEqual(script.compilers(rows),sorted([COMPILER,script.EARLIER_COMPILERS[0]]))
+        self.assertEqual(script.compilers([row for row in rows if row[3]]),[script.EARLIER_COMPILERS[0]])
         rest={'requests':4,'p10_ms':.05,'p90_ms':.1,'min_ms':.05,'max_ms':.1,'calibration_ms':.052,'calibration_requests':1}
         self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.056,'baseline_from':'all requests',**rest}})
         with mock.patch.object(script,'FROM_CALIBRATION',{task}):

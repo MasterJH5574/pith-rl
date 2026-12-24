@@ -1,16 +1,17 @@
 {
   "runtime_id": "cuda134-v12",
-  "compiler": "0.1.1.dev17+g3b42a814f",
+  "compiler": "0.1.1.dev19+g9814330fb",
   "ffi": "0.1.16",
   "tvm_tirx": {
-    "commit": "3b42a814f04c6dd826d9ece318fb9f6facec14d2",
+    "commit": "9814330fb6127eee936031e741e0e2d2f1d1d031",
     "repository": "https://github.com/apache/tvm-tirx.git",
+    "fork": "https://github.com/MasterJH5574/tvm-tirx.git",
     "patched_sha256": {
       "backend/cuda/ptx/engine.py": "2377a779f790e6137f87d0bcb36f2efc80c83fb9b49f0ce72d9e7de3b152f28a",
       "backend/cuda/ptx/__init__.py": "55030f720f22135a782346f7e2191be59347174f9ac6f6cf5486fdee823f409f"
     },
-    "patched_note": "tvm_tirx_patch.py converts the pointer of an ld.local or st.local (tirx.cuda.cvta_generic_to_local). The files after it, in the image and in the judge's sandboxes. It needs harness_commit 655409d or later, whose checkers know the operation: check_numsim_frontend.py checks the two together.",
-    "note": "apache/tvm-tirx main at #268 (traced `if x == 0:` raises instead of dropping the branch), 17 commits past v0.1.0: the commit the kcoral judge runs since 2026-12-07. No wheel is published for it, so install_tirx_runtime.sh builds it from source (the CUDA runtime sidecar, then the wheel with it bundled, as publish_wheel.yml does) and installs it over the lock's 0.1.0. tirx-kernels 0.1.3 and tirx-harness still declare apache-tvm-tirx==0.1.0; those two requirement mismatches are the only ones uv pip check may report."
+    "patched_note": "The files that convert the pointer of an ld.local or st.local (tirx.cuda.cvta_generic_to_local). The commit has them, so tvm_tirx_patch.py finds nothing to do, in the image and on the judge. It needs harness_commit 655409d or later, whose checkers know the operation: check_numsim_frontend.py checks the two together.",
+    "note": "The fork's ruihang/local-dev17-fixes: apache/tvm-tirx main at #268 (3b42a814f, 17 commits past v0.1.0, which the kcoral judge ran from 2026-12-07) plus two fixes. d27846f4 converts the pointer of an ld.local or st.local. 9814330f does not ask Z3 whether infinite floormod bounds are equal: compiles are faster, and the CUDA of a kernel can use a different, equivalent simplification. The judge runs the same version: the two change together. No wheel is published for it, so install_tirx_runtime.sh builds it from source (the CUDA runtime sidecar, then the wheel with it bundled, as publish_wheel.yml does) and installs it over the lock's 0.1.0. tirx-kernels 0.1.3 and tirx-harness still declare apache-tvm-tirx==0.1.0; those two requirement mismatches are the only ones uv pip check may report."
   },
   "tirx_kernels": {
     "commit": "813beebcd3d9ff5300252ad590ab1c1e81823717",
@@ -31,7 +32,7 @@
     "apt_snapshot": "20261116T193000Z"
   },
   "versions": {
-    "apache-tvm-tirx": "0.1.1.dev17+g3b42a814f",
+    "apache-tvm-tirx": "0.1.1.dev19+g9814330fb",
     "apache-tvm-ffi": "0.1.16",
     "tirx-harness": "0.1.3",
     "tirx-kernels": "0.1.4.dev13+g813beebcd",

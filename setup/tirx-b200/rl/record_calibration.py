@@ -157,8 +157,10 @@ def main(directories, tree=None):
         old = calibration['tasks'].get(task_id, {}).get('reference_ms')
         calibration['tasks'][task_id] = entry
         golden['calibration'][task_id] = [entry[k] for k in ('reference_ms', 'worker', 'worker_sha256', 'reference_sha256')]
-        rows = [((r['service_instance_id'], r['service_request_id']), task_id, r['baseline_ms'], True) for r in reports]
+        rows = [((r['service_instance_id'], r['service_request_id']), task_id, r['baseline_ms'], True,
+                 r['compiler_version']) for r in reports]
         baselines['tasks'].update(baseline_times.summarize(rows))
+        baselines['compiler_versions'] = baseline_times.compilers(rows, baselines['compiler_versions'])
         print(f"{task_id}: reference_ms {old} -> {entry['reference_ms']} ({entry['reference_from']}); control {entry['control_ms']}, "
               f"PyTorch {entry['pytorch_ms']}, {entry['pytorch_range_ms']} over {entry['requests']} requests")
     golden['calibration'] = dict(sorted(golden['calibration'].items()))
