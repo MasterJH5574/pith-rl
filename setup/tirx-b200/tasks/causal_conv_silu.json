@@ -1,7 +1,7 @@
 {
   "name": "causal_conv_silu",
   "status": "cpu_only",
-  "summary": "Per-channel causal convolution of width 4 with SiLU (a Mamba layer's) over 8192 packed BF16 token rows of 4096 channels in 32 sequences of different lengths, each continuing from three history rows, and the new history of each sequence.",
+  "summary": "Per-channel causal convolution of width 4 with SiLU (a Mamba layer's) over 16384 packed BF16 token rows of 4096 channels in 32 sequences of different lengths, each continuing from three history rows, and the new history of each sequence.",
   "entry": "causal_conv_silu",
   "parameters": ["X", "W", "BIAS", "OFFSETS", "STATE", "OUT"],
   "prompt": "causal-conv-silu.txt",
@@ -16,10 +16,10 @@
     "tolerance": "outputs: half the bfloat16 spacing + 2^-18 x (|BIAS| + sum |W e|) + 2^-126; new state and padding rows bit-identical; inputs bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "causal_conv_silu_reference.py", "causal_conv_silu_n2048_t4096_c5376_w4_reference.py"],
-  "default_shape": "n32_t8192_c4096_w4",
+  "default_shape": "n32_t16384_c4096_w4",
   "shapes": {
-    "n32_t8192_c4096_w4": {
-      "task_id": "causal_conv_silu_bf16_b200_32_8192_4096_w4_v1",
+    "n32_t16384_c4096_w4": {
+      "task_id": "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1",
       "prompt_fields": {},
       "worker": "causal_conv_silu_worker.py",
       "reference": "causal_conv_silu_reference.py",

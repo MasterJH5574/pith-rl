@@ -1,9 +1,10 @@
 """Operator-only reference kernel for attention_residual; never exposed to rollout workspaces.
 
-Written for the task in TIRx-lite (tirx_kernels 0.1.3 has no such kernel; the reduction follows the add_rmsnorm control).
-One thread block per token, and a thread owns 16 channels of all nine candidates, which stay in registers as BF16 pairs.
-Each warp sums its part of the nine squares and dot products with a butterfly, shared memory adds up the 14 warps, and
-every thread computes the scores and the softmax. The square of the mix takes a second such exchange.
+Written for the task in TIRx-lite (tirx_kernels 0.1.3 has no such kernel; the reduction follows the add_rmsnorm
+control). One thread block per token, and a thread owns 16 channels of all nine candidates, which stay in registers as
+BF16 pairs. The loads come ahead of their use. Each warp sums its part of the nine squares and dot products with a
+butterfly, one thread for each of these sums adds up the 14 warps in shared memory, and every thread computes the
+scores and the softmax. The square of the mix takes a second such exchange.
 """
 import tirx_kernels.tirx_lite as txl
 
@@ -51,7 +52,9 @@ def attention_residual(PREFIX: txl.Tensor((M, H), "bfloat16"), DELTA: txl.Tensor
     warp = tid // 32
     lane = tid % 32
     columns = [(tid + chunk * THREADS) * VEC for chunk in range(CHUNKS)]
-    partial = txl.smem_pool().alloc((2 * K + 3, WARPS), "float32")
+    smem = txl.smem_pool()
+    partial = smem.alloc((2 * K + 3, WARPS), "float32")
+    sums = smem.alloc((2 * K + 2,), "float32")
 
     def load(pointer):
         """This thread's channels of one row: OWN / 2 words of two BF16 values."""
@@ -80,14 +83,15 @@ def attention_residual(PREFIX: txl.Tensor((M, H), "bfloat16"), DELTA: txl.Tensor
         return out
 
     prefix, delta = load(lambda col: PREFIX.ptr_to([token, col])), load(lambda col: DELTA.ptr_to([token, col]))
+    candidates = [load(lambda col, k=k: BLOCKS.ptr_to([token, k, col])) for k in range(K)]
+    norm_w, qk_w = load(lambda col: NORM_W.ptr_to([col])), load(lambda col: QK_W.ptr_to([col]))
     residual = txl.alloc_local([OWN // 2], "uint32")
     for p in range(OWN // 2):
         a, b = (widen(prefix[p], i) + widen(delta[p], i) for i in range(2))
         txl.ptx.cvt.rn.bf16x2.f32(residual[p], b, a)
     store(0, residual)
-    candidates = [load(lambda col, k=k: BLOCKS.ptr_to([token, k, col])) for k in range(K)] + [residual]
+    candidates = candidates + [residual]
 
-    norm_w, qk_w = load(lambda col: NORM_W.ptr_to([col])), load(lambda col: QK_W.ptr_to([col]))
     weight = txl.alloc_local([OWN], "float32")
     for i in range(OWN):
         txl.ptx.mul.f32(weight[i], widen(norm_w[i // 2], i), widen(qk_w[i // 2], i))
@@ -98,21 +102,29 @@ def attention_residual(PREFIX: txl.Tensor((M, H), "bfloat16"), DELTA: txl.Tensor
             c = txl.local_scalar("float32", init=widen(words[i // 2], i))
             txl.ptx.fma.rn.f32(squares[k], c, c, squares[k])
             txl.ptx.fma.rn.f32(dots[k], c, weight[i], dots[k])
+    out_w = load(lambda col: OUT_W.ptr_to([col]))
     share(0, squares + dots)
     txl.ptx.bar.sync(txl.uint32(0))
+    with txl.if_(tid < 2 * K + 2), txl.then_():
+        txl.ptx.st.shared.f32(sums.ptr_to([tid]), total(tid))
+    txl.ptx.bar.sync(txl.uint32(0))
+    summed = txl.alloc_local([2 * K + 2], "float32")
+    for i in range(2 * K + 2):
+        txl.ptx.ld.shared.f32(summed[i], sums.ptr_to([i]))
 
     scores = txl.alloc_local([K + 1], "float32")
     top = txl.local_scalar("float32", init=txl.float32(-3.0e38))
     for k in range(K + 1):
-        txl.ptx.mul.f32(scores[k], total(K + 1 + k), inverse_rms(total(k)))
+        txl.ptx.mul.f32(scores[k], summed[K + 1 + k], inverse_rms(summed[k]))
         txl.assign(top, txl.max(top, scores[k]))
     share_sum = txl.local_scalar("float32", init=txl.float32(0.0))
     for k in range(K + 1):
         txl.ptx.mul.f32(scores[k], scores[k] - top, txl.float32(LOG2E))
         txl.ptx.ex2.approx.ftz.f32(scores[k], scores[k])
         txl.ptx.add.f32(share_sum, share_sum, scores[k])
+    txl.ptx.rcp.approx.ftz.f32(share_sum, share_sum)
     for k in range(K + 1):
-        txl.ptx.div.rn.f32(scores[k], scores[k], share_sum)
+        txl.ptx.mul.f32(scores[k], scores[k], share_sum)
 
     mix = txl.alloc_local([OWN], "float32")
     square = txl.local_scalar("float32", init=txl.float32(0.0))
@@ -124,7 +136,6 @@ def attention_residual(PREFIX: txl.Tensor((M, H), "bfloat16"), DELTA: txl.Tensor
     share(2 * K + 2, [square])
     txl.ptx.bar.sync(txl.uint32(0))
     scale = inverse_rms(total(2 * K + 2))
-    out_w = load(lambda col: OUT_W.ptr_to([col]))
     out = txl.alloc_local([OWN // 2], "uint32")
     for p in range(OWN // 2):
         a, b = (mix[2 * p + i] * scale * widen(out_w[p], i) for i in range(2))

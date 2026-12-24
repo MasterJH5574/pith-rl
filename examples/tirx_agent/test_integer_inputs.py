@@ -99,15 +99,15 @@ def appended_tokens(inputs):
 
 
 def convolved_tokens(inputs):
-    """causal_conv_silu: OFFSETS, 32 runs of tokens that end at 8192 at most (padding follows)."""
-    assert inputs['OFFSETS'][-1] <= 8192
+    """causal_conv_silu: OFFSETS, 32 runs of tokens that end at 16384 at most (padding follows)."""
+    assert inputs['OFFSETS'][-1] <= 16384
     return offsets(inputs['OFFSETS'], 32, inputs['OFFSETS'][-1])
 
 
 def rotation_rows(inputs):
-    """video_qkv_projection: POSITIONS, the row of COS_SIN of each of 1024 tokens."""
+    """video_qkv_projection: POSITIONS, the row of COS_SIN of each of 512 tokens."""
     values = np.asarray(inputs['POSITIONS'])
-    assert values.dtype == np.int32 and values.shape == (1024,)
+    assert values.dtype == np.int32 and values.shape == (512,)
     assert ((values >= 0) & (values < 4096)).all()
     return values
 
@@ -215,7 +215,7 @@ class IntegerInputTests(unittest.TestCase):
         found = dict(self.cases('causal_conv_silu'))
         self.assertEqual(set(found['short_sequences'].tolist()), set(range(6)))
         self.assertEqual([found['empty_sequences'][i] for i in (0, 31)], [0, 0])
-        self.assertEqual(found['one_sequence'].max(), 8192)
+        self.assertEqual(found['one_sequence'].max(), 16384)
 
     def test_top_k_includes_its_bounds(self):
         found = dict(self.cases('top_k_top_p'))

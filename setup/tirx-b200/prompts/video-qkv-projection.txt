@@ -1,8 +1,8 @@
 Implement the query, key and value projection of a video diffusion transformer, fused with
 the RMSNorm of each query and key head and their 3D rotary embedding, on B200 (sm_100a).
-All tensors are contiguous: A is BF16 [1024,5376] (token t, channel k), W is BF16
+All tensors are contiguous: A is BF16 [512,5376] (token t, channel k), W is BF16
 [6144,5376], Q_NORM_W and K_NORM_W are BF16 [128], COS_SIN is BF16 [4096,96], POSITIONS is
-int32 [1024] and OUT is BF16 [1024,16,3,128] (token, head h, kind j: 0 is Q, 1 is K and 2
+int32 [512] and OUT is BF16 [512,16,3,128] (token, head h, kind j: 0 is Q, 1 is K and 2
 is V, channel d). The rows of W hold all heads of Q, then all of K, then all of V:
   x[d] = sum over k of A[t,k] W[2048 j + 128 h + d, k]
 For V, OUT[t,h,2,d] = x[d]. For Q and K, each head is normalized, with the weight

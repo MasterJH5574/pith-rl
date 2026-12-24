@@ -1,7 +1,7 @@
 """Independent CPU oracle and cases for the query, key and value projection of a video diffusion transformer, fused with the
 per-head RMSNorm of Q and K and their 3D rotary embedding (the second half of FlashInfer's minimax_h3_bf16_pre_attention).
 
-M = 1024 tokens, K = 5376 input channels, HEADS = 16 heads of D = 128 channels:
+M = 512 tokens, K = 5376 input channels, HEADS = 16 heads of D = 128 channels:
 
     A                     bfloat16 [M, K]             the normalized and modulated activation
     W                     bfloat16 [3 HEADS D, K]     rows of all Q heads, then all K heads, then all V heads
@@ -28,13 +28,13 @@ import numpy as np
 
 from oracle_common import BF16, MIN_NORMAL, bf16_nan, bf16_rne, bf16_ulp, finite, same_bits, to_bf16
 
-M, HEADS, D, K = 1024, 16, 128, 5376
+M, HEADS, D, K = 512, 16, 128, 5376
 GRID = 16
 S = GRID**3
 PAIRS = 48
 EPS = 1e-5
 RELATIVE = 2.0**-17
-TASK_ID = 'video_qkv_projection_bf16_b200_1024_16_128_5376_v1'
+TASK_ID = 'video_qkv_projection_bf16_b200_512_16_128_5376_v1'
 ENTRY = 'video_qkv_projection'
 BUFFERS = (('A', (M, K), 'bfloat16', 'input'), ('W', (3 * HEADS * D, K), 'bfloat16', 'input'),
            ('Q_NORM_W', (D,), 'bfloat16', 'input'), ('K_NORM_W', (D,), 'bfloat16', 'input'),

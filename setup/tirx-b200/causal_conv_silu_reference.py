@@ -1,7 +1,7 @@
 """Independent CPU oracle and cases for a per-channel causal convolution of width 4 with SiLU, over packed sequences
 that continue from a history state: the convolution of a Mamba layer (FlashInfer's causal_conv1d_fn).
 
-N = 32 sequences have up to T = 8192 token rows of C = 4096 channels in all:
+N = 32 sequences have up to T = 16384 token rows of C = 4096 channels in all:
 
     X        bfloat16 [T, C]       rows OFFSETS[n] .. OFFSETS[n+1] - 1 are the tokens of sequence n
     W        float32 [C, 4]        the taps of each channel; W[c, 3] multiplies the current token
@@ -27,11 +27,11 @@ import numpy as np
 
 from oracle_common import BF16, MIN_NORMAL, bf16_nan, bf16_rne, bf16_ulp, finite, same_bits
 
-N, T, C, WIDTH = 32, 8192, 4096, 4
+N, T, C, WIDTH = 32, 16384, 4096, 4
 HISTORY = WIDTH - 1
 ROWS = T + HISTORY * N
 RELATIVE = 2.0**-18
-TASK_ID = 'causal_conv_silu_bf16_b200_32_8192_4096_w4_v1'
+TASK_ID = 'causal_conv_silu_bf16_b200_32_16384_4096_w4_v1'
 ENTRY = 'causal_conv_silu'
 BUFFERS = (('X', (T, C), 'bfloat16', 'input'), ('W', (C, WIDTH), 'float32', 'input'),
            ('BIAS', (C,), 'float32', 'input'), ('OFFSETS', (N + 1,), 'int32', 'input'),
@@ -43,11 +43,11 @@ TOLERANCE = ('outputs: half the bfloat16 spacing + 2^-18 x (|BIAS| + sum |W e|) 
 # Sequences with fewer than SHORT tokens in the case of short ones, and with fewer than MOST in two others.
 SHORT, MOST = 6, 200
 # The timed case (the last): the tokens of each sequence, the same for every seed. They fill X.
-TIMED = (512, 1, 300, 2, 129, 1023, 64, 3, 700, 5, 1, 333, 4, 600, 48, 7,
-         900, 1, 16, 450, 17, 2, 520, 33, 256, 1, 511, 3, 777, 1, 513, 459)
-# The visible case: 8152 tokens, then 40 rows of padding.
-MIXED = (0, 4, 1231, 1, 129, 1023, 64, 3, 700, 0, 0, 333, 2, 600, 48, 7,
-         900, 1, 16, 450, 17, 2, 520, 33, 256, 5, 511, 3, 777, 1, 515, 0)
+TIMED = (1536, 1, 1324, 2, 129, 2047, 64, 3, 1724, 5, 1, 333, 4, 1624, 48, 7,
+         1924, 1, 16, 450, 17, 2, 1544, 33, 256, 1, 511, 3, 1801, 1, 513, 459)
+# The visible case: 16344 tokens, then 40 rows of padding.
+MIXED = (0, 4, 2255, 1, 129, 2047, 64, 3, 1724, 0, 0, 333, 2, 1624, 48, 7,
+         1924, 1, 16, 450, 17, 2, 1544, 33, 256, 5, 1535, 3, 1801, 1, 515, 0)
 CHUNK = 256
 
 

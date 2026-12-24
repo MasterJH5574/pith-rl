@@ -149,10 +149,10 @@
                      ["PAGE_TABLE", [32, 64], "int32"], ["KV_CACHE", [2, 512, 64, 8, 128], "bfloat16"]]
     },
     "causal_conv_silu": {
-      "task_id": "causal_conv_silu_bf16_b200_32_8192_4096_w4_v1",
-      "parameters": [["X", [8192, 4096], "bfloat16"], ["W", [4096, 4], "float32"], ["BIAS", [4096], "float32"],
+      "task_id": "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1",
+      "parameters": [["X", [16384, 4096], "bfloat16"], ["W", [4096, 4], "float32"], ["BIAS", [4096], "float32"],
                      ["OFFSETS", [33], "int32"], ["STATE", [32, 3, 4096], "bfloat16"],
-                     ["OUT", [8288, 4096], "bfloat16"]]
+                     ["OUT", [16480, 4096], "bfloat16"]]
     },
     "attention_residual": {
       "task_id": "attention_residual_bf16_b200_1024_8_7168_v1",
@@ -162,11 +162,11 @@
                      ["OUT", [2, 1024, 7168], "bfloat16"]]
     },
     "video_qkv_projection": {
-      "task_id": "video_qkv_projection_bf16_b200_1024_16_128_5376_v1",
-      "parameters": [["A", [1024, 5376], "bfloat16"], ["W", [6144, 5376], "bfloat16"],
+      "task_id": "video_qkv_projection_bf16_b200_512_16_128_5376_v1",
+      "parameters": [["A", [512, 5376], "bfloat16"], ["W", [6144, 5376], "bfloat16"],
                      ["Q_NORM_W", [128], "bfloat16"], ["K_NORM_W", [128], "bfloat16"],
-                     ["COS_SIN", [4096, 96], "bfloat16"], ["POSITIONS", [1024], "int32"],
-                     ["OUT", [1024, 16, 3, 128], "bfloat16"]]
+                     ["COS_SIN", [4096, 96], "bfloat16"], ["POSITIONS", [512], "int32"],
+                     ["OUT", [512, 16, 3, 128], "bfloat16"]]
     }
   }
 }
