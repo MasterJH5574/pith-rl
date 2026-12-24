@@ -291,6 +291,17 @@
    "calibration_ms": 3.6796,
    "calibration_requests": 18
   },
+  "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": {
+   "baseline_ms": 0.81694,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.48006,
+   "p90_ms": 0.89046,
+   "min_ms": 0.48006,
+   "max_ms": 0.89046,
+   "calibration_ms": 0.81694,
+   "calibration_requests": 9
+  },
   "silu_and_mul_bf16_b200_512_14336_v1": {
    "baseline_ms": 0.065152,
    "baseline_from": "all requests",

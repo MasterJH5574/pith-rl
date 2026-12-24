@@ -316,8 +316,11 @@ Step 4 does not apply. Calibration (step 5486805.1439): nine correct requests, m
 - 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
 
 Rotary embedding with a KV cache append (`rope_kv_append`, `rope_kv_append_bf16_b200_32_8192_8_128_p64_v1`,
-December 23, `cpu_only`): 32 sequences append up to 8192 new BF16 keys and values (8 heads, d 128) to a cache of 512
-pages, in `paged_gqa_decode`'s layout. Step 4 does not apply; step 5 remains.
+active December 24): 32 sequences append up to 8192 new BF16 keys and values (8 heads, d 128) to a cache of 512
+pages, in `paged_gqa_decode`'s layout. Step 4 does not apply. Calibration
+(step 5486805.1440): nine correct requests, median 19.4 µs, PyTorch 0.82 ms; the kernel that rotates backwards was
+rejected. The nine spread over 4.29% (19.2 to 20.0 µs): stable within a process, different between processes.
+Training on it needs the checks to run on its integer inputs (public_case.control_inputs), which find a planted race.
 - The batch mixes decode tokens and prefill chunks: OFFSETS packs the new tokens, POS holds the cached lengths, and a
   page table places them. The last timed case moves 32 MiB in and out. Keys and values are one buffer, since a kernel
   writes one. Queries are left out: they need the same rotation and no placement.

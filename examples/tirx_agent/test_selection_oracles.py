@@ -347,6 +347,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
 
 class RopeKvAppendTests(SelectionContract, unittest.TestCase):
     TASK = 'rope_kv_append'
+    ACTIVE = True
     LENGTHS = ['random', 'random_lengths', 'empty_sequences']
     REJECTED = {
         'cached_length_ignored_by_the_rotation': ({'angle_from': 'token'}, ['random', 'decode_step']),

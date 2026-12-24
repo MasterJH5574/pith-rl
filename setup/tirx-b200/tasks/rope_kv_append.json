@@ -1,6 +1,6 @@
 {
   "name": "rope_kv_append",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Rotary embedding of up to 8192 new BF16 keys (8 heads, d 128) and the append of keys and values to a paged BF16 KV cache [2, 512, 64, 8, 128] in place, at the positions of 32 sequences of different lengths; the rest of the cache stays untouched.",
   "entry": "rope_kv_append",
   "parameters": ["K_NEW", "V_NEW", "ROPE", "OFFSETS", "POS", "PAGE_TABLE", "KV_CACHE"],

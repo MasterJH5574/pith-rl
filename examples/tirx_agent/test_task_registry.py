@@ -393,7 +393,7 @@ class RegistryRefusalTests(unittest.TestCase):
                           'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode', 'gemm_mlp',
                           'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
-                          'mxfp8_gemm', 'nvfp4_gemm', 'moe_routing', 'top_k_top_p'])
+                          'mxfp8_gemm', 'nvfp4_gemm', 'moe_routing', 'top_k_top_p', 'rope_kv_append'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

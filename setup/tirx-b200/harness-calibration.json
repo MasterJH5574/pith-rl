@@ -832,14 +832,23 @@
         "cupti",
         "cupti"
       ]
+    },
+    "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": {
+      "reference_ms": 0.019408,
+      "worker": "rope_kv_append_worker.py",
+      "worker_sha256": "78110eb66586c94140d9a709f0c19d9d1658c32a6d045a8f40be01296d46e264",
+      "reference_sha256": "7ba894df21b2cdbb5f8c486f19c999bf9f0b8bc3594775bcb03990ee51997f53",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": {
-      "worker": "rope_kv_append_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh rope_kv_append (control rl/controls/rope_kv_append.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
