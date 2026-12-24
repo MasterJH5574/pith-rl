@@ -41,7 +41,9 @@ REGISTRY_ENTRIES = {'gemm_worker.py', 'gemm_1024_worker.py', 'gemm_2048_worker.p
                     'moe_routing_worker.py',
                     'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
                     'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
-                    'mxfp8_quantize_t512_d14336_worker.py'}
+                    'mxfp8_quantize_t512_d14336_worker.py', 'nvfp4_quantize_t512_d14336_worker.py',
+                    'paged_gqa_decode_b64_hq32_hkv8_d128_p16_worker.py',
+                    'gqa_window_attention_s8192_hq4_hkv1_d256_w512_worker.py', 'grouped_mxfp8_gemm_worker.py'}
 JUDGE_ENTRIES = REGISTRY_ENTRIES
 JUDGE_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py', 'gemm_2048_reference.py',
                'harness_benchmark_common.py', 'kernel.py',
@@ -62,7 +64,9 @@ JUDGE_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py', 
                'moe_routing_reference.py',
                'gemm_mlp_m128_n14336_k4096_reference.py', 'gemv_decode_m16_n4096_k14336_reference.py',
                'silu_and_mul_t512_d14336_reference.py', 'add_rmsnorm_t768_d7168_reference.py',
-               'mxfp8_quantize_t512_d14336_reference.py'} | REGISTRY_ENTRIES
+               'mxfp8_quantize_t512_d14336_reference.py', 'nvfp4_quantize_t512_d14336_reference.py',
+               'paged_gqa_decode_b64_hq32_hkv8_d128_p16_reference.py',
+               'gqa_window_attention_s8192_hq4_hkv1_d256_w512_reference.py', 'grouped_mxfp8_gemm_reference.py'} | REGISTRY_ENTRIES
 # What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
 JUDGE_ARTIFACTS = ('prepare.json', 'candidate.so')
 JUDGE_ARTIFACT_LIMIT = 64 * 1024**2

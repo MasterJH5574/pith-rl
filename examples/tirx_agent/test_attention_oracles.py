@@ -214,6 +214,19 @@ class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
                 'full_causal': ({'window': 8192}, ['oldest_key_dominates', 'random_peaked'])}
 
 
+class GqaWindowAttentionD256Tests(GqaWindowAttentionTests):
+    SHAPE = 's8192_hq4_hkv1_d256_w512'
+    # One key/value head leaves no head mapping to get wrong, and 1/sqrt(256) is exact in BF16.
+    REJECTED = {**{k: v for k, v in PrefillContract.REJECTED.items() if k not in ('kv_head_modulo', 'bf16_scaled_q')},
+                'window_one_longer': ({'window': 513}, ['oldest_key_dominates']),
+                'window_one_shorter': ({'window': 511}, ['oldest_key_dominates']),
+                'window_of_256': ({'window': 256}, ['oldest_key_dominates', 'random']),
+                'left_keys_in_max': ({'max_leak': lambda r, j: (j < r - 511) & (j >= r - 517)},
+                                     ['outside_window_key_spikes']),
+                'scale_of_d128': ({'scale': 128 ** -0.5}, None),
+                'full_causal': ({'window': 8192}, ['oldest_key_dominates', 'random_peaked'])}
+
+
 class GqaCausalPrefillTests(PrefillContract, unittest.TestCase):
     TASK = 'gqa_causal_prefill'
     ACTIVE = True
@@ -318,21 +331,24 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
             timed.append(inputs)
         for name in ('Q', 'PAGE_TABLE'):
             self.assertFalse(np.array_equal(timed[0][name], timed[1][name]), name)
-        # The mid-quantiles of the random draw, at its token total.
+        self.assertEqual(sorted(o.TIMED_LENGTHS), np.floor(self.timed_quantiles()).astype(int).tolist())
+
+    def timed_quantiles(self):
+        """The mid-quantiles of the random draw, at its token total."""
+        o = self.oracle
         excess = o.TOKENS - 64 * o.B - o.MIN_LEN * o.B
-        quantiles = o.MIN_LEN + (np.arange(o.B) + 0.5) / o.B * 2 * excess / o.B
-        self.assertEqual(sorted(o.TIMED_LENGTHS), np.floor(quantiles).astype(int).tolist())
+        return o.MIN_LEN + (np.arange(o.B) + 0.5) / o.B * 2 * excess / o.B
 
     def test_layout_contract_is_enforced(self):
         o = self.oracle
         name, good = next(iter(o.cases(0)))
         broken = {
-            'too_short': lambda x: x['KV_LEN'].__setitem__(0, 255),
-            'too_long': lambda x: x['KV_LEN'].__setitem__(0, 4097),
+            'too_short': lambda x: x['KV_LEN'].__setitem__(0, o.MIN_LEN - 1),
+            'too_long': lambda x: x['KV_LEN'].__setitem__(0, o.MAX_LEN + 1),
             'repeated_page': lambda x: x['PAGE_TABLE'].__setitem__((1, 0), x['PAGE_TABLE'][0, 0]),
             'page_out_of_range': lambda x: x['PAGE_TABLE'].__setitem__((0, 0), o.P),
             'unused_slot_set': lambda x: x['PAGE_TABLE'].__setitem__((0, o.MAXP - 1), 0)
-            if x['KV_LEN'][0] <= (o.MAXP - 1) * o.PAGE else x['KV_LEN'].__setitem__(0, 255),
+            if x['KV_LEN'][0] <= (o.MAXP - 1) * o.PAGE else x['KV_LEN'].__setitem__(0, o.MIN_LEN - 1),
         }
         for label, change in broken.items():
             inputs = {k: v.copy() for k, v in good.items()}
@@ -546,6 +562,18 @@ class MlaDecodeTests(AttentionContract, unittest.TestCase):
             inputs[buffer][index] = value
             with self.subTest(contract=label), self.assertRaises(ValueError):
                 o.reference(inputs)
+
+
+class PagedGqaDecodeB64Tests(PagedGqaDecodeTests):
+    SHAPE = 'b64_hq32_hkv8_d128_p16'
+    # 1/sqrt(128) is no power of two, so a BF16 Q * scale is rounded and refused, as in the prefill tasks.
+    REJECTED = {**PagedGqaDecodeTests.REJECTED, 'bf16_scaled_q': ({'bf16_scaled_q': True}, None),
+                'scale_of_d256': ({'scale': 1 / 16}, None)}
+
+    def timed_quantiles(self):
+        o = self.oracle
+        extra = o.MIN_LEN * (o.MAX_LEN / o.MIN_LEN) ** ((np.arange(o.B) + 0.5) / o.B) - o.MIN_LEN
+        return o.MIN_LEN + extra * min(1.0, (o.TOKENS - o.PAGE * o.B - o.MIN_LEN * o.B) / extra.sum())
 
 
 if __name__ == '__main__':

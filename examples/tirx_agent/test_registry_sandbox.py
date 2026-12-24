@@ -224,7 +224,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         self.assertEqual(steered, {'gdn_prefill': ['CU_SEQLENS'], 'kda_prefill': ['CU_SEQLENS'],
                                    'grouped_gemm': ['M_INDPTR'], 'grouped_fp8_gemm': ['M_INDICES'],
                                    'paged_gqa_decode': ['PAGE_TABLE', 'KV_LEN'],
-                                   'gqa_varlen_prefill': ['CU_SEQLENS'], 'mla_decode': ['PAGE_TABLE', 'KV_LEN']})
+                                   'gqa_varlen_prefill': ['CU_SEQLENS'], 'mla_decode': ['PAGE_TABLE', 'KV_LEN'],
+                                   'grouped_mxfp8_gemm': ['M_INDPTR'], 'top_k_top_p': ['TOP_K']})
 
     def test_a_short_run_settles_only_a_kernel_without_an_error(self):
         for task in ('gdn_prefill', 'kda_prefill'):
@@ -903,6 +904,7 @@ class ClusterScriptTests(unittest.TestCase):
         files = driver.oracle_files()
         self.assertEqual(set(files), {'task_worker.py', 'oracle_common.py', 'quant_formats.py',
                                       'mxfp8_reference.py', 'nvfp4_reference.py',
-                                      'mxfp8_quantize_t512_d14336_reference.py'})
+                                      'mxfp8_quantize_t512_d14336_reference.py',
+                                      'nvfp4_quantize_t512_d14336_reference.py'})
         instructions = json.dumps(driver.program(files).instructions)
         self.assertIn('crosscheck', instructions)
