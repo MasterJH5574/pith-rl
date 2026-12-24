@@ -17,6 +17,7 @@ export PATH="$HOME/.local/bin:$PATH"
 : "${CUDA_VISIBLE_DEVICES:?Slurm must assign eight GPUs}"
 label=${1:?Provide a label}; shift
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+python3 setup/tirx-b200/rl/check_prompt_data.py "$@"
 source setup/tirx-b200/rl/launch_env.sh "$PWD/workspace/rollout-bench/$SLURM_JOB_ID.$SLURM_STEP_ID-$label"
 export TIRX_SANDBOX_SLOTS=${TIRX_SANDBOX_SLOTS:-24}
 # The tee outlives Slurm's SIGTERM: without a reader, bash died of SIGPIPE before its exit trap published anything.

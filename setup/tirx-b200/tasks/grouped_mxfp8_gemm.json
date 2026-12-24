@@ -1,6 +1,6 @@
 {
   "name": "grouped_mxfp8_gemm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "MXFP8 grouped (segment) GEMM: E4M3 A [2048, 7168] split into 4 variable-size row segments by M_INDPTR, each times its group's E4M3 weight B[g] [2048, 7168], with UE8M0 scale codes per row and 32 K in plain row-major order, BF16 out.",
   "entry": "grouped_mxfp8_gemm",
   "parameters": ["A", "SFA", "B", "SFB", "M_INDPTR", "D"],
@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "grouped_mxfp8_gemm", "docs": "GROUPED_MXFP8_GEMM.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "grouped_mxfp8_gemm_reference.numsim_case (random_groups), assessed by grouped_mxfp8_gemm_reference.assess"
+    "numsim": "grouped_mxfp8_gemm_reference.numsim_case (mixed), assessed by grouped_mxfp8_gemm_reference.assess"
   },
   "oracle": {
     "module": "grouped_mxfp8_gemm_reference.py",

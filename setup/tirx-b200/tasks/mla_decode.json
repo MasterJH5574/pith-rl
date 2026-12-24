@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "mla_decode", "docs": "MLA_DECODE.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "mla_decode_reference.numsim_case (random), assessed by mla_decode_reference.assess"
+    "numsim": "mla_decode_reference.numsim_case (mixed), assessed by mla_decode_reference.assess"
   },
   "oracle": {
     "module": "mla_decode_reference.py",

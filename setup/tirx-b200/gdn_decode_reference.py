@@ -32,7 +32,7 @@ Cases contain finite inputs without subnormals; state values are finite.
 """
 import numpy as np
 
-from oracle_common import BF16, MIN_NORMAL, finite, same_bits
+from oracle_common import BF16, MIN_NORMAL, finite, mixed_gated_delta, same_bits
 
 N, H, D = 32, 16, 128
 ROW = D + 4
@@ -166,8 +166,10 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the first (realistic random) case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). The random case with rows of extreme q, k, a and b
+    (oracle_common.mixed_gated_delta)."""
+    return 'mixed', mixed_gated_delta(_case(np.random.default_rng(0)))
 
 
 def assess(before, after, expected):

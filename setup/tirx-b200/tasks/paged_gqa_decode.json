@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "paged_gqa_decode", "docs": "PAGED_GQA_DECODE.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "paged_gqa_decode_reference.numsim_case (random), assessed by paged_gqa_decode_reference.assess"
+    "numsim": "paged_gqa_decode_reference.numsim_case (mixed), assessed by paged_gqa_decode_reference.assess"
   },
   "oracle": {
     "module": "paged_gqa_decode_reference.py",
@@ -61,7 +61,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "paged_gqa_decode_b64_hq32_hkv8_d128_p16_reference.numsim_case (random), assessed by paged_gqa_decode_b64_hq32_hkv8_d128_p16_reference.assess"
+        "numsim": "paged_gqa_decode_b64_hq32_hkv8_d128_p16_reference.numsim_case (mixed), assessed by paged_gqa_decode_b64_hq32_hkv8_d128_p16_reference.assess"
       }
     }
   },

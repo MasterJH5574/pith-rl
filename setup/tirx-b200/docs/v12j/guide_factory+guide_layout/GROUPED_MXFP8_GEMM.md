@@ -69,7 +69,7 @@ names the running step and the file holds the finished ones. For an API or layou
 kernel, `--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim) check the file's
 kernel NAME, whatever its parameters, not the submission. A passing probe is CPU evidence only.
 
-`numsim` is a test you can use: it runs one random unequal-groups case; GPU evaluation independently
+`numsim` is a test you can use: it runs one mixed unequal-groups case; GPU evaluation independently
 tests random, extreme, boundary and changed inputs. A defect that a CPU check proves fails the kernel;
 when evaluate's check does not finish, the GPU tests still run, but a kernel that passes them is not
 scored. The numerical tolerance is the one your task prompt states, against an independent float64 CPU

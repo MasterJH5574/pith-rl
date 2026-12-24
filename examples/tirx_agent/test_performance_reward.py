@@ -218,7 +218,7 @@ class BaselineTests(unittest.TestCase):
                     timing_backends=backends if timed else backends[:3],**({'baseline_ms':.05} if timed else {}))
 
     def test_the_score_is_the_same_with_and_without_a_baseline(self):
-        for task in ('gemm_bf16_b200_open_nt_128_stable_harness_v12','silu_and_mul_bf16_b200_768_8192_v4'):
+        for task in ('gemm_bf16_b200_open_nt_128_stable_harness_v12','top_k_top_p_fp32_b200_64_32000_v1'):
             old,new=self.report(task,True),self.report(task,False)
             self.assertEqual(score_evaluation(task,SHA,old),score_evaluation(task,SHA,new))
             for wrong in (dict(old,timing_backends=new['timing_backends']),dict(new,timing_backends=old['timing_backends']),
@@ -237,10 +237,6 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(shapes-set(stored['tasks']),set())
         script=self.baseline_script()
         self.assertEqual(stored['source'],script.SOURCE)
-        self.assertEqual({task:entry['baseline_ms'] for task,entry in stored['tasks'].items()
-                          if entry['baseline_from']=='calibration'},
-                         {'gdn_decode_fp32_b200_32_16_128_v2':.42086,'gdn_verify_fp32_b200_16_4_16_128_v2':.75774,
-                          'gdn_prefill_fp32_b200_3_4096_16_128_v2':276.56,'kda_decode_fp32_b200_32_16_128_v2':.42158})
         for task,entry in stored['tasks'].items():
             self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['p90_ms']<=entry['max_ms'])
             if task in script.FROM_CALIBRATION:  # may be below p10: most requests ran on a loaded host
@@ -251,8 +247,8 @@ class BaselineTests(unittest.TestCase):
                 self.assertTrue(entry['p10_ms']<=entry['baseline_ms']<=entry['p90_ms'])
 
     def test_the_stored_times_never_change_a_score(self):
-        for task in ('gdn_decode_fp32_b200_32_16_128_v2','gdn_verify_fp32_b200_16_4_16_128_v2',
-                     'gdn_prefill_fp32_b200_3_4096_16_128_v2','kda_decode_fp32_b200_32_16_128_v2'):
+        for task in ('top_k_top_p_fp32_b200_64_32000_v1','mla_decode_bf16_b200_16_128_512_64_p64_v1',
+                     'gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1','rope_kv_append_bf16_b200_32_8192_8_128_p64_v1'):
             report=self.report(task,False)
             score=score_evaluation(task,SHA,report)
             self.assertNotIn('baseline_ms',report)
@@ -269,7 +265,7 @@ class BaselineTests(unittest.TestCase):
 
     def test_the_stored_times_count_each_request_once(self):
         script=self.baseline_script()
-        task='silu_and_mul_bf16_b200_768_8192_v4';good=self.report(task,True)
+        task='top_k_top_p_fp32_b200_64_32000_v1';good=self.report(task,True)
         with tempfile.TemporaryDirectory() as root:
             def write(name,content):
                 (Path(root)/name).parent.mkdir(parents=True,exist_ok=True);(Path(root)/name).write_text(json.dumps(content))

@@ -12,7 +12,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
+    "numsim": "silu_mul_reference.numsim_case (mixed), assessed by silu_mul_reference.assess"
   },
   "oracle": {
     "module": "silu_mul_reference.py",
@@ -65,7 +65,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "silu_and_mul_t512_d14336_reference.numsim_case (distinct_halves), assessed by silu_and_mul_t512_d14336_reference.assess"
+        "numsim": "silu_and_mul_t512_d14336_reference.numsim_case (mixed), assessed by silu_and_mul_t512_d14336_reference.assess"
       }
     }
   },

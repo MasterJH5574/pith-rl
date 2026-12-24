@@ -223,6 +223,22 @@ class RegistryRefusalTests(unittest.TestCase):
             score = performance_reward.score_evaluation(task_id, 'x', report)
             self.assertAlmostEqual(score['reward'], math.log(2))
 
+    def test_the_reference_is_the_faster_of_control_and_pytorch(self):
+        self.assertEqual(task_registry.reference_time(.03, .05), {'reference_ms': .03, 'reference_from': 'control'})
+        self.assertEqual(task_registry.reference_time(.6, .03), {'reference_ms': .03, 'reference_from': 'pytorch'})
+        for times in ((.03, None), (None, .03), (.03, 0), (.03, float('nan')), (True, .03)):
+            with self.assertRaises(ValueError):
+                task_registry.reference_time(*times)
+        task_id, check = generate.TASK_IDS['gemv_decode'], task_registry.checked_reference
+        both = {'control_ms': .6, 'pytorch_ms': .03}
+        self.assertEqual(check(task_id, {**both, 'reference_ms': .03, 'reference_from': 'pytorch'}), .03)
+        for entry in ({'reference_ms': .6}, {'reference_ms': .6, 'reference_from': 'control', 'control_ms': .6},
+                      {'reference_ms': .03, 'reference_from': 'pytorch', 'pytorch_ms': .03},
+                      {**both, 'reference_ms': .6, 'reference_from': 'control'}, {**both, 'reference_ms': .03}):
+            with self.subTest(entry=entry), self.assertRaisesRegex(UncalibratedTask, task_id):
+                check(task_id, entry)
+        self.assertEqual(check('a_retired_id_v1', {'reference_ms': .6}), .6)
+
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
         task_id = 'example_task_v1'
@@ -371,7 +387,7 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_a_held_task_runs_but_is_in_no_training_rows(self):
         hold = task_registry.training_hold()
-        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p'})
+        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm'})
         for path in [ROOT / 'setup/tirx-b200/rl/tasks.jsonl', *(ROOT / 'setup/tirx-b200/rl/data').glob('*/tasks.jsonl')]:
             with self.subTest(file=str(path)):
                 rows = [json.loads(line)['metadata']['task'] for line in path.read_text().splitlines()]
@@ -401,12 +417,12 @@ class RegistryRefusalTests(unittest.TestCase):
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         self.assertEqual(list(task_registry.tasks()), index['tasks'])
         self.assertEqual(list(task_registry.tasks('active')),
-                         ['silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize', 'gdn_decode', 'grouped_fp8_gemm',
+                         ['gemm', 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize', 'gdn_decode', 'grouped_fp8_gemm',
                           'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode', 'gemm_mlp',
                           'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
                           'mxfp8_gemm', 'nvfp4_gemm', 'gqa_varlen_prefill', 'mla_decode', 'moe_routing',
-                          'top_k_top_p', 'rope_kv_append'])
+                          'top_k_top_p', 'grouped_mxfp8_gemm', 'rope_kv_append'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

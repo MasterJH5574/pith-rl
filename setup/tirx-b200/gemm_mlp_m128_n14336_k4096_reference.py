@@ -136,8 +136,22 @@ def bf16_gemm_cases(seed, M, N, K):
     yield 'cancellation', cancellation
 
 
+def mixed_case(M, N, K):
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Normal operands; a quarter of the rows holds small integers,
+    whose sums are exact in FP32, and in another quarter +-256 cancels."""
+    rng = np.random.default_rng(0)
+    a, b = rng.normal(size=(M, K)), rng.normal(size=(N, K))
+    for x in (a, b):
+        x[1::4] = rng.integers(-4, 5, size=x[1::4].shape)
+    a[2::4, 0] = a[2::4, -1] = 1
+    b[2::4] /= 16
+    b[2::4, 0], b[2::4, -1] = 256, -256
+    return _case(a, b)
+
+
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random_1')
+    return 'mixed', mixed_case(M, N, K)
 
 
 def torch_reference(A, B, C):

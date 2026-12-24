@@ -12,6 +12,8 @@ import json,sys; d=json.load(open('$executor'))
 print(d['image_path'], d['tasks']['gemm']['source_image'].removeprefix('sha256:'))")
 export ENROOT_DATA_PATH="/tmp/pith-rl-tirx-rootfs-$UID-${SLURM_JOB_ID:?}"
 export ENROOT_RUNTIME_PATH="/tmp/pith-rl-tirx-rootfs-run-$UID-$SLURM_JOB_ID-${SLURM_STEP_ID:?}"
+# enroot creates its cache directory at every call, by default in the home directory, which can be full.
+export ENROOT_CACHE_PATH="$ENROOT_RUNTIME_PATH/cache"
 export ENROOT_MAX_PROCESSORS=${SLURM_CPUS_PER_TASK:-4}
 mkdir -p "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH"
 name="validated-${digest:0:12}"

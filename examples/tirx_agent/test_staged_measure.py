@@ -80,8 +80,11 @@ class Executable:
 '''
 STUB_TIMING = r'''
 """Stub of gpu_timing: three repeats of three warmup calls; fixed samples."""
-TIMER_ID = 'tirx-harness-0.1.3-time-fn-v1'
+TIMER_ID = 'tirx-harness-0.1.3-time-fn-copies-v2'
 BACKENDS = []
+class Copies(tuple):
+    def __new__(cls, args, *, number=50, repeat=3):
+        return super().__new__(cls, args)
 def samples_ms(function, args, *, number=50, repeat=3):
     samples = []
     for index in range(repeat):
@@ -190,7 +193,7 @@ def prepared_identity(kernel):
     import hashlib
     return {'identity': {'task_id': None, 'sha256': hashlib.sha256(kernel.encode()).hexdigest(),
                          'compiled': True, 'numerically_correct': None, 'correct': False, 'eligible': False,
-                         'timer_id': 'tirx-harness-0.1.3-time-fn-v1', 'compiler_version': FAKE_VERSION,
+                         'timer_id': 'tirx-harness-0.1.3-time-fn-copies-v2', 'compiler_version': FAKE_VERSION,
                          'arch': 'sm_100a'},
             'target': {'kind': 'cuda', 'arch': 'sm_100a'}}
 
@@ -336,7 +339,7 @@ class TimingOnlyTests(unittest.TestCase):
         self.assertEqual(only['marks']['launcher']['staged']['cases'], 1)
         self.assertEqual([name for name, _ in only['marks']['phases']],
                          ['go', 'bridge_ready', 'loaded', 'buffers_ready', 'copied_in', 'launched', 'copied_out',
-                          'timing', 'candidate_timed', 'printed'])
+                          'timing', 'copies_ready', 'candidate_timed', 'printed'])
 
     def test_it_is_timed_on_the_buffers_a_full_measure_ends_with(self):
         # The kernel's inputs at its last call, the same call in both kinds of measure: the last case's.
@@ -415,7 +418,7 @@ class PhaseMarksTest(unittest.TestCase):
         self.assertEqual([name for name, _ in marks['phases']],
                          ['go', 'bridge_ready', 'loaded', 'buffers_ready',
                           *(name for i in range(cases) for name in (f'case {i + 1}', *each)),
-                          'timing', 'candidate_timed', 'printed'])
+                          'timing', 'copies_ready', 'candidate_timed', 'printed'])
         times = [at for _, at in marks['phases']]
         self.assertEqual(times, sorted(times))
         self.assertLessEqual(marks['go'] - 0.001, times[0])

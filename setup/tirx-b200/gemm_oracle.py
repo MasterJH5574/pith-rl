@@ -90,7 +90,15 @@ def oracle(size, task_id):
                 'max_error_ratio': float(np.max(finite_delta / allowed)), 'first_failure': first}
 
     def numsim_case():
-        return next((name, inputs) for name, inputs in cases(0) if name == 'permutation')
+        """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+        mistakes (examples/tirx_agent, assert_rejected). Normal operands; in a quarter of the rows +-256
+        cancels."""
+        rng = np.random.default_rng(0)
+        a, b = rng.normal(size=shape), rng.normal(size=shape)
+        a[2::4, 0] = a[2::4, -1] = 1
+        b[2::4] /= 16
+        b[2::4, 0], b[2::4, -1] = 256, -256
+        return 'mixed', _case(a, b)
 
     def torch_reference(A, B, C):
         """Torch FP32 matmul: the baseline and a cross-check."""

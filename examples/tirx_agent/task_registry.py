@@ -330,6 +330,34 @@ def find_task_id(task_id):
     return None
 
 
+def reference_time(control_ms, pytorch_ms):
+    """The reference of the from-scratch reward: the faster of our control kernel and PyTorch, and which one it is."""
+    for name, value in (('control', control_ms), ('PyTorch', pytorch_ms)):
+        if not _positive(value):
+            raise ValueError(f'no {name} time: {value!r}')
+    return {'reference_ms': min(control_ms, pytorch_ms),
+            'reference_from': 'control' if control_ms <= pytorch_ms else 'pytorch'}
+
+
+def checked_reference(task_id, entry):
+    """The reference_ms of a calibration entry. A registry task needs both recorded times (control_ms, pytorch_ms), and
+    the reference that reference_time makes of them; an entry of a retired task ID has its one time only."""
+    if find_task_id(task_id) is not None or 'control_ms' in entry or 'pytorch_ms' in entry:
+        try:
+            expected = reference_time(entry.get('control_ms'), entry.get('pytorch_ms'))
+        except ValueError as error:
+            raise UncalibratedTask(f'{task_id} has no usable B200 reference time: {error}') from error
+        if any(entry.get(key) != value for key, value in expected.items()):
+            raise UncalibratedTask(f'{task_id} has another reference than its recorded times give, {expected}')
+    if not _positive(entry.get('reference_ms')):
+        raise UncalibratedTask(f"{task_id} has an invalid B200 reference time {entry.get('reference_ms')!r}")
+    return entry['reference_ms']
+
+
+def _positive(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
 def calibration(task_id):
     """The B200 harness calibration entry of a task_id; UncalibratedTask for none or a placeholder."""
     data = json.loads(HARNESS_CALIBRATION.read_text())
@@ -338,9 +366,7 @@ def calibration(task_id):
         pending = data.get('pending', {}).get(task_id)
         detail = f": {pending['todo']}" if pending else ''
         raise UncalibratedTask(f'{task_id} has no measured B200 reference time{detail}')
-    reference = entry.get('reference_ms')
-    if not isinstance(reference, (int, float)) or isinstance(reference, bool) or not math.isfinite(reference) or reference <= 0:
-        raise UncalibratedTask(f'{task_id} has an invalid B200 reference time {reference!r}')
+    checked_reference(task_id, entry)
     return entry
 
 

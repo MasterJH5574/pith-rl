@@ -12,7 +12,14 @@ export TIRX_RUN_LOCAL="/tmp/tirx-run-$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_RL_OUTPUT="$TIRX_RUN_LOCAL/output"
 # Short: Ray's AF_UNIX socket paths under its session directory must stay within 107 bytes.
 export TIRX_RAY_TEMP="$TIRX_RUN_LOCAL/ray"
-mkdir -p "$TIRX_RL_OUTPUT" "$TIRX_RAY_TEMP"
+# The home directory is on shared storage too: when it filled, `uv run` failed on ~/.cache/uv before the run
+# began. Tools on this node keep their caches here instead (enroot creates its cache directory at every call);
+# the container has its own (megatron_env.sh). Explicit names win over ones the launching shell exports.
+export XDG_CACHE_HOME="$TIRX_RUN_LOCAL/cache"
+export UV_CACHE_DIR="$XDG_CACHE_HOME/uv" PIP_CACHE_DIR="$XDG_CACHE_HOME/pip" HF_HOME="$XDG_CACHE_HOME/huggingface"
+export TORCH_HOME="$XDG_CACHE_HOME/torch" TRITON_CACHE_DIR="$XDG_CACHE_HOME/triton" CUDA_CACHE_PATH="$XDG_CACHE_HOME/nv"
+export ENROOT_CACHE_PATH="$XDG_CACHE_HOME/enroot" WANDB_CACHE_DIR="$XDG_CACHE_HOME/wandb"
+mkdir -p "$TIRX_RL_OUTPUT" "$TIRX_RAY_TEMP" "$XDG_CACHE_HOME"
 TIRX_NODE_LOCAL_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 # A cancelled run leaves its sandbox steps running: Slurm kills their srun clients with this step,

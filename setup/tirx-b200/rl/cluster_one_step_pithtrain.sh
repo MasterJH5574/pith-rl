@@ -41,6 +41,10 @@ export TIRX_CONTEXT_REPLAY_RESULT=$(readlink -f "${1:?Supply a passed PithTrain 
 export TIRX_PITHTRAIN_LOAD=$(readlink -f "${2:?Supply the step-0 DCP root (holding torch-dcp/)}")
 node=${SLURM_NODEID:?}
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+# The data of the script node 0 runs: only the asynchronous run reads TIRX_PROMPT_DATA.
+prompt_data=setup/tirx-b200/rl/gemm.jsonl
+[[ ${TIRX_RUN_SCRIPT:-} != run_async_pithtrain.sh ]] || prompt_data=${TIRX_PROMPT_DATA:-$prompt_data}
+python3 setup/tirx-b200/rl/check_prompt_data.py --prompt-data "$prompt_data"
 export TIRX_RUN_SCRIPT=${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}
 source setup/tirx-b200/rl/launch_env.sh \
   "$PWD/${TIRX_RESULTS_ROOT:-workspace/one-step-pithtrain}/$SLURM_JOB_ID.$SLURM_STEP_ID"

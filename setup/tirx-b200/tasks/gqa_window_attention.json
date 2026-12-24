@@ -8,7 +8,7 @@
   "sandbox": {"image": "gemm", "tirx_task": "gqa_window_attention", "docs": "GQA_WINDOW_ATTENTION.md"},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gqa_window_attention_reference.numsim_case (random), assessed by gqa_window_attention_reference.assess"
+    "numsim": "gqa_window_attention_reference.numsim_case (mixed), assessed by gqa_window_attention_reference.assess"
   },
   "oracle": {
     "module": "gqa_window_attention_reference.py",
@@ -62,7 +62,7 @@
           "synccheck",
           "racecheck"
         ],
-        "numsim": "gqa_window_attention_s8192_hq4_hkv1_d256_w512_reference.numsim_case (random), assessed by gqa_window_attention_s8192_hq4_hkv1_d256_w512_reference.assess"
+        "numsim": "gqa_window_attention_s8192_hq4_hkv1_d256_w512_reference.numsim_case (mixed), assessed by gqa_window_attention_s8192_hq4_hkv1_d256_w512_reference.assess"
       }
     }
   },

@@ -1,6 +1,6 @@
 {
   "name": "gemm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "BF16 C = A @ B.T with row-major A (M,K), B (N,K), C (M,N) and FP32 accumulation.",
   "entry": "gemm",
   "parameters": ["A", "B", "C"],
@@ -13,7 +13,7 @@
     ]},
   "cpu_gate": {
     "checks": ["synccheck", "racecheck"],
-    "numsim": "gemm_reference.numsim_case (permutation), assessed by gemm_reference.assess"
+    "numsim": "gemm_reference.numsim_case (mixed), assessed by gemm_reference.assess"
   },
   "oracle": {
     "module": "gemm_reference.py",
@@ -37,7 +37,7 @@
       "docs": "GEMM_1024.md",
       "cpu_gate": {
         "checks": ["synccheck", "racecheck"],
-        "numsim": "gemm_1024_reference.numsim_case (permutation), assessed by gemm_1024_reference.assess"
+        "numsim": "gemm_1024_reference.numsim_case (mixed), assessed by gemm_1024_reference.assess"
       },
       "oracle": {
         "module": "gemm_1024_reference.py",
@@ -55,7 +55,7 @@
       "docs": "GEMM_2048.md",
       "cpu_gate": {
         "checks": ["synccheck", "racecheck"],
-        "numsim": "gemm_2048_reference.numsim_case (permutation), assessed by gemm_2048_reference.assess"
+        "numsim": "gemm_2048_reference.numsim_case (mixed), assessed by gemm_2048_reference.assess"
       },
       "oracle": {
         "module": "gemm_2048_reference.py",

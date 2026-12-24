@@ -56,10 +56,26 @@ class OracleContract:
         cls.spec = cls.shape.oracle
 
     def kernel_result(self, run, seed=0):
-        return worker.check_cases(self.oracle, seed, run, 'cpu')
+        """The judge's verdict; a kernel it accepts must pass the NumSim case too."""
+        result = worker.check_cases(self.oracle, seed, run, 'cpu')
+        if result[1] is None:
+            self.assertTrue(self.numsim_check(run)['ok'], 'the NumSim case fails a kernel that grading accepts')
+        return result
 
-    def assert_rejected(self, run, cases=None, seed=0):
-        """`run` fails some case (or each of `cases`, checked one at a time)."""
+    def numsim_check(self, run):
+        """The verdict on `run` of the NumSim case, the only one a kernel's author can run."""
+        if 'numsim' not in type(self).__dict__:
+            inputs = self.oracle.numsim_case()[1]
+            expected = self.oracle.reference(inputs)
+            type(self).numsim = worker.initial_state(self.oracle, inputs, expected), expected
+        state, expected = self.numsim
+        return self.oracle.assess(state, run({k: v.copy() for k, v in state.items()}), expected)
+
+    def assert_rejected(self, run, cases=None, seed=0, numsim=True):
+        """`run` fails some case (or each of `cases`, checked one at a time), and the NumSim case: a kernel that passes
+        there must not fail in grading. numsim=False: a mistake that case cannot show."""
+        if numsim:
+            self.assertFalse(self.numsim_check(run)['ok'], 'the NumSim case passes a kernel that grading rejects')
         for name, inputs in self.oracle.cases(seed):
             if cases is not None and name not in cases:
                 continue
@@ -156,12 +172,17 @@ class OracleContract:
     def test_untouched_outputs_never_pass(self):
         self.assert_rejected(lambda state: state, cases=self.spec['cases'])
 
-    def test_numsim_case_is_one_of_the_cases(self):
+    def test_numsim_case_is_fixed_well_formed_and_named(self):
+        """It need not be one of the graded cases: none of them alone fails every usual mistake (assert_rejected)."""
         name, inputs = self.oracle.numsim_case()
-        self.assertIn(name, self.spec['cases'])
-        reference = dict(self.oracle.cases(0))[name]
+        self.assertIn(f'numsim_case ({name})', self.shape.cpu_gate['numsim'])
+        guide = (BASE / 'docs' / self.shape.docs).read_text()
+        self.assertRegex(guide, f'it runs one {name.replace("_", "[- ]")} (unequal-groups )?case;')
+        again = self.oracle.numsim_case()[1]
+        specs = {buffer: (shape, dtype) for buffer, shape, dtype, role in self.oracle.BUFFERS if role != 'output'}
+        self.assertEqual({b: (x.shape, str(x.dtype)) for b, x in inputs.items()}, specs)
         for buffer, value in inputs.items():
-            self.assertTrue(np.array_equal(value.view(np.uint8), reference[buffer].view(np.uint8)))
+            self.assertEqual(value.tobytes(), again[buffer].tobytes())
 
     def test_non_finite_inputs_are_outside_the_contract(self):
         name, inputs = next(iter(self.oracle.cases(0)))
@@ -220,6 +241,8 @@ class SiluAndMulTests(OracleContract, unittest.TestCase):
             'swapped_halves': lambda a, b: b * sigmoid(b) * a,
             'sigmoid_only': lambda a, b: sigmoid(a) * b,
             'tanh_gelu': lambda a, b: 0.5 * a * (1 + np.tanh(0.7978845608 * (a + 0.044715 * a**3))) * b,
+            'zero_below_-20': lambda a, b: np.where(a < -20, 0, a * sigmoid(a)) * b,
+            'products_within_fp16': lambda a, b: np.clip(a * sigmoid(a) * b, -65504, 65504),
             'bf16_gate_product': lambda a, b: (a * sigmoid(a)).astype(BF16).astype('float32') * b.astype(BF16).astype('float32') * (1 + 2.0**-6),
         }
         for name, function in wrong.items():
@@ -332,6 +355,9 @@ class AddRmsnormTests(OracleContract, unittest.TestCase):
             'w_not_one_plus_w': lambda x, r, w, xr: (self.normalize(x + r, w - 1), x + r),
             'eps_outside_root': lambda x, r, w, xr: ((x + r) / (np.sqrt(np.mean((x + r)**2, axis=-1, keepdims=True)) + 1e-6) * (1 + w), x + r),
             'eps_1e-5': lambda x, r, w, xr: (self.normalize(x + r, w, 1e-5), x + r),
+            'eps_1e-8': lambda x, r, w, xr: (self.normalize(x + r, w, 1e-8), x + r),
+            'no_eps': lambda x, r, w, xr: (self.normalize(x + r, w, 0), x + r),
+            'fp16_squares': lambda x, r, w, xr: ((x + r) / np.sqrt(np.mean(((x + r).astype('float16')**2).astype('float32'), axis=-1, keepdims=True) + 1e-6) * (1 + w), x + r),
             'normalize_x_not_sum': lambda x, r, w, xr: (self.normalize(x, w), x + r),
             'residual_unchanged': lambda x, r, w, xr: (self.normalize(x + r, w), r),
         }
@@ -535,6 +561,8 @@ class Mxfp8Tests(OracleContract, unittest.TestCase):
         wrong = {
             'ocp_floor_scale': lambda x, s: mxfp8_numpy(x, scale_rule='ocp_floor'),
             'nearest_power_scale': lambda x, s: mxfp8_numpy(x, scale_rule='round'),
+            'nan_codes_in_zero_blocks': lambda x, s: (lambda c, sc: (np.where((sc == 0).repeat(32, axis=1), 0x7F, c), sc))(*mxfp8_numpy(x)),
+            'least_scale_1': lambda x, s: (lambda c, sc: (c, np.maximum(sc, 1)))(*mxfp8_numpy(x)),
             'truncating_e4m3': lambda x, s: mxfp8_numpy(x, rounding='trunc'),
             'scale_off_by_one': lambda x, s: (lambda c, sc: (c, np.minimum(sc.astype('int64') + 1, 254)))(*mxfp8_numpy(x)),
             'swizzled_scales': lambda x, s: (lambda c, sc: (c, sc.reshape(o.T // 128, 4, 32, o.SCALES // 4, 4).transpose(0, 3, 2, 1, 4)))(*mxfp8_numpy(x)),
@@ -583,7 +611,7 @@ def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e
                           np.sign(blocks) * np.float32(6), values).astype('float32')
     if not saturate:
         values = np.where(np.abs(values) > 6, 0, values)
-    codes = qf.e2m1_encode(np.clip(values, -6, 6)).reshape(T, D)
+    codes = qf.e2m1_encode(np.clip(np.nan_to_num(values), -6, 6)).reshape(T, D)
     packed = qf.pack_e2m1(codes)
     if nibbles == 'high_first':
         packed = ((packed >> 4) | (packed << 4)).astype('uint8')
@@ -644,18 +672,6 @@ NVFP4_MISTAKES = (
 class Nvfp4Tests(OracleContract, unittest.TestCase):
     TASK = 'nvfp4_quantize'
     ACTIVE = True
-
-    def test_numsim_case_is_one_of_the_cases(self):
-        """It deliberately is not: no graded case alone fails every mistake below."""
-        name, inputs = self.oracle.numsim_case()
-        self.assertEqual(name, 'mixed_blocks')
-        self.assertNotIn(name, self.spec['cases'])
-        self.assertIn(f'numsim_case ({name})', self.shape.cpu_gate['numsim'])
-        again = self.oracle.numsim_case()[1]
-        for buffer, shape, dtype, role in self.oracle.BUFFERS:
-            if role == 'input':
-                self.assertEqual((inputs[buffer].shape, str(inputs[buffer].dtype)), (shape, dtype))
-                self.assertEqual(inputs[buffer].tobytes(), again[buffer].tobytes())
 
     def test_numsim_case_fails_every_mistake_that_grading_rejects(self):
         o = self.oracle
@@ -753,7 +769,8 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
     TASK = 'gdn_decode'
     ACTIVE = True
 
-    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, scale=True, decay=True, exp_a_log=True,
+    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, eps=None, linear_above=20, least_beta=0.0,
+               scale=True, decay=True, exp_a_log=True,
                softplus='exact', beta=True, u_from_decayed=True, output_from_updated=True, transpose=False,
                swap_sequence_head=False, round_k=False, round_state=False, round_output=False, approx=0.0,
                ftz_decay=False):
@@ -770,7 +787,7 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
             square = np.sum(x * x, axis=-1, keepdims=True, dtype=f32)
             if not l2norm:
                 return x * f32(factor)
-            root = 1 / np.sqrt(square + f32(o.EPS)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
+            root = 1 / np.sqrt(square + f32(o.EPS if eps is None else eps)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
             return x * (perturb(root) * f32(factor))
 
         def run(state):
@@ -784,7 +801,7 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
                 k = k.astype(BF16).astype(f32)
             x = a + state['DT_BIAS']
             if softplus == 'exact':
-                sp = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+                sp = np.where(x > linear_above, x, np.log1p(np.exp(np.minimum(x, 20))))
             elif softplus == 'no_threshold':
                 sp = np.logaddexp(f32(0), x)
             else:
@@ -794,6 +811,7 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
             if ftz_decay:
                 g = np.where(g < 2.0**-126, 0, g).astype(f32)
             gate = perturb(1 / (1 + np.exp(-b))) if beta else np.ones_like(b)
+            gate = np.clip(gate, f32(least_beta), f32(1 - least_beta))
             s = state['S'].copy()
             h = s[..., :o.D].astype(f32)
             if transpose:
@@ -872,7 +890,8 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
             'u_from_undecayed_state': dict(u_from_decayed=False), 'output_from_decayed_state': dict(output_from_updated=False),
             'transposed_state': dict(transpose=True), 'sequence_head_swapped_gate': dict(swap_sequence_head=True),
             'bf16_normalized_k': dict(round_k=True), 'bf16_state': dict(round_state=True),
-            'bf16_output': dict(round_output=True),
+            'bf16_output': dict(round_output=True), 'no_eps': dict(eps=0), 'eps_1e-5': dict(eps=1e-5),
+            'eps_1e-8': dict(eps=1e-8), 'softplus_linear_above_5': dict(linear_above=5), 'beta_clipped': dict(least_beta=0.01),
         }
         for name, options in wrong.items():
             with self.subTest(kernel=name):
@@ -925,7 +944,8 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
     TASK = 'gdn_verify'
     ACTIVE = True
 
-    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, decay=True, beta=True, chained=True,
+    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, eps=None, linear_above=20, least_beta=0.0,
+               decay=True, beta=True, chained=True,
                token_order=None, output_from_updated=True, token_head_swapped=False, last_state_everywhere=False,
                round_state=False, round_output=False, approx=0.0, ftz_decay=False, softplus='exact'):
         """A float32 stand-in kernel; the keywords select one deviation from the task's update."""
@@ -941,7 +961,7 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
             square = np.sum(x * x, axis=-1, keepdims=True, dtype=f32)
             if not l2norm:
                 return x * f32(factor)
-            root = 1 / np.sqrt(square + f32(o.EPS)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
+            root = 1 / np.sqrt(square + f32(o.EPS if eps is None else eps)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
             return x * (perturb(root) * f32(factor))
 
         def run(state):
@@ -950,13 +970,14 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
             v = state['V'].astype(f32)
             x = state['A'].astype(f32) + state['DT_BIAS']
             if softplus == 'exact':
-                sp = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+                sp = np.where(x > linear_above, x, np.log1p(np.exp(np.minimum(x, 20))))
             else:
                 sp = np.logaddexp(f32(0), x)
             g = perturb(np.exp((-perturb(np.exp(state['A_LOG'])) * sp).astype(f32))) if decay else np.ones_like(x)
             if ftz_decay:
                 g = np.where(g < 2.0**-126, 0, g).astype(f32)
             gate = perturb(1 / (1 + np.exp(-state['B'].astype(f32)))) if beta else np.ones_like(x)
+            gate = np.clip(gate, f32(least_beta), f32(1 - least_beta))
             s = state['S'].copy()
             initial = state['S0'].astype(f32)
             h = initial
@@ -1039,6 +1060,8 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
             'output_from_decayed_state': dict(output_from_updated=False),
             'head_major_outputs': dict(token_head_swapped=True), 'final_state_in_every_slot': dict(last_state_everywhere=True),
             'bf16_state': dict(round_state=True), 'bf16_output': dict(round_output=True),
+            'no_eps': dict(eps=0), 'eps_1e-5': dict(eps=1e-5), 'eps_1e-8': dict(eps=1e-8),
+            'softplus_linear_above_5': dict(linear_above=5), 'beta_clipped': dict(least_beta=0.01),
         }
         for name, options in wrong.items():
             with self.subTest(kernel=name):
@@ -1103,7 +1126,8 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
 
 
 def gdn_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_from_decayed=True,
-                      output_after_update=True, decay_first=True, l2norm=False, skip_last=False, round_state=None):
+                      output_after_update=True, decay_first=True, l2norm=False, skip_last=False, round_state=None,
+                      least_beta=0.0):
     """A token-by-token stand-in kernel for gdn_prefill; the keywords select one deviation."""
     q, k, v = (state[n].astype(dtype) for n in ('Q', 'K', 'V'))
     if l2norm:
@@ -1112,7 +1136,7 @@ def gdn_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_
     x = state['A'].astype(dtype) + state['DT_BIAS']
     softplus = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
     g = np.exp(-np.exp(state['A_LOG'].astype(dtype)) * softplus).astype(dtype)
-    beta = (1 / (1 + np.exp(-state['B'].astype(dtype)))).astype(dtype)
+    beta = np.clip(1 / (1 + np.exp(-state['B'].astype(dtype))), least_beta, 1 - least_beta).astype(dtype)
     out = np.empty((o.TT, o.H, o.D), dtype)
     final = np.empty((o.NS, o.H, o.D, o.D), dtype)
     h = None
@@ -1203,7 +1227,8 @@ class GdnPrefillTests(OracleContract, unittest.TestCase):
     def test_wrong_kernels_are_rejected(self):
         wrong = {'state_carried_across_sequences': dict(reset=False), 'no_initial_state': dict(initial=False),
                  'u_from_undecayed_state': dict(u_from_decayed=False), 'output_before_update': dict(output_after_update=False),
-                 'decay_after_update': dict(decay_first=False), 'l2_normalized_qk': dict(l2norm=True)}
+                 'decay_after_update': dict(decay_first=False), 'l2_normalized_qk': dict(l2norm=True),
+                 'beta_clipped': dict(least_beta=0.01)}
         for name, options in wrong.items():
             with self.subTest(kernel=name):
                 self.assert_rejected(lambda s, options=options: gdn_prefill_numpy(self.oracle, s, **options))
@@ -1244,7 +1269,8 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
     TASK = 'kda_decode'
     ACTIVE = True
 
-    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, scale=True, decay=True, exp_a_log=True,
+    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, eps=None, linear_above=20, least_beta=0.0,
+               scale=True, decay=True, exp_a_log=True,
                softplus='exact', beta=True, u_from_decayed=True, output_from_updated=True, transpose=False,
                gate_on_v=False, scalar_gate=False, head_dt_bias=False, round_k=False, round_state=False,
                round_output=False, approx=0.0, ftz_decay=False):
@@ -1261,7 +1287,7 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
             square = np.sum(x * x, axis=-1, keepdims=True, dtype=f32)
             if not l2norm:
                 return x * f32(factor)
-            root = 1 / np.sqrt(square + f32(o.EPS)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
+            root = 1 / np.sqrt(square + f32(o.EPS if eps is None else eps)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
             return x * (perturb(root) * f32(factor))
 
         def run(state):
@@ -1274,7 +1300,7 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
             dt_bias = np.repeat(state['DT_BIAS'][:, :1], o.D, axis=1) if head_dt_bias else state['DT_BIAS']
             x = a + dt_bias
             if softplus == 'exact':
-                sp = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+                sp = np.where(x > linear_above, x, np.log1p(np.exp(np.minimum(x, 20))))
             elif softplus == 'no_threshold':
                 sp = np.logaddexp(f32(0), x)
             else:
@@ -1287,6 +1313,7 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
             if ftz_decay:
                 g = np.where(g < 2.0**-126, 0, g).astype(f32)
             gate = perturb(1 / (1 + np.exp(-b))) if beta else np.ones_like(b)
+            gate = np.clip(gate, f32(least_beta), f32(1 - least_beta))
             s = state['S'].copy()
             h = s[..., :o.D].astype(f32)
             if transpose:
@@ -1363,7 +1390,8 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
             'transposed_state': dict(transpose=True), 'gate_on_rows_v': dict(gate_on_v=True),
             'scalar_mean_gate': dict(scalar_gate=True), 'per_head_dt_bias': dict(head_dt_bias=True),
             'bf16_normalized_k': dict(round_k=True), 'bf16_state': dict(round_state=True),
-            'bf16_output': dict(round_output=True),
+            'bf16_output': dict(round_output=True), 'no_eps': dict(eps=0), 'eps_1e-5': dict(eps=1e-5),
+            'eps_1e-8': dict(eps=1e-8), 'softplus_linear_above_5': dict(linear_above=5), 'beta_clipped': dict(least_beta=0.01),
         }
         for name, options in wrong.items():
             with self.subTest(kernel=name):
@@ -1410,15 +1438,18 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
 
 def kda_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_from_decayed=True,
                       output_after_update=True, decay_first=True, l2norm=True, gate_on_v=False, scalar_gate=False,
-                      skip_last=False, round_state=None, transpose_state=False):
+                      skip_last=False, round_state=None, transpose_state=False, eps=None, softplus_exp=False):
     """A token-by-token stand-in kernel for kda_prefill; the keywords select one deviation."""
     q, k, v = (state[n].astype(dtype) for n in ('Q', 'K', 'V'))
     if l2norm:
-        q = q / np.sqrt(np.sum(q * q, -1, keepdims=True) + o.EPS)
-        k = k / np.sqrt(np.sum(k * k, -1, keepdims=True) + o.EPS)
+        eps = o.EPS if eps is None else eps
+        q = q / np.sqrt(np.sum(q * q, -1, keepdims=True) + eps)
+        k = k / np.sqrt(np.sum(k * k, -1, keepdims=True) + eps)
     q = q * o.SCALE
     x = state['A'].astype(dtype) + state['DT_BIAS']
     softplus = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+    if softplus_exp:
+        softplus = np.exp(x)
     log_g = -np.exp(state['A_LOG'].astype(dtype))[:, None] * softplus
     if scalar_gate:
         log_g = np.repeat(log_g.mean(-1, keepdims=True), o.D, axis=-1)
@@ -1488,7 +1519,8 @@ class KdaPrefillTests(OracleContract, unittest.TestCase):
                  'u_from_undecayed_state': dict(u_from_decayed=False), 'output_before_update': dict(output_after_update=False),
                  'decay_after_update': dict(decay_first=False), 'no_l2norm': dict(l2norm=False),
                  'gate_on_rows_v': dict(gate_on_v=True), 'scalar_mean_gate': dict(scalar_gate=True),
-                 'skipped_last_token': dict(skip_last=True), 'transposed_final_state': dict(transpose_state=True)}
+                 'skipped_last_token': dict(skip_last=True), 'transposed_final_state': dict(transpose_state=True),
+                 'no_eps': dict(eps=0), 'softplus_as_exp': dict(softplus_exp=True)}
         for name, options in wrong.items():
             with self.subTest(kernel=name):
                 self.assert_rejected(lambda s, options=options: kda_prefill_numpy(self.oracle, s, **options))
@@ -1524,7 +1556,7 @@ class KdaPrefillTests(OracleContract, unittest.TestCase):
 
 def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=False, sfa_first_k_block=False,
                        sfb_first_n_block=False, drop_last_k_block=False, bf16_partials=False,
-                       truncate_output=False, skip_padding=False, k_block_partials=True):
+                       truncate_output=False, skip_padding=False, k_block_partials=True, fp16=()):
     """A grouped FP8 GEMM written from the spec in float32, with switchable mistakes.
 
     Default: per 128-K block, an FP32 partial product of the decoded codes, scaled by SFA * SFB and
@@ -1538,6 +1570,7 @@ def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=Fal
         a = np.where(np.abs(a) < 2.0**-6, 0, a).astype('float32')
     sfa = state['SFA'][:, :1].repeat(o.KB, axis=1) if sfa_first_k_block else state['SFA']
     sfb = state['SFB'][:, :1].repeat(o.NB, axis=1) if sfb_first_n_block else state['SFB']
+    sfa, sfb = (x.astype('float16').astype('float32') if name in fp16 else x for name, x in (('SFA', sfa), ('SFB', sfb)))
     first = state['M_INDICES'].reshape(o.MB, o.BLOCK)[:, 0]
     if groups == 'group_zero':
         first = np.where(first >= 0, 0, first)
@@ -1628,6 +1661,8 @@ class GroupedFp8GemmTests(OracleContract, unittest.TestCase):
             'first_k_block_scale_of_a': ({'sfa_first_k_block': True}, ['independent_scales', 'k_block_scales']),
             'first_n_block_scale_of_b': ({'sfb_first_n_block': True}, ['independent_scales']),
             'last_k_block_dropped': ({'drop_last_k_block': True}, None),
+            'fp16_scales_of_a': ({'fp16': ('SFA',)}, ['independent_scales']),
+            'fp16_scales_of_b': ({'fp16': ('SFB',)}, ['independent_scales']),
             'bf16_accumulator': ({'bf16_partials': True}, ['cancellation']),
         }
         for name, (options, cases) in wrong.items():
@@ -1686,6 +1721,47 @@ def bf16_gemm_numpy(a, b, *, k_chunk=None, acc_dtype='float32', drop_last_k=0, t
     if truncate_output:
         return ((out.view('uint32') & np.uint32(0xFFFF0000)) >> 16).astype('uint16').view(BF16)
     return out.astype(BF16)
+
+
+class GroupedGemmTests(OracleContract, unittest.TestCase):
+    TASK = 'grouped_gemm'
+    ACTIVE = True
+
+    def kernel(self, *, groups='offsets', **options):
+        o = self.oracle
+
+        def run(state):
+            offsets, rows = state['M_INDPTR'], np.arange(o.M)
+            group = np.searchsorted(offsets, rows, side='right') - 1
+            if groups == 'one_step':  # the group advances by one at most per row
+                group = np.zeros(o.M, dtype=int)
+                for row in rows[1:]:
+                    group[row] = group[row - 1] + (row >= offsets[group[row - 1] + 1])
+            elif groups == 'tiles':  # each 128-row tile takes its first row's group
+                group = group[rows // 128 * 128]
+            elif groups == 'zero':
+                group[:] = 0
+            out = np.empty((o.M, o.N), dtype=BF16)
+            for g in range(o.G):
+                out[group == g] = bf16_gemm_numpy(state['X'][group == g], state['W'][g], **options)
+            return {**state, 'Y': out}
+        return run
+
+    def test_accumulation_orders_are_accepted(self):
+        for options in ({}, {'k_chunk': 128}):
+            with self.subTest(**options):
+                self.assertIsNone(self.kernel_result(self.kernel(**options))[1])
+
+    def test_wrong_kernels_are_rejected(self):
+        for name, (options, cases) in {
+                'first_weight_for_every_group': ({'groups': 'zero'}, ['random_groups', 'single_last_group']),
+                'boundaries_rounded_to_tiles': ({'groups': 'tiles'}, ['random_groups', 'unaligned_boundaries']),
+                'empty_groups_not_skipped': ({'groups': 'one_step'}, ['empty_and_tiny_groups']),
+                'bf16_accumulator': ({'acc_dtype': BF16}, ['cancellation']),
+                'last_k_block_dropped': ({'drop_last_k': 64}, None),
+                'truncated_output': ({'truncate_output': True}, None)}.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
 
 
 class GemmMlpTests(OracleContract, unittest.TestCase):
@@ -1756,7 +1832,7 @@ class GemmMlpTests(OracleContract, unittest.TestCase):
 
 
 def fp8_gemm_numpy(o, state, *, flush_fp8_subnormals=False, sfa_first_k_block=False, sfb_first_n_block=False,
-                   drop_last_k_block=False, bf16_partials=False, k_block_partials=True):
+                   drop_last_k_block=False, bf16_partials=False, k_block_partials=True, fp16=()):
     """The dense FP8 blockwise GEMM from the spec in float32 (per-128-K partial products scaled by
     SFA * SFB and summed in FP32, or one FP32 matmul of the scaled operands), with mistakes."""
     a = qf.e4m3_decode(state['A']).astype('float32')
@@ -1765,6 +1841,7 @@ def fp8_gemm_numpy(o, state, *, flush_fp8_subnormals=False, sfa_first_k_block=Fa
         a = np.where(np.abs(a) < 2.0**-6, 0, a).astype('float32')
     sfa = state['SFA'][:, :1].repeat(o.KB, axis=1) if sfa_first_k_block else state['SFA']
     sfb = state['SFB'][:1].repeat(o.NB, axis=0) if sfb_first_n_block else state['SFB']
+    sfa, sfb = (x.astype('float16').astype('float32') if name in fp16 else x for name, x in (('SFA', sfa), ('SFB', sfb)))
     sb = np.repeat(sfb, o.BLOCK, axis=0)  # [N, KB]
     if not k_block_partials:
         out = (a * np.repeat(sfa, o.BLOCK, axis=1)) @ (b * np.repeat(sb, o.BLOCK, axis=1)).T
@@ -1811,6 +1888,8 @@ class Fp8BlockwiseGemmTests(OracleContract, unittest.TestCase):
             'first_k_block_scale_of_a': ({'sfa_first_k_block': True}, ['independent_scales', 'k_block_scales']),
             'first_n_block_scale_of_b': ({'sfb_first_n_block': True}, ['scaled_rows_and_blocks', 'independent_scales']),
             'last_k_block_dropped': ({'drop_last_k_block': True}, None),
+            'fp16_scales_of_a': ({'fp16': ('SFA',)}, ['independent_scales']),
+            'fp16_scales_of_b': ({'fp16': ('SFB',)}, ['independent_scales']),
             'bf16_accumulator': ({'bf16_partials': True}, ['cancellation']),
         }
         for name, (options, cases) in wrong.items():
@@ -1870,7 +1949,7 @@ SCALE_READS = {
 }
 
 
-def block_scaled_numpy(o, state, *, sfa='plain', sfb='plain', missing=(), flush=False, high_first=False, globals_='divide',
+def block_scaled_numpy(o, state, *, sfa='plain', sfb='plain', missing=(), fp16=None, flush=False, high_first=False, globals_='divide',
                        partials=None, partial_dtype='float32', drop_last=0, truncate=False, alpha_error=0.0):
     """The MXFP8 or NVFP4 GEMM from the task text in float32, independent of the oracle's decoding, with
     switchable mistakes: a scale matrix misread (SCALE_READS) or ignored, E4M3 subnormals (codes or scales)
@@ -1888,6 +1967,8 @@ def block_scaled_numpy(o, state, *, sfa='plain', sfb='plain', missing=(), flush=
             scales = np.where(scales < 2.0**-6, 0, scales).astype('float32') if flush else scales
         else:
             scales = np.ldexp(np.float32(1), scales.astype('int32') - 127)
+            if scale_name == fp16:
+                scales = scales.astype('float16').astype('float32')
         if scale_name in missing:
             scales = np.ones_like(scales)
         operands.append(codes * scales.repeat(o.BLOCK, axis=1))
@@ -1969,6 +2050,7 @@ class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
     WRONG = {**BlockScaledGemm.WRONG,
              'one_k_block_scale_everywhere': ({'sfb': 'first_k_block'}, ['k_block_scales']),
              'flushed_e4m3_subnormals': ({'flush': True}, ['e4m3_subnormal_codes']),
+             **{f'fp16_{name}': ({'fp16': name}, ['independent_scales']) for name in ('SFA', 'SFB')},
              'truncated_output': ({'truncate': True}, ['e4m3_subnormal_codes'])}
 
     def inputs(self):
@@ -2015,6 +2097,7 @@ class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
 
 class GroupedMxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
     TASK = 'grouped_mxfp8_gemm'
+    ACTIVE = True
     WRONG = {'scale_of_a_ignored': ({'missing': ('SFA',)}, None),
              'scale_of_b_ignored': ({'missing': ('SFB',)}, None),
              **{f'{read}_scales_of_{operand}': ({f'sf{operand}': read}, ['independent_scales'])
@@ -2147,7 +2230,7 @@ class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
 
 
 def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=False, approximate=False,
-                 ftz_sigmoid=False):
+                 ftz_sigmoid=False, exp_of_g=False, round_silu=False, truncate=False):
     """The fused GEMM + SwiGLU from the spec in float32, with switchable mistakes: a narrower
     accumulator, g and u rounded to BF16 before the epilogue, gate and up swapped; or accepted
     variants: approximate exp/reciprocal (perturbed by 2^-22) and a sigmoid flushed below 2^-126."""
@@ -2173,7 +2256,13 @@ def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=
         r = (r * np.float32(1 - 2.0**-22)).astype('float32')
     if ftz_sigmoid:
         r = np.where(r < 2.0**-126, 0, r).astype('float32')
-    return {**state, 'Y': (u * g * r).astype(BF16)}
+    if exp_of_g:  # inf / inf past 88
+        with np.errstate(over='ignore', invalid='ignore'):
+            r = np.exp(g) / (np.float32(1) + np.exp(g))
+    silu = (g * r).astype(BF16).astype('float32') if round_silu else g * r
+    if truncate:
+        return {**state, 'Y': ((u * silu).view('uint32') >> 16).astype('uint16').view(BF16)}
+    return {**state, 'Y': (u * silu).astype(BF16)}
 
 
 class GemmSwigluTests(OracleContract, unittest.TestCase):
@@ -2206,6 +2295,8 @@ class GemmSwigluTests(OracleContract, unittest.TestCase):
             'bf16_accumulator': ({'acc_dtype': BF16}, ['cancellation']),
             'gate_and_up_swapped': ({'swap_gate_up': True}, ['gate_up_asymmetric']),
             'gate_and_up_rounded_to_bf16': ({'round_gu': True}, ['positive_sums']),
+            'silu_rounded_to_bf16': ({'round_silu': True}, None), 'truncated_output': ({'truncate': True}, None),
+            'exp_of_the_gate_overflows': ({'exp_of_g': True}, None),
         }
         for name, (options, cases) in wrong.items():
             with self.subTest(kernel=name):
@@ -2242,6 +2333,7 @@ class Mxfp8T512D14336Tests(Mxfp8Tests):
 
 class Nvfp4T512D14336Tests(Nvfp4Tests):
     SHAPE = 't512_d14336'
+    CALIBRATED = True
 
 
 class ShapeOracleCopyTests(unittest.TestCase):

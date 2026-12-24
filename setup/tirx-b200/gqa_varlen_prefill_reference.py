@@ -28,6 +28,7 @@ TIMED_LENGTHS = (300, 1, 1024, 129, 17, 449, 128)
 # Boundaries on, one before and one after multiples of 64 and 128.
 EDGE_LENGTHS = (127, 129, 1, 255, 257, 64, 1215)
 EMPTY_LENGTHS = (0, 1, 0, 0, 2046, 1, 0)
+MIXED_LENGTHS = (300, 1, 1024, 0, 146, 449, 128)  # of the NumSim case
 TASK_ID = 'gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1'
 ENTRY = 'gqa_varlen_prefill'
 BUFFERS = (('Q', (TT, HQ, D), 'bfloat16', 'input'), ('K', (TT, HKV, D), 'bfloat16', 'input'),
@@ -137,8 +138,15 @@ def cases(seed):
 
 
 def numsim_case():
-    """The CPU NumSim probe: the first (random) case of seed 0."""
-    return next((name, inputs) for name, inputs in cases(0) if name == 'random')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
+    mistakes (examples/tirx_agent, assert_rejected). Rising, falling, peaked and plain scores by query head
+    (attention_oracle.mixed_queries), and an empty sequence."""
+    rng = np.random.default_rng(0)
+    offsets = np.concatenate([[0], np.cumsum(MIXED_LENGTHS)]).astype('int32')
+    q = ao.mixed_queries(rng.normal(size=(TT, HQ, D)))
+    k = ao.rising_keys(rng.normal(size=(TT, HKV, D)), np.arange(TT) - sequence_starts(offsets))
+    q, k, v = ao.bf16_inputs(q, k, rng.normal(size=(TT, HKV, D)))
+    return 'mixed', {'Q': q, 'K': k, 'V': v, 'CU_SEQLENS': offsets}
 
 
 def assess(before, after, expected):
