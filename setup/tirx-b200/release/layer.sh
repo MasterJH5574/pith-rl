@@ -1,0 +1,15 @@
+#!/bin/bash
+# layer.sh SITE.sh TREE: as a step, this node's extraction of the image and the simulator prebuilt for its CPU, which part.sh uses. Once per node and allocation.
+# "layer.sh SITE.sh TREE clean" removes the prebuilt simulator; the extraction belongs to the allocation (an arm may use it) and is named, not removed.
+set -uo pipefail
+source "$1"; cd "$(readlink -f "$2")" || exit 1
+read -r image path < <("$PYTHON" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["image_sha256"], s["image_path"])' "$SITE")
+O=/tmp/pith-rl-relcheck-layer-$SLURM_JOB_ID-${image:0:12}
+if [[ ${3:-} == clean ]]; then drop_own "$O"; ls -d /tmp/pith-rl-tirx-rootfs-$UID-$SLURM_JOB_ID 2>/dev/null; exit 0; fi
+exec 8> "$O.lock"; flock 8
+[[ -f $O/path && -f $(cat "$O/path") ]] && { echo "$(hostname) has it"; exit 0; }
+drop_own "$O"; make_own "$O" || exit 1; chmod 700 "$O"; unset SLURM_IMMEDIATE SLURM_OVERLAP
+"$PYTHON" -c 'import json,sys; json.dump({"image_path": sys.argv[1], "tasks": {"gemm": {"source_image": "sha256:" + sys.argv[2]}}}, open(sys.argv[3], "w"))' "$path" "$image" "$O/image.json"
+l=$(bash setup/tirx-b200/rl/prebuild_numsim_layer.sh "$O/image.json" "$O/layer" 2> "$O/err" | tail -n 1)
+[[ -f $l ]] || { tail -n 20 "$O/err"; exit 1; }
+echo "$l" > "$O/path"; echo "$(hostname) layer $l"

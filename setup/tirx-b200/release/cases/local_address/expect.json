@@ -1,0 +1,7 @@
+{
+ "phase": "judge",
+ "task": "moe_routing",
+ "right": "passes",
+ "origin": "MoE routing, episode 7: TIRx printed the pointer of ld.local as a generic address and the correct kernel faulted on the GPU",
+ "sha256": "f899378f66f0011b2429e511b71c88c97f9cdf82e1703b494b2751b688f214cc"
+}

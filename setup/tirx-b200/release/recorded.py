@@ -1,0 +1,38 @@
+"""recorded.py first|rest: kernels that models wrote, through the gate, against what recorded.json says of each: status, failure kind, verdict and kinds of
+findings of both checks. "first" are the 40 that show the most kinds of outcomes in the least time. The sources are kept on the cluster (site: recorded_kernels),
+found by their digest. A stopped run goes on: each kernel's row is kept beside the results of its key. A row that differs is run once more; both rows are told.
+Of a kernel that needs the longer second try only its result counts, as in evaluate."""
+import asyncio, hashlib, json, os, sys
+from pathlib import Path
+from runtime import HERE, brief, finish, gate, runtime, side_by_side
+
+KEEP = Path(os.environ['RELEASE_KEEP'])
+
+
+async def main():
+    first = {'first': True, 'rest': False}[sys.argv[1]]
+    sources = Path(json.loads(Path(os.environ['RELEASE_SITE']).read_text())['recorded_kernels'])
+    rows = [r for r in json.loads((HERE / 'recorded.json').read_text())['kernels'] if r['first'] == first]
+    if not first: rows.sort(key=lambda r: -r['wall'])  # the longest first, so that no lane waits for one at the end
+    run, bad, varied, late, retried = runtime(), [], [], [], []
+
+    async def one(r):
+        kept = KEEP / f"{r['name']}.json"; tries = json.loads(kept.read_text()) if kept.is_file() else []
+        source = (sources / f"{r['sha256']}.py").read_text(); assert hashlib.sha256(source.encode()).hexdigest() == r['sha256'], r['name']
+        same = lambda t: not t['error'] and (t['checks'] == r['expected'] or bool(r.get('varies')) and {k: v[0] for k, v in t['checks'].items()} == {k: v[0] for k, v in r['expected'].items()})
+        while not any(map(same, tries)) and len(tries) < 2:
+            x = await gate(source, r['task'], name=f"{r['name']}-{len(tries)}", run=run)
+            tries.append({'checks': brief(x['checks']), 'seconds': x['seconds'], 'late': x['late'], 'error': x['error']})
+            tmp = kept.with_suffix('.new'); tmp.write_text(json.dumps(tries)); os.replace(tmp, kept)
+            print('ok  ' if same(tries[-1]) else 'DIFF', r['name'], x['seconds'], 's', '' if same(tries[-1]) else json.dumps(tries[-1])[:500], flush=True)
+        good = [t for t in tries if same(t)]
+        if not good: bad.append(f"{r['name']} ({r['task']}): recorded {r['expected']}, now {tries[-1]['checks'] or tries[-1]['error'][:200]}")
+        elif len(tries) > 1: retried.append(r['name'])
+        elif tries[0]['checks'] != r['expected']: varied.append(r['name'])
+        if tries[-1]['late'] and not r['late']: late.append(r['name'])
+    await side_by_side([one(r) for r in rows], int(os.environ['RELEASE_LANES']))
+    warnings = [f'{n} differed once and agreed on the second run' for n in retried] + ([f'reach the time limit now and did not before: {" ".join(late)}'] if late else [])
+    finish(not bad, f'{len(bad)} of {len(rows)} kernels have another result: ' + ' | '.join(sorted(bad)[:6]), warnings, kernels=len(rows), different=bad, vary_as_known=varied)
+
+
+asyncio.run(main())

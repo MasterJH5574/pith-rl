@@ -1,0 +1,10 @@
+{
+ "task": "mxfp8_gemm",
+ "right": "passes",
+ "origin": "tcgen05.ld without its wait, registers used only: legal by the PTX rules, may be a review but no refusal",
+ "verdicts": [
+  "clean",
+  "review"
+ ],
+ "sha256": "866760babc7d494927010cefb0f158bcdab7dd6fe54c456f8efac8b9f8913eca"
+}

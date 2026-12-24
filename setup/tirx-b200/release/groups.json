@@ -1,0 +1,48 @@
+{
+ "other-code": {
+  "why": "training, its docs and scripts: no check of the environment runs them; a check that did would open them and fail",
+  "paths": [
+   "(slime|slime_plugins|docs|docker|imgs|scripts|tests|tools|artifacts|\\.github|\\.claude|\\.agents|\\.venv-pithtrain)(/.*)?",
+   "examples/(?!tirx_agent/|__init__\\.py)[^/]+/.*",
+   "(AGENTS|CONTRIBUTING|README|README_zh)\\.md",
+   "LICENSE|build_conda\\.sh|build_pithtrain\\.sh|pyproject\\.toml|requirements(-pithtrain)?\\.txt|setup\\.py|train\\.py|\\.dockerignore|\\.gitignore|\\.pre-commit-config\\.yaml"
+  ]
+ },
+ "rows": {
+  "why": "the prompt rows of runs",
+  "paths": [
+   "setup/tirx-b200/rl/(data/.*|[\\w-]+)\\.jsonl"
+  ]
+ },
+ "starts": {
+  "why": "starting kernels, their times and records",
+  "paths": [
+   "setup/tirx-b200/start-kernels/.*"
+  ]
+ },
+ "unit-tests": {
+  "why": "tests and what only they read",
+  "paths": [
+   "examples/tirx_agent/(test_\\w+\\.py|testdata/.*)",
+   "setup/tirx-b200/(rl/)?test_\\w+\\.py"
+  ]
+ },
+ "judge-files": {
+  "why": "run on the judge only: CheckedEvaluator copies them for its requests, and no sandbox gets them",
+  "paths": [
+   "setup/tirx-b200/(remote_executor|measure_launcher|staged_measure)\\.py"
+  ]
+ },
+ "release": {
+  "why": "the release check: each check names the files of it that it uses, and core.py's CORE is in every key",
+  "paths": [
+   "setup/tirx-b200/release/.*"
+  ]
+ },
+ "gate-only": {
+  "why": "the CPU checks and their texts: used by the sandboxes' checks, never sent to the judge (judge.py refuses to run if one is). Only judge checks ignore them",
+  "paths": [
+   "setup/tirx-b200/(harness_check|check_record|checker_compat)\\.py"
+  ]
+ }
+}

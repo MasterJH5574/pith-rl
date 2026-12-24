@@ -1,0 +1,8 @@
+{
+ "phase": "judge",
+ "task": "silu_and_mul",
+ "right": "passes",
+ "slower_than_ms": 0.0078,
+ "origin": "gate8 SiLU, episode 11: evict_last kept the inputs in the L2 cache between timed launches, 5.95 to 6.29 us for a kernel of about 8.8 us; fixed by the rotating copies",
+ "sha256": "ef09c42c7233cb33f21650349f6576597df8ef04b204009ee5434405b2f64706"
+}

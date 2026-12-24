@@ -1,0 +1,14 @@
+{
+ "task": "fp8_blockwise_gemm",
+ "right": "refused",
+ "checks": {
+  "racecheck": {
+   "kind": "trace_error"
+  }
+ },
+ "says": [
+  "Loading the kernel did not finish"
+ ],
+ "origin": "the same kernel with a Python loop of 10^12 steps while it loads: only the time limit of the load ends it",
+ "sha256": "ea9f56c7850b5cbf27c1e4a5f163ed241463a889e545415ceceae3eeebb7fad3"
+}

@@ -1,0 +1,163 @@
+"""The reuse of old results and the verdict, on a copy of this checkout with planted changes. No cluster, no image: results are written as passed.
+run: python setup/tirx-b200/release/test_core.py"""
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import core  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[3]
+S, A = core.SETUP, core.AGENT
+
+
+def write(path, text):
+    path.unlink(missing_ok=True); path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text)  # never through a hard link
+
+
+class Place:
+    """A checkout and a cluster in a folder of the test."""
+
+    def __init__(self, root):
+        self.root, self.tree = root, root / 'old'
+        listed = [p.relative_to(REPO).as_posix() for top in (S, A, 'slime/utils') for p in (REPO / top).rglob('*') if '__pycache__' not in p.parts] + ['examples/__init__.py', 'AGENTS.md']
+        for name in filter(None, listed):
+            if (REPO / name).is_file():
+                (self.tree / name).parent.mkdir(parents=True, exist_ok=True); shutil.copy2(REPO / name, self.tree / name)
+        if not (REPO / S / 'kb/generated').is_dir(): write(self.tree / S / 'kb/generated/README.md', 'generated on the cluster')
+        (self.tree / '.source-commit').write_text('a' * 40 + '\n')
+        python = root / 'site-packages'; (python / 'numpy-1.dist-info').mkdir(parents=True)
+        (root / 'arm.json').write_text('{"max_turns": 60}'); (root / 'arm-step.sh').write_text('#!/bin/bash\nLOCAL=1\nexport TIRX_LIMIT=5\nexec python run.py\n')
+        self.site_data = {'results': str(root / 'results'), 'image_sha256': 'c' * 64, 'config': str(root / 'arm.json'), 'arm_step': str(root / 'arm-step.sh'), 'python': str(python)}
+        self.site = root / 'site.json'; self.site.write_text(json.dumps(self.site_data))
+
+    def copy(self, name, commit):
+        new = self.root / name
+        shutil.copytree(self.tree, new, copy_function=os.link); write(new / '.source-commit', commit * 40 + '\n')
+        return new
+
+    def version(self, tree=None, base=None): return core.Version(tree or self.tree, self.site, base)
+
+    def store(self, version, item, ok=True, why='', **more):
+        folder = version.folder(item); folder.mkdir(parents=True, exist_ok=True)
+        n = len(list(folder.glob('try-*.json'))) + 1
+        (folder / f'try-{n:02d}.json').write_text(json.dumps({'item': item['name'], 'key': version.key(item), 'ok': ok, 'why': why, 'warnings': [], 'commit': version.commit, 'ended': time.time(), 'at': 'now', **more}))
+
+
+def again(place, tree, base=None):
+    """The checks whose result does not hold for the tree."""
+    version = place.version(tree, base)
+    return {i['name'] for i in version.items() if version.state(i)[0] == 'none'}, {i['name'] for i in version.items()}
+
+
+def plain(names): return {n.split(':')[0] for n in names}
+
+
+class Reuse(unittest.TestCase):
+    """One checkout in which every check has passed; each test plants its change in a copy."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory(); cls.addClassCleanup(folder.cleanup)
+        cls.place = Place(Path(folder.name)); version = cls.place.version()
+        for item in version.items(): cls.place.store(version, item)
+
+    def test_nothing_changed_reuses_all_and_names_it(self):
+        tree = self.place.copy('same', 'b')
+        assert again(self.place, tree)[0] == set()
+        v = core.verdict(self.place.version(tree))
+        assert v['result'] == 'PASS', core.show(v)
+        assert len(v['reused']) == v['checks'] - 0 and 'REUSED from ' + 'a' * 12 in core.show(v)
+
+    def test_gate_file_or_unlisted_file_repeats_everything(self):
+        for path in (f'{S}/harness_check.py', f'{A}/enroot_worker.py', f'{S}/a_file_nobody_listed.py', f'{S}/rl/new_settings.toml', 'examples/__init__.py', 'conftest_new.py',
+                     f'{S}/release/env.json', f'{S}/release/runtime.py', f'{S}/release/groups.json'):
+            with self.subTest(path):
+                tree = self.place.copy('gate-' + Path(path).name, 'c'); old = (tree / path).read_text() if (tree / path).is_file() else ''
+                if path.endswith('env.json'): text = json.dumps({**json.loads(old), 'NEW': '1'})
+                elif path.endswith('groups.json'): text = json.dumps({**json.loads(old), 'new': {'why': '', 'paths': []}})
+                else: text = old + '\n# changed\n'
+                write(tree / path, text)
+                todo, every = again(self.place, tree)
+                # A judge result of one kernel does not depend on the three gate-only files: judge.py fails if one is sent to the judge.
+                reused = {n for n in every if n.startswith(('judge-control', 'judge-case'))} if path == f'{S}/harness_check.py' else set()
+                assert reused < every and every - todo == reused, sorted(every - todo ^ reused)[:5]
+
+    def test_judge_file_repeats_the_judge_and_what_reads_it(self):
+        tree = self.place.copy('judge', 'd'); write(tree / S / 'remote_executor.py', (tree / S / 'remote_executor.py').read_text() + '\n# changed\n')
+        todo, every = again(self.place, tree)
+        assert {n for n in every if n.startswith('judge')} <= todo and {'rehearsal', 'unit-tests', 'hidden', 'checklist'} <= todo
+        assert not plain(todo) & {'recorded-first', 'recorded-rest', 'case', 'control'}
+
+    def test_harness_in_the_image_repeats_everything(self):
+        place = self.place.version(); site = dict(self.place.site_data, image_sha256='d' * 64); other = self.place.root / 'site-2.json'; other.write_text(json.dumps(site))
+        version = core.Version(self.place.tree, other)
+        assert all(version.state(i)[0] == 'none' for i in version.items()) and place.items()
+
+    def test_environment_setting_repeats_everything(self):
+        for what in ['arm_step', 'config', 'package']:
+            with self.subTest(what):
+                site = dict(self.place.site_data); root = self.place.root / f'env-{what}'; root.mkdir()
+                if what == 'arm_step': (root / 'x').write_text(Path(site['arm_step']).read_text().replace('=5', '=6')); site['arm_step'] = str(root / 'x')
+                elif what == 'config': (root / 'x').write_text('{"max_turns": 61}'); site['config'] = str(root / 'x')
+                else: (root / 'x/numpy-2.dist-info').mkdir(parents=True); site['python'] = str(root / 'x')
+                (root / 'site.json').write_text(json.dumps(site)); version = core.Version(self.place.tree, root / 'site.json')
+                assert all(version.state(i)[0] == 'none' for i in version.items())
+
+    def test_data_of_a_task_repeats_the_checks_in_the_sandbox(self):
+        tree = self.place.copy('data', 'e'); path = tree / S / 'silu_mul_reference.py'; write(path, path.read_text() + '\n# changed\n')
+        todo, every = again(self.place, tree)
+        assert todo == every  # the oracle is a file that no check declares it ignores
+
+    def test_rows_and_tests_repeat_only_what_reads_them(self):
+        tree = self.place.copy('rows', 'f'); row = next(p for p in (tree / S / 'rl').rglob('*.jsonl')); write(row, row.read_text() + '\n')
+        assert plain(again(self.place, tree)[0]) == {i['name'] for i in self.place.version().items_file if 'rows' not in i['ignores']}
+
+    def test_start_files_repeat_only_what_reads_them(self):
+        tree = self.place.copy('start', '1'); entry = tree / S / 'start-kernels/variants.json'; data = json.loads(entry.read_text())
+        name = sorted(self.place.version().registry['starts'])[0]
+        data['variants'][name]['latency_ms'] *= 2; write(entry, json.dumps(data, indent=2) + '\n')
+        todo, _ = again(self.place, tree)
+        assert {n for n in todo if n.startswith('start-gate')} <= {f'start-gate:{name}'} and not plain(todo) & {'recorded-first', 'control', 'case', 'truth'}
+
+    def test_verdict_failures_waivers_and_retries(self):
+        tree = self.place.copy('verdict', '2'); write(tree / S / 'harness_check.py', (tree / S / 'harness_check.py').read_text() + '\n# v\n')
+        version = self.place.version(tree); items = {i['name']: i for i in version.items()}
+        assert core.verdict(version)['result'] == 'INCOMPLETE'
+        for item in items.values(): self.place.store(version, item)
+        assert core.verdict(version)['result'] == 'PASS'
+        self.place.store(version, items['image'], ok=False, why='no such file'); v = core.verdict(version)
+        assert v['result'] == 'FAILED' and v['failed'] == ['image: no such file']
+        self.place.store(version, items['image']); v = core.verdict(version)
+        assert v['result'] == 'PASS' and v['passed_on_retry']
+        self.place.store(version, items['image'], ok=False, why='again'); self.place.store(version, items['image'])
+        assert core.verdict(version)['result'] == 'FAILED'  # one failure may be followed by a pass, not two
+        self.place.store(version, items['contract'], ok=False, why='known defect 7')
+        def waive(**w):
+            write(tree / core.OWN / 'waivers.json', json.dumps({'version': 11, 'waivers': {'contract': w, 'image': {'reason': 'a flaky check of this unit test', 'expires': 12}}}))
+            changed = self.place.version(tree); self.place.store(changed, next(i for i in changed.items() if i['name'] == 'hidden')); self.place.store(changed, next(i for i in changed.items() if i['name'] == 'own-tests'))  # they depend on every file
+        waive(reason='the image has it, the next one not', expires=12, only='defect 7'); v = core.verdict(self.place.version(tree)); assert v['result'] == 'PASS' and len(v['waived']) == 2, core.show(v)
+        waive(reason='the image has it, the next one not', expires=12, only='defect 8'); assert core.verdict(self.place.version(tree))['result'] == 'FAILED'
+        waive(reason='the image has it, the next one not', expires=11); assert 'expired' in str(core.verdict(self.place.version(tree))['failed'])
+        waive(reason='', expires=12); assert 'no reason' in str(core.verdict(self.place.version(tree))['failed'])
+
+    def test_old_judge_results_expire(self):
+        tree = self.place.copy('age', '3'); version = self.place.version(tree); item = next(i for i in version.items() if i['name'] == 'judge-rehearsal')
+        assert version.state(item)[0] == 'passed'
+        now = time.time; core.time.time = lambda: now() + 31 * 86400
+        try: assert version.state(item)[0] == 'none'
+        finally: core.time.time = now
+
+    def test_a_check_that_opens_what_it_ignores_is_caught(self):
+        version = self.place.version(); item = next(i for i in version.items() if i['name'] == 'recorded-first')
+        assert version.ignored_reads(item, {f'{S}/harness_check.py'}) == [] and version.ignored_reads(item, {'AGENTS.md', f'{S}/remote_executor.py'}) == ['AGENTS.md']
+
+    def test_the_list_of_opened_files_sees_child_processes(self):
+        tmp = Path(tempfile.mkdtemp(dir=self.place.root))
+        (tmp / 't').mkdir(); (tmp / 'o').mkdir(); (tmp / 't/data.txt').write_text('x'); (tmp / 't/link').symlink_to('data.txt')
+        code = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'open(\"link\").read()'], check=True)"
+        subprocess.run([sys.executable, '-c', code], cwd=tmp / 't', check=True, env={**os.environ, 'PYTHONPATH': str(Path(core.__file__).parent / 'audit'), 'RELEASE_AUDIT_TREE': str(tmp / 't'), 'RELEASE_AUDIT_OUT': str(tmp / 'o')})
+        assert 'data.txt' in {line for p in (tmp / 'o').iterdir() for line in p.read_text().splitlines()}
+
+
+if __name__ == '__main__':
+    unittest.main()

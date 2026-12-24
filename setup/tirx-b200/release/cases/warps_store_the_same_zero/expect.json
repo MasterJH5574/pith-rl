@@ -1,0 +1,6 @@
+{
+ "task": "grouped_fp8_gemm",
+ "right": "passes",
+ "origin": "review of the control-input check: a correct kernel in which several warps store the constant 0 was refused as a race (false refusal)",
+ "sha256": "ca38e52453352ee10ad6f89ac6b2f8f6e04e0a93c48564a3b7d13a4a21740dbf"
+}

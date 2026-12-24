@@ -1,0 +1,14 @@
+{
+ "task": "gqa_window_attention",
+ "right": "refused",
+ "checks": {
+  "racecheck": {
+   "kind": "checker_findings",
+   "findings": [
+    "data_race"
+   ]
+  }
+ },
+ "origin": "gate7 window attention, episode 1: different partial sums written to one address, all 0 on zero inputs: equal on the test input is no proof",
+ "sha256": "bd1a2ac0db52c6692c2812e16690b448b459420f405dd6baad144d57477ead73"
+}
