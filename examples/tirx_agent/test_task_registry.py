@@ -239,6 +239,25 @@ class RegistryRefusalTests(unittest.TestCase):
                 check(task_id, entry)
         self.assertEqual(check('a_retired_id_v1', {'reference_ms': .6}), .6)
 
+    def test_a_library_time_with_its_origin_can_be_the_reference(self):
+        time, check = task_registry.reference_time, task_registry.checked_reference
+        self.assertEqual(time(.05, .8, library_ms=.04), {'reference_ms': .04, 'reference_from': 'library'})
+        self.assertEqual(time(.05, .8, library_ms=.06), {'reference_ms': .05, 'reference_from': 'control'})
+        self.assertEqual(time(.05, .03, library_ms=.04), {'reference_ms': .03, 'reference_from': 'pytorch'})
+        for wrong in (None, 0, float('nan')):
+            with self.assertRaises(ValueError):
+                time(.05, .8, library_ms=wrong)
+        task_id, library = generate.TASK_IDS['gemv_decode'], {'name': 'any', 'version': '1.2', 'sha256': 'a' * 64}
+        entry = {'control_ms': .05, 'pytorch_ms': .8, 'library_ms': .04, 'library': library,
+                 'reference_ms': .04, 'reference_from': 'library'}
+        self.assertEqual(check(task_id, entry), .04)
+        without = lambda *names: {k: v for k, v in entry.items() if k not in names}
+        for wrong in (without('library'), without('library_ms'), {**entry, 'library': {**library, 'sha256': 'a'}},
+                      {**entry, 'library': {**library, 'version': ''}}, {**entry, 'library': {'name': 'any'}},
+                      {**entry, 'reference_ms': .05, 'reference_from': 'control'}):
+            with self.subTest(entry=wrong), self.assertRaisesRegex(UncalibratedTask, task_id):
+                check(task_id, wrong)
+
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
         task_id = 'example_task_v1'

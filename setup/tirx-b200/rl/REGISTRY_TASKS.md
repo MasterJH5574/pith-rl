@@ -563,6 +563,12 @@ reports. It then writes `harness-calibration-entry.json`.
 The entry records the median time of the control (`control_ms`) and of PyTorch (`pytorch_ms`). `reference_ms`, the reference
 of the from-scratch reward, is the smaller one, and `reference_from` says which. A task without both cannot be scored.
 
+A kernel of another library can be a third time (`library_ms`, with its `library`: name, version and the sha256 of the file
+that ran); the reference is then the fastest of the three. Nothing of it is in the task or shown to the model. To measure
+it, append to the oracle, in a calibration checkout alone, a part that defines `LIBRARY` and `_library()`, and then
+`rl/library_probe.py`, and send the nine requests from there. `record_calibration.py --library <directory>` adds the time to
+the task's entry; it refuses a library that was not correct on every case of every request.
+
 The nine requests also time the task's Torch reference (`time_baseline`), which evaluations do not. The PyTorch time
 that a from-scratch episode shows (`torch_ms`, `speedup`) is stored in `baseline-times.json`; derive it again from the
 recorded requests, on a cpuonly node:

@@ -4,8 +4,11 @@ from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from . import task_registry
 from .performance_reward import DEVICE, HARNESS_CALIBRATION
@@ -129,6 +132,79 @@ class RecordCalibrationTests(unittest.TestCase):
         for changes in ({'timer_id': 'another'}, {'trusted_source_hashes': hashes}):
             with self.subTest(**changes), self.assertRaisesRegex(SystemExit, 'another timer'):
                 self.checked(now, **changes)
+
+    def library(self, oks=(True, True), ms=.5, requests=9, oracle=None, task=None, others={}, **changes):
+        """library_time() of evidence whose requests found the library correct on these cases."""
+        oracle = self.files[self.reference] + '\n# a library\n' if oracle is None else oracle
+        (self.directory / 'evaluations/gpu/trusted' / self.reference).write_text(oracle)
+        hashes = {name: self.tool.digest(text) for name, text in {**self.files, self.reference: oracle, **others}.items()}
+        source = {'name': 'any', 'version': '1', 'sha256': 'b' * 64}
+        cases = [{'ok': True, 'library': {'ok': ok}} for ok in oks]
+        cases[-1]['library'].update({} if ms is None else {'ms': ms, 'source': source})
+        report = {'correct': True, 'device_uuid': DEVICE, 'timer_id': HARNESS_CALIBRATION['timer_id'], 'correctness_cases': cases,
+                  'trusted_source_hashes': {**hashes, **deepcopy(HARNESS_CALIBRATION['timing_sha256'])}, **changes}
+        (self.directory / 'result.json').write_text(json.dumps(
+            {'status': 'completed', 'task_id': task or self.task_id, 'reports': [report] * requests}))
+        return self.tool.library_time(self.directory)
+
+    def test_a_library_time_needs_a_correct_output_on_every_case(self):
+        task_id, found = self.library()
+        self.assertEqual((task_id, found['library_ms'], found['library']['name']), (self.task_id, .5, 'any'))
+        for change, message in (({'oks': (False, True)}, 'not correct on every case'), ({'oks': (True, None)}, 'not correct on every case'),
+                                ({'correct': False}, 'not correct on every case'), ({'requests': 8}, '8 of 9 requests'), ({'ms': None}, 'did not time'),
+                                ({'oracle': 'other = 1\n' + self.files[self.reference]}, 'does not begin with'),
+                                ({'others': {'oracle_common.py': 'other = 1\n'}}, 'oracle_common.py'),
+                                ({'timer_id': 'another'}, 'timer'), ({'device_uuid': 'another'}, 'GPU'),
+                                ({'task': 'unknown_v1'}, 'unknown_v1')):
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, message):
+                self.library(**change)
+
+    def test_a_library_time_joins_the_recorded_entry(self):
+        self.library(ms=1e-6)
+        saved = {}
+        with mock.patch.object(self.tool, 'save', lambda path, data, indent: saved.update({path.name: data})):
+            self.tool.main([], libraries=[self.directory])
+        old = json.loads(task_registry.HARNESS_CALIBRATION.read_text())['tasks']
+        new = saved['harness-calibration.json']['tasks']
+        self.assertEqual({k: v for k, v in new.items() if k != self.task_id}, {k: v for k, v in old.items() if k != self.task_id})
+        self.assertEqual((new[self.task_id]['reference_ms'], new[self.task_id]['reference_from']), (1e-6, 'library'))
+        self.assertEqual(new[self.task_id]['control_ms'], old[self.task_id]['control_ms'])
+        self.assertEqual(saved['task_registry_golden.json']['calibration'][self.task_id][0], 1e-6)
+        self.assertEqual(saved['baseline-times.json'], json.loads(self.tool.BASELINES.read_text()))
+
+    def test_a_new_calibration_does_not_drop_a_library_time(self):
+        calibration = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
+        calibration['tasks'][self.task_id]['library_ms'] = .5
+        changed = self.directory / 'calibration.json'
+        changed.write_text(json.dumps(calibration))
+        with (mock.patch.object(task_registry, 'HARNESS_CALIBRATION', changed), mock.patch.object(self.tool, 'save') as save,
+              mock.patch.object(self.tool, 'checked', return_value=(self.task_id, {}, [])),
+              self.assertRaisesRegex(SystemExit, '--library')):
+            self.tool.main([self.directory])
+        save.assert_not_called()
+
+    def test_the_probe_judges_and_times_the_library(self):
+        """library_probe.py behind a small oracle, with stand-ins for the judge's modules and the GPU."""
+        timing = SimpleNamespace(BACKENDS=['kernel'], samples_ms=lambda function, args, **options: function(*args) and [3., 1., 2.])
+        worker = SimpleNamespace(to_torch=lambda value, device: list(value), from_torch=lambda value, dtype: list(value))
+        torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))
+        oracle = """
+BUFFERS = (('A', (1,), 'float32', 'input'), ('D', (1,), 'float32', 'output'))
+def assess(before, after, expected): return {'ok': after['D'] == expected and after['A'] == before['A']}
+def torch_reference(A, D): return {'D': A}
+LIBRARY = {'name': 'any', 'version': '1', 'sha256': 'b' * 64}
+"""
+        probe = (task_registry.BASE / 'rl/library_probe.py').read_text()
+        for body, ok in (("return {'D': A}", True), ("return {'D': [9]}", False), ("A[0] = 7; return {'D': [2]}", False), ('1 / 0', False)):
+            module = {}
+            with self.subTest(body=body), mock.patch.dict(sys.modules, gpu_timing=SimpleNamespace(**vars(timing)), task_worker=worker, torch=torch):
+                exec(oracle + f'def _library(): return run\ndef run(A, D): {body}\n' + probe, module)
+                checks = [module['assess']({'A': [n], 'D': [0]}, {'A': [n], 'D': [n]}, [n]) for n in (1, 2)]
+                sys.modules['gpu_timing'].samples_ms(module['torch_reference'], ([2], [0]))
+            self.assertTrue(all(check['ok'] for check in checks))
+            self.assertEqual(checks[1]['library']['ok'], ok)
+            self.assertEqual(checks[1]['library'].get('ms'), 2. if ok else None)
+            self.assertNotIn('ms', checks[0]['library'])
 
 
 if __name__ == '__main__':
