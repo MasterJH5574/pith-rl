@@ -487,6 +487,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     quick_exit = config.get('quick_exit', False)
     if not isinstance(quick_exit, bool):
         raise ValueError('quick_exit must be true or false')
+    # "parallel_check" (default false): the judge checks the outputs of an evaluation's test cases beside the GPU's work and
+    # not between two launches (staged_measure.ParallelCheck). The verdict and its report are the same.
+    parallel_check = config.get('parallel_check', False)
+    if not isinstance(parallel_check, bool):
+        raise ValueError('parallel_check must be true or false')
     # "helpers_later" (default false): a GPU run's --save-only, --expect and --show are evaluated after the lease also when
     # they use a Python file beside the kernel (run_kernel.helper_definitions). Nothing the model sees changes.
     helpers_later = config.get('helpers_later', False)
@@ -583,7 +588,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         return output
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
-                               execution_runtime=execution_runtime, launch_deadline=launch_deadline, quick_exit=quick_exit)
+                               execution_runtime=execution_runtime, launch_deadline=launch_deadline, quick_exit=quick_exit,
+                               parallel_check=parallel_check)
 
     tracker = SandboxTracker()
 

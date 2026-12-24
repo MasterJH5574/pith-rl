@@ -175,11 +175,29 @@ def main(argv):
     staged = None
     if oracle is not None:
         plan, staged = _plan(oracle)
+
+    def begin():
+        """After go, before the measure."""
+        if oracle is not None:
+            mark = sys.modules[STAGED].mark  # phase times, for the records only
+            mark('go')
+        if deferred:
+            _restore_bridge()
+        if oracle is not None:
+            mark('bridge_ready')
+
+    def finish(report):
+        print(json.dumps(report))
+        sys.modules[STAGED].mark('printed')
+        if report.get('failure_kind') != 'execution':  # after a CUDA error the process ends as always
+            quick_exit()
+
+    import json
+    parallel = sys.modules[STAGED].parallel_check(plan, begin, finish) if oracle is not None else None
     touched = gpu_touched()
     if touched:
         print('measure_launcher: the GPU was touched before go: ' + repr(touched), file=sys.stderr)
         return NOT_READY
-    import json
     ready = {'import_seconds': round(time.monotonic() - started, 3), 'imported': imported, 'failed': failed,
              'bridge_deferred': deferred}
     if staged is not None:
@@ -194,18 +212,11 @@ def main(argv):
     if command != 'go':
         print('measure_launcher: unexpected command ' + repr(command[:80]), file=sys.stderr)
         return BAD_USAGE
+    if parallel is not None:
+        parallel.release()  # ends this process
+    begin()
     if oracle is not None:
-        mark = sys.modules[STAGED].mark  # phase times, for the records only
-        mark('go')
-    if deferred:
-        _restore_bridge()
-    if oracle is not None:
-        mark('bridge_ready')
-        report = sys.modules[STAGED].measure(plan)
-        print(json.dumps(report))
-        mark('printed')
-        if report.get('failure_kind') != 'execution':  # after a CUDA error the process ends as always
-            quick_exit()
+        finish(sys.modules[STAGED].measure(plan))
         return 0
     import runpy
     path = os.path.join(TRUSTED, entry)

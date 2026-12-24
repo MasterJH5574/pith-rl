@@ -127,7 +127,8 @@ class MeasureTests(unittest.TestCase):
                 self.assertEqual((now['marks'].get('quick_exit'), quick['marks'].get('quick_exit')), (None, True))
 
     def test_the_manifest(self):
-        quick = module('remote_executor')._quick_exit
+        switch = module('remote_executor')._switch
+        quick = lambda manifest: switch(manifest, 'quick_exit')
         self.assertEqual([quick({}), quick({'staged': True}), quick({'staged': True, 'quick_exit': True})], [False, False, True])
         for manifest in ({'quick_exit': True}, {'staged': True, 'quick_exit': 'yes'}):
             with self.assertRaises(ValueError):
@@ -149,7 +150,7 @@ class ClientTests(unittest.TestCase):
     def test_an_evaluation_asks_only_with_the_switch(self):
         from . import kcoral_evaluator
         for quick in (False, True):
-            stub = types.SimpleNamespace(launcher='', staged='', time_baseline=False, quick_exit=quick, wrapper='', worker='w',
+            stub = types.SimpleNamespace(launcher='', staged='', time_baseline=False, quick_exit=quick, parallel_check=False, wrapper='', worker='w',
                                          url='http://judge', expected_lease=lambda digest: 1)
             with self.subTest(quick), tempfile.TemporaryDirectory() as directory, \
                     mock.patch.object(kcoral_evaluator, 'precheck_judge', side_effect=InterruptedError):

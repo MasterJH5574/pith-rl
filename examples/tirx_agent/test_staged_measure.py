@@ -209,7 +209,7 @@ def reference(inputs):
 
 
 def measure(task, behaviour, staged, *, seed=1234, size=None, budget=40, slow_plan=False,
-            timing_only=False, time_baseline=False, quick_exit=False):
+            timing_only=False, time_baseline=False, quick_exit=False, parallel_check=False, deadline=None):
     """The envelope (or the raised error's text) of one stub measure of the stand-in kernel."""
     import hashlib
     worker, oracle, files = judge_files(task, size)
@@ -239,7 +239,9 @@ def measure(task, behaviour, staged, *, seed=1234, size=None, budget=40, slow_pl
                     'large_compile': False, **({'staged': True} if staged else {}),
                     **({'timing_only': True} if timing_only else {}),
                     **({'time_baseline': True} if time_baseline else {}),
-                    **({'quick_exit': True} if quick_exit else {})}
+                    **({'quick_exit': True} if quick_exit else {}),
+                    **({'parallel_check': True} if parallel_check else {}),
+                    **({'launch_deadline_seconds': deadline} if deadline else {})}
         cwd = os.getcwd()
         os.chdir(request)
         try:

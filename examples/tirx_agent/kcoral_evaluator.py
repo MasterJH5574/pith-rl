@@ -970,10 +970,12 @@ def trusted_files(task, size=None):
 
 class KcoralEvaluator:
     def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid=DEVICE, size=None, task='gemm',
-                 execution_runtime=None, image=None, launch_deadline=True, time_baseline=False, quick_exit=False):
+                 execution_runtime=None, image=None, launch_deadline=True, time_baseline=False, quick_exit=False,
+                 parallel_check=False):
         """time_baseline: every request also times the task's reference (baseline_ms), as calibration needs.
-        quick_exit: the measure's process ends at once after its report (measure_launcher.quick_exit)."""
-        self.time_baseline, self.quick_exit = time_baseline, quick_exit
+        quick_exit: the measure's process ends at once after its report (measure_launcher.quick_exit).
+        parallel_check: the outputs are checked beside the GPU's work (staged_measure.ParallelCheck)."""
+        self.time_baseline, self.quick_exit, self.parallel_check = time_baseline, quick_exit, parallel_check
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
@@ -1305,7 +1307,9 @@ class KcoralEvaluator:
             judge_files[STAGED] = self.staged
             manifest['staged'] = True
             if self.quick_exit:
-                manifest['quick_exit'] = True  # remote_executor._quick_exit
+                manifest['quick_exit'] = True  # remote_executor._switch
+            if self.parallel_check:
+                manifest['parallel_check'] = True  # remote_executor._switch
             if timing_only:
                 manifest['timing_only'] = True  # remote_executor._timing_only
             if launch_deadline is not None:

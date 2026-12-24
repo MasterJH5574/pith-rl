@@ -689,12 +689,17 @@ TIME_BASELINE_ENV = 'TIRX_TIME_BASELINE'
 QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'
 
 
-def _quick_exit(manifest):
-    """The manifest's quick_exit (a staged measure only)."""
-    quick = manifest.get('quick_exit', False)
-    if quick not in (True, False) or (quick and manifest.get('staged') is not True):
-        raise ValueError('quick_exit must be true or false, and needs the staged measure')
-    return quick
+# Set for a request whose outputs are checked beside the GPU's work (manifest parallel_check, a staged measure only;
+# staged_measure.ParallelCheck).
+PARALLEL_CHECK_ENV = 'TIRX_PARALLEL_CHECK'
+
+
+def _switch(manifest, name):
+    """The manifest's quick_exit or parallel_check (a staged measure only)."""
+    on = manifest.get(name, False)
+    if on not in (True, False) or (on and manifest.get('staged') is not True):
+        raise ValueError(f'{name} must be true or false, and needs the staged measure')
+    return on
 
 
 def _baseline_env(manifest):
@@ -999,7 +1004,8 @@ def prepare_measure(files, entry, manifest):
     deadline = _launch_deadline(manifest)
     extra = {**({DEADLINE_ENV: repr(deadline)} if deadline is not None else {}),
              **({TIMING_ONLY_ENV: '1'} if _timing_only(manifest) else {}), **_baseline_env(manifest),
-             **({QUICK_EXIT_ENV: '1'} if _quick_exit(manifest) else {})}
+             **({QUICK_EXIT_ENV: '1'} if _switch(manifest, 'quick_exit') else {}),
+             **({PARALLEL_CHECK_ENV: '1'} if _switch(manifest, 'parallel_check') else {})}
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
     prepared.artifacts, prepared.large_compile, prepared.seconds = artifacts, large_compile, seconds
@@ -1050,8 +1056,7 @@ def prepare_measure(files, entry, manifest):
                                                _text(prepared.stderr + err), prepared.wall)
             prepared.close()
         prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()], measure_seconds=seconds)
-        if manifest.get('quick_exit'):
-            prepared.marks['quick_exit'] = True
+        prepared.marks.update({name: True for name in ('quick_exit', 'parallel_check') if manifest.get(name)})
         if prepared.result is None:
             prepared.marks['launcher'] = prepared.launcher
         return prepared

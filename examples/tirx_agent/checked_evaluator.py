@@ -257,7 +257,7 @@ def needs_large_compile(checks):
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True,
-                 time_baseline=False, quick_exit=False):
+                 time_baseline=False, quick_exit=False, parallel_check=False):
         self.directory = directory
         self.image = image
         self.count = 0
@@ -275,7 +275,8 @@ class CheckedEvaluator:
         # The judge's prepare step runs in this backend's sandbox from the same pinned image.
         self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
                                    execution_runtime=self.execution_runtime, image=image,
-                                   launch_deadline=launch_deadline, time_baseline=time_baseline, quick_exit=quick_exit)
+                                   launch_deadline=launch_deadline, time_baseline=time_baseline, quick_exit=quick_exit,
+                                   parallel_check=parallel_check)
 
     async def _evaluate_clean(self, source, metadata, checks):
         if needs_large_compile(checks):
