@@ -64,7 +64,7 @@ def executable(path, text):
 class Launch:
     """One launch of a cluster script of the repository `source`, in a directory of its own."""
 
-    def __init__(self, script, arguments, config, source=REPO, **environment):
+    def __init__(self, script, arguments, config, source=REPO, image=DIGEST, **environment):
         self.root = Path(tempfile.mkdtemp(prefix='tirx-launch-')).resolve()
         repo, home, self.capture = self.root / 'repo', self.root / 'home', self.root / 'capture'
         (repo / RL).mkdir(parents=True)
@@ -102,10 +102,10 @@ class Launch:
         for place in ('shared', 'local'):  # the shared extraction of the task image and the node's own
             (self.root / place / 'x/opt').mkdir(parents=True)
             (self.root / place / 'x/opt/task-provenance.json').write_text('{}')
-            (self.root / place / 'x.image-sha256').write_text(DIGEST + '\n')
+            (self.root / place / 'x.image-sha256').write_text(image + '\n')
         validated = runtime / 'tirx-enroot/validated'
         validated.mkdir(parents=True)
-        task = {'rootfs': str(self.root / 'shared/x'), 'source_image': f'sha256:{DIGEST}', 'node': 'validation'}
+        task = {'rootfs': str(self.root / 'shared/x'), 'source_image': f'sha256:{image}', 'node': 'validation'}
         (validated / 'executor.json').write_text(json.dumps(
             {'runtime_id': 'r', 'validated': True, 'sandbox_cpus': 4, 'numsim_layer': '/layer.json',
              'execution_sha256': {'enroot_worker.py': hashlib.sha256(
@@ -208,6 +208,16 @@ class LaunchScripts(unittest.TestCase):
                           two.options['--global-batch-size']), ('40', '2', '40'))
         self.assertEqual([(n['node'], n['slots']) for n in two.executor['placement']['nodes']],
                          [('localhost', 24), ('engines', 24)])
+
+    def test_every_launch_refuses_the_image_of_another_checkout(self):
+        # The gate and the checkers in the image change together (localize_rootfs.check_image).
+        data = {'TIRX_PROMPT_DATA': f'{RL}/data/t180-c131072/silu_and_mul.jsonl'}
+        for script, arguments, environment in ((ROLLOUT, ['label'], {}), (ONE_STEP, [], {}), (ASYNC, [], {'TIRX_ASYNC_STEPS': '2'})):
+            with self.subTest(script):
+                launch = Launch(script, arguments, CONFIG, image='ab' * 32, **data, **environment)
+                self.assertNotEqual(launch.run.returncode, 0)
+                self.assertIn('this checkout belongs to', launch.output)
+                self.assertFalse(launch.localized or launch.argv or launch.executor)
 
     def test_training_refuses_a_context_the_trainer_cannot_take(self):
         launch = Launch(ONE_STEP, [], {**CONFIG, 'context_tokens': 131070})
