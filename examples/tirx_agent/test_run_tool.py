@@ -879,7 +879,7 @@ class ChannelTest(unittest.TestCase):
                     ('saves nothing', ran, '', 4, (None, b'last')), ('does not compile', failed, '', 4, (None, b'last')),
                     ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (None, b'last')),
                     ('unreachable', None, '', 4, (None, b'last')), ('no runs left', ran, '', 0, (None, b'last')),
-                    ('mistyped', ran, '--fil 1 --typo', 4, (b'last', b'before'))):
+                    ('mistyped', ran, '--fil 1 --typo', 4, (None, b'last'))):
                 output.write_bytes(b'last')
                 previous.write_bytes(b'before')
                 runner.limit = limit

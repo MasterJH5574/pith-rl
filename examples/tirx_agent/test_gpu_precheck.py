@@ -687,8 +687,18 @@ class RunKernelCheckTest(unittest.TestCase):
                 old, new, moved = 'old', 'new', None  # what the default file is then; moved: only the previous one is there
                 for argv, sent, simulate, left in (
                         ([], True, None, new), ([], False, None, moved), (['--save', str(output)], True, None, new),
-                        (['--set', 'X=('], True, None, moved), (['--typo'], True, None, old),
-                        (['--check-args'], True, None, old), (['--save', str(mine)], True, None, old),
+                        (['--set', 'X=('], True, None, moved), (['--check-args'], True, None, old),
+                        (['--save', str(mine)], True, None, old),
+                        # What the parser refuses does not take place either, and its corrected repeat still finds what it reads.
+                        (['--typo'], True, None, moved), (['--show'], True, None, moved), (['--save'], True, None, moved),
+                        (['--typo', '--check-args'], True, None, old), (['--typo', f'--save={mine}'], True, None, old),
+                        (['--typo', '--save', str(output)], True, None, moved),
+                        (['--inptus', str(output)], True, None, old), (['--typo', '--inputs', str(previous)], True, None, old),
+                        (['--help'], True, None, old),
+                        # A file whose name only contains the name is another file.
+                        (['--inputs', str(Path(directory) / 'my-run-output.npz')], True, None, moved),
+                        (['--set', "X=np.load('run-output.npz.npz')['X']"], True, None, new),
+                        (['--set', "X=np.load('./run-output.previous.npz')['X']"], False, None, old),
                         (['--inputs', str(output)], False, None, old), (['--inputs', str(previous)], False, None, old),
                         (['--cpu'], None, simulated, moved), (['--cpu', '--inputs', str(link)], None, simulated, moved),
                         (['--cpu', '--set', 'X=('], None, simulated, moved), (['--cpu'], None, unready, moved),
@@ -703,7 +713,7 @@ class RunKernelCheckTest(unittest.TestCase):
                         try:
                             self.kernel.main([str(Path(directory) / 'none.py'), *argv], stdout=io.StringIO())
                         except SystemExit:
-                            self.assertEqual(argv, ['--typo'])
+                            self.assertTrue({'--typo', '--show', '--save', '--inptus', '--help'} & set(argv), argv)
                         self.assertEqual((output.read_bytes() if output.exists() else None, previous.read_bytes(), mine.read_bytes()),
                                          ({old: earlier, new: b'new', moved: None}[left], b'before' if left == old else earlier, b'saved'))
                         if left is moved:  # one more run that fails keeps the last output

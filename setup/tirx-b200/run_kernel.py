@@ -42,8 +42,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
                        A run that saves to the default file first renames the earlier run's file to
-                       run-output.previous.npz, also when it then fails or does not take place, unless this
-                       run's own options name one of the two files.
+                       run-output.previous.npz, also when it then fails or does not take place, for example for
+                       a mistyped option. Both files stay when an argument other than --save's names a
+                       file with one of these two names.
   --save-only NAME[=EXPR]
                        save only this: a parameter, e.g. --save-only Y, or under the key NAME an
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
@@ -1910,15 +1911,25 @@ def command_line():
     return parser
 
 
-def set_earlier_aside(options):
+def set_earlier_aside(arguments):
     """Rename the earlier run's file at the default --save path to PREVIOUS, so that a run that saves nothing leaves none to
     be read as its own (gqa_varlen_prefill 5498018.531 episode 5), whether it failed or did not take place (mla_decode
     5501454.412 episode 0: the GPU service was unavailable). Nothing is lost: after more such runs PREVIOUS is still the
-    last output. A file under a name the model chose stays, and so do both when this run's own arguments name one."""
+    last output. A file under a name the model chose stays, and so do both when an argument names a file called like one,
+    which this run, or its repeat without the mistake, reads. The command line may be one the parser refuses. The
+    controller's own runs (--stage, --check-args) rename nothing."""
     path = Path(DEFAULT_SAVE)
-    read = [options.inputs or '', *options.assignments, *options.expect, *options.show, *options.save_only]
-    if Path(os.path.abspath(options.save)) == path and not any(name in text for name in (path.name, PREVIOUS)
-                                                                  for text in read):
+    save, read, rest = str(path), [], iter(full_arguments(arguments, os.getcwd()))
+    for arg in rest:
+        name, equals, value = arg.partition('=')
+        if name in ('--stage', '--check-args'):
+            return
+        if name == '--save':
+            save = value if equals else next(rest, save)
+        else:
+            read.append(arg)
+    named = re.compile(rf'(?<![\w.-])(?:{re.escape(path.name)}|{re.escape(PREVIOUS)})(?![\w.-])')
+    if Path(os.path.abspath(save)) == path and not any(map(named.search, read)):
         try:
             path.replace(path.with_name(PREVIOUS))
         except OSError:  # there is none
@@ -1962,13 +1973,15 @@ def main(argv=None, stdout=None):
     except SystemExit as error:
         if error.code == 2 and '--check-args' in arguments:  # the GPU run's parser refuses the same way
             print(CHECKED, file=sys.stderr)
+        if error.code == 2:
+            set_earlier_aside(arguments)
         raise
     global BESIDE
     BESIDE = Path(options.file).resolve().parent
     printer = Printer()
     report = {}
     # Once in a run: when all it reads is read, else at its end.
-    starting = functools.cache(lambda: None if options.stage or options.check_args else set_earlier_aside(options))
+    starting = functools.cache(lambda: set_earlier_aside(arguments))
     try:
         if options.stage == 'compile':
             return compile_stage(options, stdout)
