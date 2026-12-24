@@ -1108,8 +1108,11 @@ def shown_later(directory, printer):
     with open(Path(directory) / SHOWN_LATER, 'rb') as handle:
         (given, before, outputs, arrays, writeable, changed, printer.lines, printer.dropped, state,
          python_state) = pickle.load(handle)
+    # Every array is loaded writable or already as it was. NumPy refuses to set the flag again on a large array of an
+    # ml_dtypes type: its memory is the loaded bytes object, which nothing else holds.
     for array, flag in zip(arrays, writeable):
-        array.flags.writeable = flag
+        if array.flags.writeable != flag:
+            array.flags.writeable = flag
     np.random.set_state(state)
     random.setstate(python_state)
     return given, before, outputs, changed
