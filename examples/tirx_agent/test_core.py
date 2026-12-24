@@ -674,12 +674,14 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             'S (state) [1, 4, 128]: 96 of 512 checked elements are wrong; axis 0: all 1 indices; axis 1: 3 of '
             '4 indices (1-3), most at 3 (64); axis 2: 64 of 128 indices (64-127); some positions: [0, 1, 64], [0, 3, 127]'])
         kept = {'elements': 64, 'axes': [{'axis': 1, 'indices_holding': 1, 'of': 4, 'indices': '3'}]}
-        for initial, text in ((kept, '64 of the wrong elements have the same value as before the launch; axis 1: 1 of '
+        for initial, text in ((kept, '64 of the wrong elements hold the same bytes as before the launch; axis 1: 1 of '
                                      '4 indices (3); some positions'),
-                              ({'elements': 96}, '; 96 of the wrong elements have the same value as before the launch; '
+                              ({'elements': 96}, '; 96 of the wrong elements hold the same bytes as before the launch; '
                                                  'some positions')):
             case['where'] = [{**part, 'still_initial': initial}]
             self.assertIn(text, tool_result(report, 1, None)['details']['failed_where'][0])
+        case['where'] = [{**part, 'still_initial': {'elements': 96, 'meaning': 'what it means'}}]
+        self.assertIn('hold the same bytes as before the launch (what it means); some', tool_result(report, 1, None)['details']['failed_where'][0])
         case['where'] = [{**part, 'still_initial': kept, 'positions': [[10**6] * 5] * 99}] * 6
         shown = tool_result(report, 1, None)['details']['failed_where']
         self.assertLessEqual(max(map(len, shown)), 1000)
@@ -1849,7 +1851,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True),
                                              episode_messages='v11')
         sized = ("The command reached the sandbox's per-command time limit of 220 s (wall clock) and was "
-                 "stopped; the output shows only what it printed before then. A longer timeout inside the "
+                 "stopped; the output shows only what it printed before then. A check that was still running "
+                 "was stopped by this limit and gave no verdict on the kernel. A longer timeout inside the "
                  "command does not extend this limit.")
         self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'], sized)
         # Every version names the limit the sandbox reports (v10 left it out until 2026-12-11).
@@ -1866,7 +1869,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), environment=environment)
         self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
                          "The command reached the sandbox's per-command time limit of 220 s (wall clock) and was "
-                         "stopped; the output shows only what it printed before then. A longer timeout inside the "
+                         "stopped; the output shows only what it printed before then. A check that was still running "
+                         "was stopped by this limit and gave no verdict on the kernel. A longer timeout inside the "
                          "command does not extend this limit. Time the GPU tools in /workspace/.tirx spend waiting "
                          "for or running on the GPU does not count toward this limit.")
 
@@ -1880,7 +1884,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), environment=TimedOutEnvironment())
         self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
                          "The command reached the sandbox's per-command time limit and was stopped; the output "
-                         "shows only what it printed before then. A longer timeout inside the command does not "
+                         "shows only what it printed before then. A check that was still running was stopped by "
+                         "this limit and gave no verdict on the kernel. A longer timeout inside the command does not "
                          "extend this limit.")
 
     def test_cpu_limit_kill_needs_a_kill_signal_and_the_limit_in_cpu_time(self):

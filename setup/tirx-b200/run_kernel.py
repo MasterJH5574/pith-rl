@@ -24,10 +24,14 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them. An
                        ml_dtypes bfloat16 array, which np.savez stores as raw 2-byte elements (|V2), is
                        read back as bfloat16 values.
-  --fill VALUE         value of every parameter not set (default 0; e.g. nan shows unwritten elements).
+  --fill VALUE         value that every parameter not set, inputs as well as outputs, holds before the
+                       launch (default 0; integer parameters hold 0 for nan and inf). An element that
+                       holds it after the launch was either not written or written with that value: with
+                       nan, a NaN that the kernel wrote looks like an element it did not write.
   --raw NAME           pass NAME's array as raw bits (its itemsize must match the parameter's dtype)
                        instead of converting its values to the parameter's dtype.
-  What to show (outputs are the parameters whose contents the kernel changed):
+  What to show (outputs are the parameters whose bytes differ after the launch; a kernel that writes the
+  bytes that were there leaves no difference):
   --show EXPR          print an expression of the parameters after the launch and of the inputs as
                        given, e.g. --show 'Y[:4, :8]'; repeatable. Without --show or --expect, a
                        preview of every output is printed.
@@ -90,10 +94,13 @@ import time
 import traceback
 
 DEFAULT_SAVE = '/workspace/run-output.npz'
+# Of each parameter after the launch, whose bytes are compared with those before it.
+CHANGED, SAME = 'output (its bytes changed)', 'same bytes as before the launch'
 PREVIOUS = 'run-output.previous.npz'  # beside it: the file of the run before
 MAX_BYTES = 512 * 1024**2
 PRINT_LINES = 90  # the printed result stays well inside what a tool result shows
 PREVIEW_LINES = 12
+RAGGED = 32  # values printed of a tuple or list whose values have different shapes
 ERROR_CHARS = 3000
 MISMATCHES = 8
 # Gate files in the image (checker_compat.py): the same loop rolling and lowering for the
@@ -541,8 +548,16 @@ class Printer:
 
 def formatted(array):
     np = _numpy()
+    try:
+        value = np.asarray(array)
+    except ValueError:  # a tuple or list of values with different shapes is no array: its values, one after another
+        if not isinstance(array, (tuple, list)):
+            raise
+        items = [formatted(item) for item in array[:RAGGED]] + ([f'... ({len(array) - RAGGED} more)'] if len(array) > RAGGED else [])
+        opened, closed = '()' if isinstance(array, tuple) else '[]'
+        return opened + ',\n'.join(items).replace('\n', '\n ') + closed
     with np.printoptions(threshold=256, edgeitems=4, linewidth=110, precision=6, suppress=True):
-        return np.array2string(np.asarray(array), separator=' ')
+        return np.array2string(value, separator=' ')
 
 
 def namespace(values):
@@ -659,7 +674,7 @@ def compare_case(printer, case, outputs):
                         + (f'; most at {most}' if most else ''))
         kept = part.get('still_initial')
         if kept:
-            printer.add(f'    {kept["elements"]} of these {part["failed"]} have the same value as before the launch'
+            printer.add(f'    {kept["elements"]} of these {part["failed"]} hold the same bytes as before the launch ({kept["meaning"]})'
                         + ''.join(f'; axis {axis["axis"]}: at {axis["indices_holding"]} of {axis["of"]} indices: '
                                   f'{axis["indices"]}' for axis in kept.get('axes', [])))
         for sample in part['samples']:
@@ -1108,7 +1123,7 @@ def gpu_stage(options, entry, params, host, values, printer):
     printer.add(f'ran {entry} once on {dev.device_name or "the GPU"}')
     for name, shape, dtype in params:
         source = 'task case' if options.task_case else 'given' if name in values else f'fill {options.fill}'
-        kind = 'scalar' if shape is None else ('output (changed)' if name in changed else 'unchanged')
+        kind = 'scalar' if shape is None else (CHANGED if name in changed else SAME)
         printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
     return executable, args, after, changed
 
@@ -1935,7 +1950,7 @@ def main(argv=None, stdout=None):
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
             for name, shape, dtype, source in report['parameters']:
                 source = 'task case' if options.task_case else source
-                kind = 'scalar' if shape is None else ('output (changed)' if name in report['changed'] else 'unchanged')
+                kind = 'scalar' if shape is None else (CHANGED if name in report['changed'] else SAME)
                 printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
             diagnostics = report.get('diagnostics', [])
             for item in diagnostics[:3]:

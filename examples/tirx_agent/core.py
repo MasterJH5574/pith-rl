@@ -115,13 +115,15 @@ CUT_TURN_NOTE = CUT_TURN + " The controller removed the turn's text from the con
 # next context holds where the turn ended up (a decision, a half-written command) and not its preamble.
 CUT_TURN_ELIDED = '[... the start of this turn was removed from the context ...]\n'
 CUT_TURN_TAIL = CUT_TURN + " The controller kept only the end of the turn's text in the context."
+# An episode whose probe was stopped there in its last step read that NumSim hung, and rewrote its kernel.
+STOPPED_CHECK = 'A check that was still running was stopped by this limit and gave no verdict on the kernel.'
 # The note on a command the sandbox stopped at its per-command (wall-clock) time limit: its value when
 # the sandbox reports it (environment.last_run time_limit_seconds, the task's command_timeout).
 TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and was stopped; the output "
-                "shows only what it printed before then. A longer timeout inside the command does not "
+                "shows only what it printed before then. " + STOPPED_CHECK + " A longer timeout inside the command does not "
                 "extend this limit.")
 TIMEOUT_NOTE_LIMIT = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and "
-                      "was stopped; the output shows only what it printed before then. A longer timeout "
+                      "was stopped; the output shows only what it printed before then. " + STOPPED_CHECK + " A longer timeout "
                       "inside the command does not extend this limit.")
 # Added to the note when the episode has the GPU tools (config "run_kernel"; gpu_run.RunnerEnvironment):
 # the worker pauses a command's limit while a GPU tool's request is out (enroot_worker.GpuChannel), so a
@@ -401,7 +403,7 @@ def _reads_unwritten_register(checks):
 
 def _failed_where(parts):
     """One bounded line per wrong output of a failed test case (public_case.failed_where): how many of its
-    checked elements fail, at which indices of each axis, how many of them the kernel left as they were before
+    checked elements fail, at which indices of each axis, how many of them hold the same bytes as before
     the launch, and some of their positions."""
     def indices(axis, count):
         return f"; axis {axis['axis']}: " + (f"all {axis['of']} indices" if count == axis['of'] else
@@ -415,7 +417,9 @@ def _failed_where(parts):
                 text += ', most at ' + ', '.join(f"{most['index']} ({most['failed']})" for most in axis['most_failures'])
         kept = part.get('still_initial')
         if kept:
-            text += f"; {kept['elements']} of the wrong elements have the same value as before the launch"
+            text += f"; {kept['elements']} of the wrong elements hold the same bytes as before the launch"
+            if 'meaning' in kept:  # not in a report stored before 2026-12-24
+                text += f" ({kept['meaning']})"
             text += ''.join(indices(axis, axis['indices_holding']) for axis in kept.get('axes', []))
         lines.append(_clip(f"{text}; some positions: {', '.join(map(str, part['positions']))}", WHERE_CHARS))
     return lines

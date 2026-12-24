@@ -32,7 +32,7 @@ CASES = [
     ('affine-match', f"{RUN} affine.py --set 'X=np.arange(64).reshape(8, 8)' --expect 'Y=2 * X + 1'", 0,
      ['expect Y: MATCH: 0 of 64'], ['MISMATCH']),
     ('affine-preview-nan-fill', f"{RUN} affine.py --fill nan --set 'X=np.ones((8, 8))'", 0,
-     ['Y: float32[8, 8] output (changed), fill nan', 'Y =', '3.'], ['X =']),
+     ['Y: float32[8, 8] output (its bytes changed), fill nan', 'Y =', '3.'], ['X =']),
     ('bf16-rounded-match', f"{RUN} to_bf16.py --set 'X=np.linspace(-2, 2, 64).reshape(4, 16)' "
      "--expect 'Y=X' --rtol 0.004 --show 'Y[0, :6]'", 0, ['expect Y: MATCH', 'Y[0, :6] ='], []),
     ('bf16-exact-mismatch', f"{RUN} to_bf16.py --set 'X=np.linspace(-2, 2, 64).reshape(4, 16)' --expect 'Y=X'", 0,
@@ -84,7 +84,7 @@ NSIGHT_OFFLINE = ('nsight-cli', 'nsys-stats', 'nsys-export', 'ncu-import')
 # The same requests on the B200 through the judge (RunnerEnvironment), one at a time.
 GPU_CASES = [
     ('gpu-affine-match', f"{GPU} {S}affine.py --set 'X=np.arange(64).reshape(8, 8)' --expect 'Y=2 * X + 1' "
-     "--save /workspace/gpu/affine.npz", 0, ['[GPU runs used: 1 of', 'ran affine once on', 'Y: float32[8, 8] output (changed)',
+     "--save /workspace/gpu/affine.npz", 0, ['[GPU runs used: 1 of', 'ran affine once on', 'Y: float32[8, 8] output (its bytes changed)',
                                              'saved to /workspace/gpu/affine.npz', 'expect Y: MATCH: 0 of 64'],
      ['MISMATCH', '/work/']),
     ('gpu-saved-npz', "python -c \"import numpy as np; d=np.load('/workspace/gpu/affine.npz'); "

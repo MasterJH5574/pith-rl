@@ -378,8 +378,8 @@ NEXT_STEPS = {
     'checker_execution': 'The check reached no verdict: it neither clears the kernel nor proves a defect.',
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
                           'for each output, the failed elements per axis, a sample of them and, in still_initial, how '
-                          'many of them have the same value as before the launch. numsim is a test you can use, on one '
-                          'case; evaluate runs other cases on the GPU.',
+                          'many of them hold the same bytes as before the launch, with what that means. numsim is a test '
+                          'you can use, on one case; evaluate runs other cases on the GPU.',
 }
 # A tensor at a byte offset that its element size does not divide is reported as unsupported, although an access to it
 # faults on the GPU, so the sentence for checker_unsupported does not fit. By the text, in both wordings: the exception
@@ -2864,8 +2864,8 @@ FINDINGS_REASON = '{count} finding{s}; the first: {kind}: {message} ({where})'
 NO_VERDICT_REASON = 'no verdict; the first finding: {kind}: {message} ({where})'
 NOT_PASSED = '{tool} did not pass; see report.'
 MISMATCH_REASON = 'the NumSim outputs differ from the expected ones; see report.'
-MISMATCH_INITIAL = ('the NumSim outputs differ from the expected ones: {count} of the {failed} wrong elements have the same '
-                    'value as before the launch; see report.')
+MISMATCH_INITIAL = ('the NumSim outputs differ from the expected ones: {count} of the {failed} wrong elements hold the '
+                    'same bytes as before the launch ({meaning}); see report.')
 
 
 def last_not_passed(report):
@@ -2920,8 +2920,15 @@ def reason_of(result):
         reason = shape.format(message=missing or clip(str(first.get('message')), max(room, 40)), **fields)
     elif result.get('failure_kind') == 'numerical_mismatch':
         parts = [part for part in report.get('mismatches') or [] if isinstance(part, dict)]
-        count = sum(part['still_initial']['elements'] for part in parts if 'still_initial' in part)
-        reason = MISMATCH_INITIAL.format(count=count, failed=sum(part['failed'] for part in parts)) if count else MISMATCH_REASON
+        kept = [part['still_initial'] for part in parts if 'still_initial' in part]
+        reason = MISMATCH_REASON
+        if kept:
+            meanings = {part.get('meaning') for part in kept}
+            if len(meanings) > 1 or None in meanings:  # outputs that began with different contents, or a stored report
+                from public_case import HELD
+                meanings = {HELD}  # true of every value
+            reason = MISMATCH_INITIAL.format(count=sum(part['elements'] for part in kept), meaning=meanings.pop(),
+                                             failed=sum(part['failed'] for part in parts))
     elif isinstance(report.get('summary'), str):
         reason = report['summary']
     else:
