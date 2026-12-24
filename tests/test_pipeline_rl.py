@@ -34,7 +34,8 @@ def test_pause_mode_and_disk_reload_preserve_cache_only_when_enabled(engine_modu
     requests = []
 
     def post(url, *, json, timeout=None):
-        assert timeout is None  # Weight reloads keep their normal unbounded wait.
+        # A reload from disk keeps its normal unbounded wait; pause and resume are bounded.
+        assert timeout == (None if url.endswith("/update_weights_from_disk") else engine_module.WEIGHT_SYNC_TIMEOUT)
         requests.append((url, json))
         return types.SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"success": True})
 
