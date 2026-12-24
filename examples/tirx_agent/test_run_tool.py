@@ -1531,6 +1531,20 @@ r.noted_load({path!r}, prefix={prefix!r})
                                  [prefix == 'run_kernel: compile: ' or not i for i in range(len(loading))])
                 self.assertFalse(loading[0].endswith('.'))
 
+    def test_a_call_of_a_kernel_object_names_the_cause(self):
+        launcher = _module('tool_launcher')
+        directory = str(Path(launcher.__file__).parent)
+        for library, script, noted in ((True, 'Kernel()()', True), (False, 'Kernel()()', False), (True, 'None()', False)):
+            code = (f'import sys, types; sys.path.insert(0, {directory!r}); import tool_launcher as l; l.wait_for_go = lambda: None; '
+                    + ("sys.modules['tirx_kernels.tirx_lite.entry'] = types.ModuleType('entry'); " if library else '')
+                    + f'l.main(["-c", "class Kernel: pass\\n{script}"])')
+            done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=60)
+            with self.subTest(library=library, script=script):
+                self.assertEqual(done.returncode, 1)
+                last = done.stderr.rstrip().splitlines()[-1]
+                self.assertEqual(last == launcher.KERNEL_NOT_COMPILED, noted, done.stderr)
+                self.assertIn("' object is not callable\n", done.stderr)
+
     def test_output_before_the_cpu_limit_arrives(self):
         """The launcher's script under the sandbox's own prlimit, its environment from _tool_env."""
         import resource

@@ -289,12 +289,19 @@ class ShimPrecheckTest(unittest.TestCase):
         self.assertEqual((code, output.strip()), (0, 'request prepared'))
         return request
 
+    def test_a_command_before_the_script_is_named(self):
+        code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', 'timeout', '100', 'python', 'ok.py')
+        self.assertIn("FileNotFoundError: [Errno 2] No such file or directory: '/work/timeout'\nkcoral_python: the arguments after "
+                      "'--' are Python's own, so timeout was taken as the file name of a Python script, not as a command\n", output)
+        self.assertEqual(code, 1)
+
     def test_a_script_that_was_not_sent(self):
         code, output = self.refused('kcoral_python', '--send', 'kernel.py', '--', 'ok.py')
         self.assertIn("FileNotFoundError: [Errno 2] No such file or directory: '/work/ok.py'\n", output)
         self.assertIn('the files sent with --send are in /work, the directory the command runs in, under their own '
                       'names: kernel.py', output)
         self.assertEqual(code, 1)
+        self.assertNotIn('not as a command', output)
         code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', '/workspace/ok.py')
         self.assertIn("No such file or directory: '/workspace/ok.py'", output)
         code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', '/tmp/ok.py')

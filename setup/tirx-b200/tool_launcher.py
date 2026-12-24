@@ -33,6 +33,10 @@ DEVICE_FAILED = 88
 # Interpreter options that need no handling here (they only matter for a fresh interpreter).
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P'}
 
+# Python's own error names only the class.
+KERNEL_NOT_COMPILED = ('kcoral_python: @txl.kernel() returns a Kernel object, which holds the traced kernel. It is not compiled, '
+                       'so it cannot be called.')
+
 # The request's compiles prepared off the lease (precompile.py, mounted with their directory only for a
 # request that prepares them; remote_runner.prepare_python).
 PRECOMPILE = '/opt/artifacts/precompile.py'
@@ -223,12 +227,21 @@ def run(argv):
     return 0
 
 
+def name_the_cause(error):
+    """Add KERNEL_NOT_COMPILED to the error of a script that called a @txl.kernel() object."""
+    if str(error) == "'Kernel' object is not callable" and 'tirx_kernels.tirx_lite.entry' in sys.modules:
+        error.add_note(KERNEL_NOT_COMPILED)
+
+
 def main(argv):
     code = wait_for_go()
     if code is not None:
         return code
     try:
         return run(argv)
+    except TypeError as error:
+        name_the_cause(error)
+        raise
     finally:
         mark('app_end')
 
