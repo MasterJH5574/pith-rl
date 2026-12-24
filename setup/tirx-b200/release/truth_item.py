@@ -6,11 +6,13 @@ sys.path.insert(0, str(SETUP / 'truth'))
 import in_sandbox, truth
 
 
+LEFT_OUT = re.compile(r'(^|/)(__pycache__|release|start-kernels|kb/generated)(/|$)|\.jsonl$|/(remote_executor|measure_launcher|staged_measure)\.py$|/test_(?!core\.py|harness_messages\.py)\w+\.py$')
+
+
 def pack(path, *folders):
-    """The folders as the sandbox gets them: without the release check, whose texts are no part of a run."""
+    """The folders as the sandbox gets them: without what no message comes from (LEFT_OUT; items.json says the same)."""
     with tarfile.open(path, 'w:gz') as tar:
-        for source, name in folders:
-            tar.add(source, arcname=name, filter=lambda t: None if '__pycache__' in t.name or '/release' in t.name or '/kb/generated' in t.name or '/start-kernels' in t.name or re.search(r'/test_(?!core\.py|harness_messages\.py)\w+\.py$', t.name) else t)
+        for source, name in folders: tar.add(source, arcname=name, filter=lambda t: None if LEFT_OUT.search(t.name) else t)
 
 
 (STATE / 'executor.json').write_text(json.dumps(runtime()))

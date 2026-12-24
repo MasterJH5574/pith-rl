@@ -74,5 +74,5 @@ while todo and not stop or running:
         running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], logs / f'{name}.log'), time.time()))
         say('start ', r['name'], 'on', node.name)
     time.sleep(5)
-if todo: say(len(todo), 'not started after the failure')
+if todo: say(len(todo), 'not started: the run was stopped or a check failed')
 say('end:', len(failed), 'failed', *failed); sys.exit(bool(failed or todo))
