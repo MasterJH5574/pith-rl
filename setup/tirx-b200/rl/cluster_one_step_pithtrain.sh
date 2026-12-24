@@ -150,12 +150,13 @@ runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
 # Sandboxes read a verified node-local extraction of the same image, at one path on every node, not the shared one.
 import sys
 sys.path.insert(0, 'setup/tirx-b200/rl')
-from localize_rootfs import cpu_model, localize
+from localize_rootfs import check_image, cpu_model, localize
 import sandbox_memory
 import sandbox_widths
 # Where sandbox steps go (environment.make_environment): the nodes with slots, node 0 first.
 nodes = [{'node': node, 'slots': int(slots), 'state_directory': runtime['state_directory']} for node, slots in
          zip(os.environ['TIRX_STEP_NODES'].split(','), os.environ['TIRX_SANDBOX_SLOTS'].split(',')) if int(slots)]
+check_image(runtime)
 print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
 print('Sandbox CPUs:', sandbox_widths.apply(runtime, os.environ), flush=True)
 runtime['placement'] = {'nodes': nodes}
