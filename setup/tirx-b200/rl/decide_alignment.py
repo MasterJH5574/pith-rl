@@ -6,14 +6,16 @@ usage: decide_alignment.py <results dir of the run> --by NAME [--reason TEXT] AC
   drop EPISODE [EPISODE ...]        leave these episodes out, then check again
   skip                              no update with this batch; the run goes on
   stop                              end the run cleanly; the weights are saved
+It refuses to answer a run that no longer beats, and to replace an answer that the run has not read yet.
 """
 import argparse
 import json
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.alignment_hold import checked, write  # noqa: E402
+from examples.tirx_agent.alignment_hold import answerable, checked, write  # noqa: E402
 
 
 def main():
@@ -37,7 +39,7 @@ def main():
     if args.action == 'show':
         worst = sorted(alert['episodes'], key=lambda row: -row['k3_kl'])[:5]
         print(json.dumps({**{key: alert.get(key) for key in (
-            'id', 'state', 'failures', 'refused', 'measured', 'policy', 'weights', 'deadline', 'no_answer')},
+            'id', 'state', 'failures', 'refused', 'standing', 'updated_at', 'measured', 'policy', 'weights', 'deadline', 'no_answer')},
             'worst_episodes': worst}, indent=1))
         return
     decision = {'id': alert['id'], 'action': args.action, 'by': args.by, 'reason': args.reason}
@@ -45,12 +47,13 @@ def main():
         decision.update(limits=args.limits, scope='run' if args.run else 'batch')
     if args.action == 'drop':
         decision['episodes'] = args.episodes
-    try:
-        checked(decision, alert)
-    except ValueError as error:
-        sys.exit(f'Not written: {error}')
     # The run's own folder name, wherever the container saw it.
     path = args.results / 'alignment' / f'rollout-{alert["rollout_id"]}' / 'decision.json'
+    try:
+        checked(decision, alert)
+        answerable(alert, path, time.time())
+    except ValueError as error:
+        sys.exit(f'Not written: {error}')
     write(path, decision)
     print('Wrote', path, json.dumps(decision))
 

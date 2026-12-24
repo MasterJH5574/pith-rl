@@ -15,14 +15,17 @@ The driver then writes an alert, saves the weights of the updates made so far, a
     "drop"    and "episodes": [...]: leave these out, then check again;
     "skip"    make no update with this batch and go on;
     "stop"    end the run cleanly.
-A decision that is refused, or after which the batch still fails, changes nothing: the alert says why, with a new id
-after a new check. Without an answer in time the run stops, or skips the batch (alignment_policy.hold_options); it
+A refused decision changes nothing. After one that was applied but left the batch failing, the alert says why under a
+new id, and its drops and limits still count for the next: decisions on one batch add up. Without an answer in time
+the run stops, or skips the batch (alignment_policy.hold_options); it
 never skips two batches in a row by itself.
 
-A stop leaves the weights and the optimizer of every update made, as a committed checkpoint whose unconsumed groups
-include the held one, and keep-checkpoint beside it, which tells the launch scripts not to delete it.
+Once the weights are written, keep-checkpoint names them, whatever fails later in the save. A stop leaves the weights
+and the optimizer of every update made, as a committed checkpoint whose unconsumed groups include the held one;
+keep-checkpoint tells the launch scripts not to delete it.
 TIRX_ALIGNMENT_DIR is on shared storage (node_local_output.sh); a run without it uses its own output directory.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +37,7 @@ from .alignment_policy import change, hold_options
 POLL_SECONDS = 10
 BEAT_SECONDS = 60
 SAY_SECONDS = 300
+STALE_SECONDS = {'waiting': 5 * BEAT_SECONDS, 'saving': 3600}  # nothing moves updated_at during the save
 ACTIONS = ('accept', 'drop', 'skip', 'stop')
 KEEP = 'keep-checkpoint'  # in the run's output directory
 STOPPED = 'alignment-stop.json'
@@ -79,6 +83,24 @@ def checked(value, alert):
     return value
 
 
+def answerable(alert, path, now):
+    """ValueError unless the run of `alert` still beats and no answer to it is pending in `path`."""
+    age = now - alert['updated_at']
+    if age > STALE_SECONDS.get(alert['state'], 0):
+        raise ValueError(f'the run last wrote its alert {age:.0f} s ago (state {alert["state"]}): it no longer waits')
+    if not path.exists():
+        return
+    pending = path.read_bytes()
+    if hashlib.sha256(pending).hexdigest() == alert.get('refused_file'):
+        return
+    try:
+        current = json.loads(pending).get('id') == alert['id']
+    except (ValueError, AttributeError):
+        current = True
+    if current:
+        raise ValueError(f'an answer is pending in {path}: {pending[:300]!r}')
+
+
 class Hold:
     """The alert of one held batch, in the shared directory and the run's own output."""
 
@@ -87,7 +109,7 @@ class Hold:
         self.shared = Path(os.environ.get('TIRX_ALIGNMENT_DIR') or self.output / 'alignment') / f'rollout-{rollout_id}'
         self.local = self.output / 'steps' / f'rollout-{rollout_id}'
         self.local.mkdir(parents=True, exist_ok=True)
-        self.seen = None  # the last decision file's text, taken or refused
+        self.seen = None  # the last decision file's bytes, taken or refused
         self.alert = {'rollout_id': rollout_id, 'decision_file': str(self.shared / 'decision.json'), 'history': []}
 
     def update(self, **fields):
@@ -106,7 +128,7 @@ class Hold:
     def read(self):
         """The decision, None without a valid one."""
         try:
-            text = (self.shared / 'decision.json').read_text()
+            text = (self.shared / 'decision.json').read_bytes()
         except OSError:
             return None
         if text == self.seen:
@@ -116,7 +138,7 @@ class Hold:
             return checked(json.loads(text), self.alert)
         except (ValueError, KeyError, TypeError) as error:
             print('Alignment decision refused:', error, flush=True)
-            self.update(refused=str(error))
+            self.update(refused=str(error), refused_file=hashlib.sha256(text).hexdigest())
             return None
 
     def wait(self, seconds, sleep):
@@ -145,8 +167,9 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
     """Settle the batch that the trainer holds. True: trained or skipped, go on. False: the run ends here.
 
     results: what the training ranks returned. train_held(decision) has them apply it and returns the same again.
-    save_weights() saves the weights as they are, before this batch, and returns the checkpoint's step, or None when
-    they are still those the run started from."""
+    save_weights(model_saved=, on_model_saved=) saves the weights as they are, before this batch, and returns the
+    checkpoint's step, or None when they are still those the run started from. It calls on_model_saved(step) once the
+    weights are written; model_saved: an earlier call got that far, and those weights must not be written again."""
     from .one_step import prune_checkpoints
 
     output = Path(os.environ['TIRX_RL_OUTPUT'])
@@ -154,20 +177,25 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
     hold = Hold(output, rollout_id, now)
     run = f'{os.environ.get("SLURM_JOB_ID", "local")}.{os.environ.get("SLURM_STEP_ID", "0")}'
     keep = output / KEEP
-    weights = None
+    weights, written = None, {}
+    standing = {'episodes': [], 'limits': {}, 'run_limits': {}}  # of the decisions applied to this batch so far
 
     def held():
         return next((result for result in results if result), None)
 
+    def model_saved(step, **fields):
+        written.update(step=step, root=str(args.save), node=os.uname().nodename)
+        if Path(args.save).is_relative_to(output):
+            write(keep, {**written, **(fields or {'incomplete': 'no rollout state or commit yet: weights only'})})
+
     def save():
-        prune_checkpoints(args, rollout_id - 1, saving=True)
-        step = save_weights()
+        if not written:
+            prune_checkpoints(args, rollout_id - 1, saving=True)
+        step = save_weights(model_saved=bool(written), on_model_saved=model_saved)
         if step is None:
             return {'step': None, 'note': 'no update yet: the weights are those the run started from'}
-        saved = {'step': step, 'root': str(args.save), 'node': os.uname().nodename}
-        if Path(args.save).is_relative_to(output):
-            write(keep, saved)
-        return saved
+        model_saved(step, complete=True)
+        return dict(written)
 
     def describe(**fields):
         found = held()
@@ -181,7 +209,7 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
         try:
             weights = save()
         except Exception as error:  # the wait is still worth it; a stop tries again
-            weights = {'error': repr(error)}
+            weights = {**written, 'error': repr(error)}
             print('Weights not saved while the batch is held:', repr(error), flush=True)
         hold.update(weights=weights)
         while True:
@@ -195,17 +223,22 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
             hold.update(state='applying', decision=decision, refused=None)
             print('Alignment decision:', json.dumps(decision), flush=True)
             if decision['action'] != 'stop':
-                results = train_held(decision)
+                results = train_held({**decision, 'standing': standing})
                 if held() is None:
                     if automatic:
                         _skipped.append(rollout_id)
                     hold.update(state='continued')
                     keep.unlink(missing_ok=True)
-                    if weights.get('step') is not None and not getattr(args, 'commit_checkpoints', False):
+                    if written and not getattr(args, 'commit_checkpoints', False):
                         # The next save on this node replaces the checkpoint; no commit may name it then.
                         (Path(args.save) / 'checkpoint-commit.json').unlink(missing_ok=True)
                     return True
-                describe()
+                if not any(result and result.get('error') for result in results):
+                    standing = {'episodes': sorted({*standing['episodes'], *decision.get('episodes', [])}),
+                                'limits': {**standing['limits'], **decision.get('limits', {})},
+                                'run_limits': {**standing['run_limits'],
+                                               **(decision.get('limits', {}) if decision.get('scope') == 'run' else {})}}
+                describe(standing=standing)
                 if not automatic:
                     hold.update(refused=f'after {decision["action"]} the batch still fails: {"; ".join(hold.alert["failures"])}')
                     continue

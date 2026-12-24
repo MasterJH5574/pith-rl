@@ -84,12 +84,13 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
                     rollout_id,
                     held,
                     train_held=lambda decision: ray.get(actor_model.async_train_held(rollout_id, decision)),  # noqa: B023
-                    save_weights=lambda: save_held_checkpoint(  # noqa: B023
+                    save_weights=lambda **progress: save_held_checkpoint(  # noqa: B023
                         args,
                         rollout_id,  # noqa: B023
                         actor_model,
                         rollout_manager,
                         num_rollout_per_epoch=num_rollout_per_epoch,
+                        **progress,
                     ),
                 ):
                     return

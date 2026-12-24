@@ -41,7 +41,7 @@ def test_the_default_policy_is_the_approved_rule():
 
 
 def test_every_number_is_an_option_and_the_record_names_the_changed_ones():
-    changes = {name: [.4, 3.] if name == 'extreme_band' else True if name == 'stop_on_version_mismatch' else .0123
+    changes = {name: [.4, 3.] if name == 'extreme_band' else False if name == 'stop_on_version_mismatch' else .0123
                for name in alignment_policy.POLICIES[alignment_policy.DEFAULT_POLICY]}
     policy = alignment_policy.run_policy({'TIRX_ALIGNMENT_LIMITS': json.dumps(changes)})
     assert {name: policy[name] for name in changes} == changes and policy['changed'] == sorted(changes)
@@ -87,6 +87,7 @@ def trainer(monkeypatch, tmp_path):
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(output))
     monkeypatch.setenv('TIRX_ALIGNMENT_DIR', str(shared))
     monkeypatch.setattr(alignment_hold, 'POLL_SECONDS', .01)
+    monkeypatch.setenv('TIRX_ALIGNMENT_WAIT_MINUTES', '.5')  # an unexpected hold fails its test instead of hanging it
     monkeypatch.setattr(alignment_hold, '_skipped', [])
     dist.init_process_group('gloo', init_method=f'file://{tmp_path}/store', rank=0, world_size=1)
     yield SimpleNamespace(output=output, shared=shared)
@@ -202,21 +203,100 @@ def test_a_group_with_too_many_left_out_is_withheld():
     assert set(advantages) == set(range(20, 40)) - {25}
 
 
-def test_policy_versions_are_recorded_and_stop_only_on_request(trainer, monkeypatch):
-    data = batch()
-    data['weight_versions'][2] = ['2', '3']
-    data['weight_versions'][4] = ['5']
-    data['weight_versions'][5] = []
-    for i in set(range(20)) - {2, 4, 5}:
-        data['weight_versions'][i] = ['4', '3']
-    args = arguments(trained_weight_version=4)
-    assert guard_frozen_batch_pithtrain(args, 0, data) is None
+def test_the_allowed_staleness_never_holds_a_batch(trainer):
+    # One group in flight may train one policy behind, two may train two; an episode may span several versions.
+    for groups, versions in ((1, ['3', '4']), (1, ['3']), (2, ['2', '3', '4']), (2, ['2'])):
+        data = batch(groups=groups)
+        data['weight_versions'] = [versions] * (20 * groups)
+        assert guard_frozen_batch_pithtrain(arguments(rollout_batch_size=groups, trained_weight_version=4), 0, data) is None
+        assert replay(trainer)['policy_versions']['problems'] == []
+
+
+def test_a_policy_the_run_does_not_allow_holds_the_batch(trainer, monkeypatch):
+    def fresh():
+        data = batch()
+        data['weight_versions'] = [['4', '3'] for _ in range(20)]
+        data['weight_versions'][2], data['weight_versions'][4], data['weight_versions'][5] = ['2', '3'], ['5'], []
+        return data
+    args, data = arguments(trained_weight_version=4), fresh()
+    held = guard_frozen_batch_pithtrain(args, 0, data)
     versions = replay(trainer)['policy_versions']
     assert versions['actions_by_age'] == {'-1': TOKENS, '1': 17 * TOKENS, '2': TOKENS} and versions['bound'] == 1
-    assert versions['problems'] == ['episode 2: versions [2, 3], the trainer holds 4', 'episode 4: versions [5], the trainer holds 4',
-                                    'episode 5: versions []']
-    monkeypatch.setenv('TIRX_ALIGNMENT_LIMITS', '{"stop_on_version_mismatch": true}')
-    assert guard_frozen_batch_pithtrain(args, 1, data)['failures'][0].startswith('episode 2: versions')
+    assert held['failures'] == versions['problems'] == [
+        'episode 2: versions [2, 3], the trainer holds 4', 'episode 4: versions [5], the trainer holds 4', 'episode 5: versions []']
+    # Each decision can settle it: dropping some of them is not enough, dropping all of them is.
+    drop = {'action': 'drop', 'check': 1, 'episodes': [2, 4]}
+    assert guard_frozen_batch_pithtrain(args, 0, data, decision=drop)['failures'] == ['episode 5: versions []']
+    assert guard_frozen_batch_pithtrain(args, 0, data, decision={**drop, 'episodes': [2, 4, 5]}) is None
+    assert guard_frozen_batch_pithtrain(args, 0, fresh(), decision={'action': 'skip', 'check': 1}) is None
+    accept = {'action': 'accept', 'check': 1, 'limits': {'stop_on_version_mismatch': False}}
+    assert guard_frozen_batch_pithtrain(args, 0, fresh(), decision=accept) is None
+    assert len(replay(trainer)['policy_versions']['problems']) == 3  # still reported
+    # Without allowed crossing every token must come from the trainer's own version.
+    data = batch()
+    data['weight_versions'] = [['3']] * 20
+    assert guard_frozen_batch_pithtrain(arguments(trained_weight_version=4, flush_cache_interval=1), 0, data)['held']
+    del data['weight_versions']
+    assert 'does not carry' in guard_frozen_batch_pithtrain(args, 0, data)['failures'][0]
+    monkeypatch.setenv('TIRX_ALIGNMENT_POLICY', 'alignment-batch-gate-v2')
+    assert guard_frozen_batch_pithtrain(args, 0, fresh()) is None
+
+
+def test_the_report_gives_k3_kl_by_weight_age(trainer):
+    data = batch(shift={e: .02 for e in range(10)})
+    data['weight_versions'] = [['3']] * 10 + [['4']] * 10
+    assert guard_frozen_batch_pithtrain(arguments(trained_weight_version=4), 0, data) is None
+    by_age = replay(trainer)['policy_versions']['k3_kl_by_age']
+    assert by_age['1'] == pytest.approx(math.exp(.02) - 1.02, rel=1e-3) and by_age['0'] == pytest.approx(0, abs=1e-9)
+    assert alignment_batch.metrics(replay(trainer))['rollout/alignment/k3_kl_by_age/1'] == by_age['1']
+
+
+def test_a_version_failure_is_not_within_budget(trainer):
+    data = batch()
+    data['weight_versions'][2] = ['1']
+    assert guard_frozen_batch_pithtrain(arguments(trained_weight_version=4), 0, data)['held']
+    assert replay(trainer)['batch_alignment']['status'] == 'outside_budget'
+
+
+@pytest.mark.parametrize('key', ['log_probs', 'rollout_log_probs'])
+@pytest.mark.parametrize('position', [5, TOKENS])  # an action, the observation
+@pytest.mark.parametrize('value', [math.nan, -math.inf])
+def test_a_log_prob_that_is_not_finite_holds_the_batch(trainer, key, position, value):
+    data = batch()
+    data[key][3][position] = value
+    held = guard_frozen_batch_pithtrain(arguments(), 0, data)
+    assert held['failures'][0] == 'log-probs that are not finite, by episode: {3: 1}'
+    assert replay(trainer)['dropped_episodes'] == []
+    # No limits accept it.
+    loose = {'group_k3_kl_max': 1e9, 'group_extreme_fraction_max': 1., 'episode_k3_kl_max': None}
+    accept = {'action': 'accept', 'check': 1, 'limits': loose}
+    assert guard_frozen_batch_pithtrain(arguments(), 0, data, decision=accept)['held']
+
+
+@pytest.mark.parametrize('decision', [{'action': 'drop', 'episodes': [3]}, {'action': 'skip'}])
+def test_what_is_not_finite_reaches_neither_the_loss_nor_the_gradient(trainer, decision):
+    data = batch()
+    data['tokens'][3][7] = 9
+    weights = torch.zeros(10, requires_grad=True)
+    with torch.no_grad():
+        weights[9] = math.nan  # a token that the model turns into NaN, whenever it runs
+
+    def loss():
+        total = 0.
+        for i in range(20):
+            log_probs = weights[data['tokens'][i]][-(TOKENS + 1):] - 1.
+            ratio = torch.exp(log_probs - data['log_probs'][i]) * torch.exp(data['log_probs'][i] - data['rollout_log_probs'][i])
+            total = total + (ratio * data['advantages'][i] * data['loss_masks'][i]).sum()
+        return total
+    data['log_probs'][3][2] = math.nan
+    data['rollout_log_probs'][3][4] = math.nan
+    assert guard_frozen_batch_pithtrain(arguments(), 0, data)['held']
+    assert not torch.isfinite(torch.autograd.grad(loss(), weights)[0]).all()
+    tokens = data['tokens'][4].clone()
+    assert guard_frozen_batch_pithtrain(arguments(), 0, data, decision={**decision, 'check': 1}) is None
+    value = loss()
+    assert torch.isfinite(value) and torch.isfinite(torch.autograd.grad(value, weights)[0]).all()
+    assert not data['tokens'][3].any() and data['tokens'][3].dtype == torch.long and torch.equal(data['tokens'][4], tokens)
 
 
 def _two_ranks(rank, folder):
@@ -288,6 +368,8 @@ class Trainers:
 
     def async_train(self, rollout_id, reference):
         self.data = self.batches[rollout_id]
+        self.args.trained_weight_version = self.manager.version  # as the actor sets it
+        self.data['weight_versions'] = [[str(max(self.manager.version - 1, 1))] for _ in self.data['rollout_ids']]
         return self.run(rollout_id)
 
     def async_train_held(self, rollout_id, decision):
@@ -399,6 +481,25 @@ def test_drop_named_episodes(loop, trainer):
     assert replay(trainer)['dropped_episodes'] == [3, 4, 5] and replay(trainer)['batch_alignment']['actions'] == 17 * TOKENS
 
 
+def test_decisions_on_one_batch_add_up(loop, trainer):
+    data = batch(shift={**{e: .3 for e in (3, 4, 5)}, **{e: .083 for e in range(6, 20)}})
+    run = loop([data, everywhere(20)], [{'action': 'drop', 'episodes': [0]}, {'action': 'accept', 'limits': {'group_k3_kl_max': .004}},
+                                        {'action': 'drop', 'episodes': [3, 4, 5]}, {'action': 'skip'}])
+    report = replay(trainer)
+    assert report['dropped_episodes'] == [0, 3, 4, 5] and report['batch_alignment']['policy']['group_k3_kl_max'] == .004
+    assert run.trainers.trained == [(0, 16), (1, 0)]  # the accepted limit was the first batch's: the second is held
+    assert run.alerts[2]['standing'] == {'episodes': [0], 'limits': {'group_k3_kl_max': .004}, 'run_limits': {}}
+
+
+def test_only_limits_for_the_run_outlive_the_batch(loop, trainer):
+    data = batch(shift={**{e: .3 for e in (3, 4, 5)}, **{e: .083 for e in range(6, 20)}})
+    run = loop([data, everywhere(20)], [
+        {'action': 'accept', 'scope': 'run', 'limits': {'group_k3_kl_max': .004}},
+        {'action': 'accept', 'limits': {'episode_k3_kl_max': .1}}, {'action': 'drop', 'episodes': [3, 4, 5]}])
+    assert run.trainers.updates == 2 and len(run.alerts) == 3
+    assert replay(trainer, 1)['batch_alignment']['policy']['changed'] == ['group_k3_kl_max']
+
+
 def test_dropping_an_unknown_episode_changes_nothing(loop, trainer):
     run = loop([everywhere()], [{'action': 'drop', 'episodes': [77]}, {'action': 'stop'}])
     assert '[77] have no actions' in run.alerts[1]['refused'] and run.trainers.updates == 0
@@ -477,6 +578,38 @@ def test_weights_that_could_not_be_saved_are_tried_again_at_the_stop(loop, train
     assert calls == [0, 0] and 'No space' in run.alerts[0]['weights']['error'] and alert_of(trainer, 1)['weights']['step'] == 1
 
 
+def test_saved_weights_outlive_a_failure_later_in_the_save(loop, trainer, monkeypatch):
+    saves = []
+    real = Trainers.save_model
+    monkeypatch.setattr(Trainers, 'save_model', lambda self, *a, **k: (saves.append(a), real(self, *a, **k)))
+
+    def broken(self, *args, **kwargs):
+        raise RuntimeError('rollout worker died')
+    monkeypatch.setattr(Manager, 'save', broken)
+    with pytest.raises(RuntimeError, match='worker died'):
+        loop([batch(), everywhere(20), batch(first=40)], [{'action': 'stop'}])
+    keep = json.loads((trainer.output / alignment_hold.KEEP).read_text())
+    assert keep['step'] == 1 and 'no rollout state' in keep['incomplete'] and len(saves) == 1  # not written twice
+    assert (trainer.output / 'checkpoint/torch-dcp/00000001/.metadata').exists()
+    assert alert_of(trainer, 1)['state'] == 'interrupted' and alert_of(trainer, 1)['weights']['step'] == 1
+
+
+def test_a_retry_completes_the_save_or_accepts_its_commit(loop, trainer, monkeypatch):
+    import slime.data.checkpoint as checkpoint
+    real, calls = checkpoint.commit_latest_checkpoint, []
+
+    def commit(*args, **kwargs):
+        calls.append(args)
+        real(*args, **kwargs)
+        raise OSError('rmtree failed')
+    monkeypatch.setattr(checkpoint, 'commit_latest_checkpoint', commit)
+    run = loop([batch(), everywhere(20), batch(first=40)], [{'action': 'stop'}])
+    assert len(calls) == 1 and 'rmtree' in run.alerts[0]['weights']['error']
+    assert checkpoint.read_latest_commit(run.args.save)['step'] == 1 and alert_of(trainer, 1)['state'] == 'stopped'
+    keep = json.loads((trainer.output / alignment_hold.KEEP).read_text())
+    assert keep['complete'] and 'incomplete' not in keep
+
+
 # The decision file
 
 def test_bad_decision_files_are_refused_and_the_wait_goes_on(trainer):
@@ -484,16 +617,17 @@ def test_bad_decision_files_are_refused_and_the_wait_goes_on(trainer):
     hold.alert.update(id='run-check-2', failures=['x'], policy=alignment_policy.run_policy(), values=None)
     hold.shared.mkdir(parents=True)
     good = {'id': 'run-check-2', 'action': 'drop', 'episodes': [1]}
-    texts = ['{"id": "run-che', '[]', json.dumps({**good, 'id': 'run-check-1'}), json.dumps({**good, 'episodes': ['1']}),
+    texts = ['{"id": "run-che', b'{"by": "\xff', '[]', json.dumps({**good, 'id': 'run-check-1'}), json.dumps({**good, 'episodes': ['1']}),
              json.dumps({'id': 'run-check-2', 'action': 'accept'}), json.dumps({**good, 'scope': 'run'}),
              json.dumps({'id': 'run-check-2', 'action': 'accept', 'limits': {'nonsense': 1}}), json.dumps(good)]
     seen = []
 
     def sleep(_):
         seen.append(hold.alert.get('refused'))
-        (hold.shared / 'decision.json').write_text(texts[len(seen) - 1])
+        text = texts[len(seen) - 1]
+        (hold.shared / 'decision.json').write_bytes(text if isinstance(text, bytes) else text.encode())
     assert hold.wait(60, sleep) == good
-    assert len(seen) == len(texts) and all(seen[1:]) and "not for 'run-check-2'" in seen[3]
+    assert len(seen) == len(texts) and all(seen[1:]) and "not for 'run-check-2'" in seen[4]
 
 
 def test_an_unwritable_shared_folder_does_not_end_the_wait(trainer, monkeypatch):
@@ -520,7 +654,20 @@ def test_the_decision_tool(trainer):
     assert tool('accept', '--limits', '{"group_k3_kl_max": 0.004}', '--run').returncode == 0
     decision = hold.read()
     assert (decision['limits'], decision['scope']) == ({'group_k3_kl_max': .004}, 'run') and hold.read() is None  # once
-    assert tool('drop', '3', '7').returncode == 0 and hold.read()['episodes'] == [3, 7]
+    # An answer that the run has not taken or refused is never replaced, readable or not.
+    hold.update(id='run-check-2')
+    path = hold.shared / 'decision.json'
+    assert tool('drop', '3', '7').returncode == 0
+    assert 'pending' in tool('skip').stderr and json.loads(path.read_text())['episodes'] == [3, 7]
+    path.write_bytes(b'\xff')
+    assert 'pending' in tool('skip').stderr and hold.read() is None
+    assert tool('skip').returncode == 0 and hold.read()['action'] == 'skip'
+    # A run that no longer beats is not answered.
+    hold.update(id='run-check-3')
+    hold.now = lambda: time.time() - 400
+    hold.update()
+    assert 'no longer waits' in tool('skip').stderr and json.loads(path.read_text())['id'] == 'run-check-2'
+    hold.now = time.time
     hold.update(state='continued')
     assert '0 batches wait' in tool('skip').stderr
 
@@ -536,7 +683,7 @@ alignment_hold.POLL_SECONDS = .05
 output = Path(os.environ['TIRX_RL_OUTPUT'])
 values = output / 'values.npz'; values.write_bytes(b'values')
 args = SimpleNamespace(save=str(output / 'checkpoint'), num_rollout=3, save_interval=3, load=None)
-def save():
+def save(model_saved, on_model_saved):
     (output / 'checkpoint').mkdir(); (output / 'checkpoint/weights').write_text('1'); return 1
 def applied(decision):
     raise RuntimeError('a training rank died')

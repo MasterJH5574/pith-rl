@@ -207,7 +207,8 @@ def batch_alignment_decision(data, limits=None):
     """The verdict of the run's policy (alignment_policy.py), or of `limits`, over all action tokens.
 
     drop_episodes: the episodes beyond the per-episode limit; the group_* values, which the batch's stops judge, are
-    then of the other episodes, and before_drops holds those of all. More of them than the policy lets go stop the
+    then of the other episodes, and before_drops holds those of all. A log-prob that is not finite always stops the
+    batch. More of them than the policy lets go stop the
     batch and none is dropped. Warnings are recorded only. A context without actions (an excluded episode's
     placeholder) contributes nothing."""
     import torch
@@ -220,10 +221,12 @@ def batch_alignment_decision(data, limits=None):
         mask = torch.as_tensor(mask).bool()
         if not mask.any():
             continue
-        delta = (torch.as_tensor(trainer) - torch.as_tensor(rollout)).double()[mask]
+        every = (torch.as_tensor(trainer) - torch.as_tensor(rollout)).double()
+        delta = every[mask]
         r = delta.exp()
-        e = episodes.setdefault(int(rid), dict.fromkeys(('actions', 'abs_error', 'signed', 'k3', 'abs_log', 'outside', 'extreme'), 0))
+        e = episodes.setdefault(int(rid), dict.fromkeys(('actions', 'abs_error', 'signed', 'k3', 'abs_log', 'outside', 'extreme', 'broken'), 0))
         e['actions'] += int(mask.sum())
+        e['broken'] += int((~torch.isfinite(every)).sum())  # observations as well: they are in the same forward pass
         # A value that is not finite counts as a huge one, so it can never pass a limit.
         for key, value in (('abs_error', (r - 1).abs()), ('signed', r - 1), ('k3', torch.expm1(delta) - delta), ('abs_log', delta.abs())):
             e[key] += float(value.nan_to_num(nan=1e6, posinf=1e6, neginf=-1e6).sum())
@@ -253,6 +256,10 @@ def batch_alignment_decision(data, limits=None):
             if limit is not None and row[name] > limit:
                 episode_warnings.append(f'episode {rid}: {name} {row[name]:.4f}')
     failures = []
+    broken = {rid: e['broken'] for rid, e in episodes.items() if e['broken']}
+    if broken:  # a fault to look at, whatever the limits: only a person leaves such an episode out
+        failures.append(f'log-probs that are not finite, by episode: {broken}')
+        drop = []
     if len(drop) > policy['dropped_episode_fraction_max'] * len({int(rid) for rid in data['rollout_ids']}):
         failures.append(f'{len(drop)} episodes above episode_k3_kl_max {policy["episode_k3_kl_max"]}: {drop}')
         drop = []
@@ -403,7 +410,7 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data, decision=None):
     import torch.distributed as dist
     from pithtrain.contexts import distributed
     from . import alignment_batch
-    from .alignment_policy import run_policy
+    from .alignment_policy import change, run_policy
     from .async_steps import allows_policy_crossing, staleness_bound, step_output
 
     authorize_rollout(args, rollout_id)
@@ -424,14 +431,16 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data, decision=None):
     merged['num_microbatches'] = data['num_microbatches']
     limits = getattr(args, 'tirx_alignment_policy', None) or run_policy()
     trained = getattr(args, 'trained_weight_version', rollout_id + 1)
-    apply = None
+    apply, judged_by = None, limits
     try:
         report, plan, judged_by = alignment_batch.judge(merged, 20 * groups, limits, decision)
         apply = alignment_batch.prepare(data, plan)
         versions = report['policy_versions'] = alignment_batch.policy_versions(
-            merged, trained, staleness_bound(groups) if allows_policy_crossing(args) else 0)
+            merged, trained, staleness_bound(groups) if allows_policy_crossing(args) else 0,
+            left_out=report['excluded_episodes'])
         if judged_by['stop_on_version_mismatch'] and versions['problems'] and not report['withheld']:
             report['batch_alignment']['failures'] += versions['problems'][:5]
+            report['batch_alignment']['status'] = 'outside_budget'
             report['failed'] = True
     except Exception as error:
         report = {'contexts': [], 'outside': 1, 'failed': True, 'error': repr(error)}
@@ -471,13 +480,16 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data, decision=None):
                 'values': str(values) if values.exists() else None,
                 'failures': verdict.get('failures') or [report.get('error', 'another rank found a defect')],
                 'measured': {key: value for key, value in verdict.items() if key.startswith('group_')},
-                'policy': limits, 'episodes': verdict.get('episodes', []),
+                'error': report.get('error'), 'policy': judged_by, 'episodes': verdict.get('episodes', []),
                 'policy_versions': report.get('policy_versions')}
     if bad.item():
         raise ValueError('Fresh cohort probabilities do not align; optimizer withheld')
     apply()
+    for_the_run = dict((decision or {}).get('standing', {}).get('run_limits', {}))
     if decision is not None and decision.get('scope') == 'run':
-        args.tirx_alignment_policy = judged_by
+        for_the_run.update(decision['limits'])
+    if for_the_run:
+        args.tirx_alignment_policy = change(limits, for_the_run)
     if report['dropped_episodes'] and rank == 0:
         print(f'Rollout {rollout_id} trains without episodes {report["dropped_episodes"]}', flush=True)
     return None

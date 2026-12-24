@@ -3,6 +3,7 @@ per-token values of a batch that is held (one_step.guard_frozen_batch_pithtrain;
 from pathlib import Path
 
 GROUP_SIZE = 20
+LOG_PROBS = ('log_probs', 'rollout_log_probs')
 
 
 def group_of(episode):
@@ -53,21 +54,25 @@ def judge(data, episodes, limits, decision=None):
     from .alignment_policy import change
     from .one_step import admit_batch
 
-    action, named = (decision or {}).get('action'), []
-    masked, advantages, withheld = set(), {}, []
-    if action == 'accept':
-        limits = change(limits, decision['limits'])
-    elif action == 'drop':
-        named = [int(rid) for rid in decision['episodes']]
-        masked, advantages, withheld = leave_out(data, named)
-    elif action == 'skip':
-        masked = {int(rid) for rid in data['rollout_ids']}
-    elif decision is not None:
+    action, standing = (decision or {}).get('action'), (decision or {}).get('standing') or {}
+    if decision is not None and action not in ('accept', 'drop', 'skip'):
         raise ValueError(f'The trainer cannot apply the decision {action!r}')
+    # What earlier decisions on this batch changed still counts (alignment_hold.settle).
+    named = {int(rid) for rid in standing.get('episodes', [])}
+    changes = dict(standing.get('limits', {}))
+    if action == 'accept':
+        changes.update(decision['limits'])
+    if action == 'drop':
+        named |= {int(rid) for rid in decision['episodes']}
+    if changes:
+        limits = change(limits, changes)
+    masked, advantages, withheld = leave_out(data, named)
+    if action == 'skip':
+        masked, advantages = {int(rid) for rid in data['rollout_ids']}, {}
     report = admit_batch(without(data, masked), episodes, limits)
     first = report['batch_alignment']
     if not report['failed'] and first['drop_episodes']:
-        named += first['drop_episodes']
+        named |= set(first['drop_episodes'])
         masked, advantages, withheld = leave_out(data, named)
         report = admit_batch(without(data, masked), episodes, limits)
         report['batch_alignment'].update({key: first[key] for key in ('before_drops', 'drop_episodes', 'episodes',
@@ -79,12 +84,20 @@ def judge(data, episodes, limits, decision=None):
 def prepare(data, plan):
     """The changes that `plan` (masked episodes, new advantages) makes to this rank's rollout data, as a function to
     call once every rank has agreed. Raises here, before anything changed, if the data does not have the shape that
-    the change assumes."""
+    the change assumes.
+
+    A context without loss still runs forward and backward, where NaN x 0 is NaN. One whose log-probs are not all
+    finite therefore gets neutral tokens and log-probs: the model never sees again what broke it."""
     import torch
+
+    def broken(i):
+        return not all(torch.isfinite(torch.as_tensor(data[key][i])).all() for key in LOG_PROBS if key in data)
 
     masked, advantages = plan
     changes = []
     for i, rid in enumerate(map(int, data['rollout_ids'])):
+        if (rid in masked or not data['loss_masks'][i].any()) and broken(i):
+            changes += [(key, i, torch.zeros_like(data[key][i])) for key in ('tokens', *LOG_PROBS) if key in data]
         if rid in masked:
             changes.append(('loss_masks', i, torch.zeros_like(data['loss_masks'][i])))
             if 'rollout_mask_sums' in data:
@@ -105,26 +118,33 @@ def prepare(data, plan):
     return apply
 
 
-def policy_versions(data, trained, bound):
+def policy_versions(data, trained, bound, left_out=()):
     """Which policies sampled the batch: SGLang's version of every context's tokens against the version the trainer
     holds. `bound` is how many versions older a token may be. A context names the versions it spans, not each
-    token's, so its actions count under its oldest."""
+    token's, so its actions count under its oldest, as does their k3_kl. left_out: episodes that will not train."""
+    import torch
+
     if 'weight_versions' not in data:
         return {'trainer': trained, 'bound': bound, 'problems': ['the batch does not carry its policy versions']}
-    ages, problems = {}, []
-    for rid, versions, mask in zip(data['rollout_ids'], data['weight_versions'], data['loss_masks'], strict=True):
+    ages, k3, problems = {}, {}, []
+    for rid, versions, mask, new, old in zip(
+            *(data[key] for key in ('rollout_ids', 'weight_versions', 'loss_masks', *LOG_PROBS)), strict=True):
         actions = int((mask != 0).sum())
-        if not actions:
+        if not actions or int(rid) in left_out:
             continue
         if not versions or not all(str(v).isdigit() for v in versions):
             problems.append(f'episode {rid}: versions {list(versions)}')
             continue
         numbers = [int(v) for v in versions]
-        ages[trained - min(numbers)] = ages.get(trained - min(numbers), 0) + actions
-        if trained - min(numbers) > bound or max(numbers) > trained:
+        age = trained - min(numbers)
+        delta = (new - old).double()[mask != 0]
+        ages[age] = ages.get(age, 0) + actions
+        k3[age] = k3.get(age, 0.) + float((torch.expm1(delta) - delta).nan_to_num(nan=1e6, posinf=1e6).sum())
+        if age > bound or max(numbers) > trained:
             problems.append(f'episode {rid}: versions {sorted(set(numbers))}, the trainer holds {trained}')
     return {'trainer': trained, 'bound': bound, 'problems': sorted(set(problems)),
-            'actions_by_age': {str(age): ages[age] for age in sorted(ages)}}
+            'actions_by_age': {str(age): ages[age] for age in sorted(ages)},
+            'k3_kl_by_age': {str(age): k3[age] / ages[age] for age in sorted(ages)}}
 
 
 def save_values(path, data):
@@ -160,6 +180,8 @@ def metrics(report):
               'version_problems': len((report.get('policy_versions') or {}).get('problems', []))}
     result.update({name.removeprefix('group_'): value for name, value in verdict.items()
                    if name.startswith('group_') and value is not None})
+    result.update({f'k3_kl_by_age/{age}': value
+                   for age, value in (report.get('policy_versions') or {}).get('k3_kl_by_age', {}).items()})
     rows = verdict.get('episodes', [])
     for name in ('k3_kl', 'mean_signed_ratio_error', 'outside_20_percent_fraction'):
         if rows:

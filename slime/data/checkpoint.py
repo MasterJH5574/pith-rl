@@ -87,10 +87,22 @@ def save_checkpoint(args, rollout_id, actor_model, critic_model, rollout_manager
         ray.get(rollout_manager.checkpoint_committed.remote(rollout_id))
 
 
-def save_held_checkpoint(args, rollout_id, actor_model, rollout_manager, *, num_rollout_per_epoch=None):
+def save_held_checkpoint(
+    args,
+    rollout_id,
+    actor_model,
+    rollout_manager,
+    *,
+    num_rollout_per_epoch=None,
+    model_saved=False,
+    on_model_saved=lambda step: None,
+):
     """Save the weights as they are while the batch of rollout_id is held untrained (--held-batch-path), as the
     checkpoint of rollout_id - 1, committed as --commit-checkpoints does, so that a resume generates the held groups
-    again. Returns its step, or None before the first update of this attempt: then the weights are the loaded ones."""
+    again. Returns its step, or None before the first update of this attempt: then the weights are the loaded ones.
+
+    on_model_saved(step) is called once the weights are written. model_saved: an earlier call that failed got that
+    far; the weights stay as they are and only the rest is done, nothing if it had committed them."""
     import ray
 
     from slime.utils.misc import should_run_periodic_action
@@ -98,12 +110,20 @@ def save_held_checkpoint(args, rollout_id, actor_model, rollout_manager, *, num_
     if rollout_id == args.start_rollout_id:
         return None
     previous = rollout_id - 1
+    if model_saved:
+        committed = read_latest_commit(args.save)
+        if committed is not None and committed["rollout_id"] == previous:
+            return rollout_id
     if not should_run_periodic_action(previous, args.save_interval, num_rollout_per_epoch, args.num_rollout):
-        prepare_latest_save(args, previous)
-        actor_model.save_model(previous, force_sync=True)
+        if not model_saved:
+            prepare_latest_save(args, previous)
+            actor_model.save_model(previous, force_sync=True)
+        on_model_saved(rollout_id)
         ray.get(rollout_manager.save.remote(previous, batch_untrained=True))
     elif getattr(args, "commit_checkpoints", False):
         return rollout_id  # that save has committed them, with this batch's groups still unconsumed
+    else:
+        on_model_saved(rollout_id)
     try:
         weight_version = ray.get(rollout_manager.get_weight_version.remote())
     except Exception:

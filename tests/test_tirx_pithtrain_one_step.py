@@ -76,7 +76,7 @@ def world():
 
 
 def fresh_group(misaligned=None):
-    data = dict(rollout_ids=list(range(20)), num_microbatches=[20],
+    data = dict(rollout_ids=list(range(20)), num_microbatches=[20], weight_versions=[['1']] * 20,
                 log_probs=[torch.tensor([-.2, -100.]) for _ in range(20)],
                 rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(20)],
                 loss_masks=[torch.tensor([1, 0]) for _ in range(20)])
@@ -125,7 +125,7 @@ def test_frozen_batch_guard_admits_lone_extreme_token(tmp_path, monkeypatch, pit
     correction rejects it in the loss. The strict budget records it."""
     from examples.tirx_agent.one_step import guard_frozen_batch_pithtrain
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
-    data = dict(rollout_ids=list(range(20)), num_microbatches=[20],
+    data = dict(rollout_ids=list(range(20)), num_microbatches=[20], weight_versions=[['1']] * 20,
                 log_probs=[torch.full((2000,), -.2) for _ in range(20)],
                 rollout_log_probs=[torch.full((2000,), -.2) for _ in range(20)],
                 loss_masks=[torch.ones(2000, dtype=torch.int) for _ in range(20)])
@@ -200,7 +200,9 @@ def test_async_guards_audit_every_rollout_in_its_own_directory(tmp_path, monkeyp
     calls = []
     optimizer = SimpleNamespace(step=lambda: calls.append(True))
     for rollout_id in range(3):
-        guard_frozen_batch_pithtrain(args, rollout_id, fresh_group())
+        data = fresh_group()
+        data['weight_versions'] = [[str(rollout_id + 1)]] * 20  # each group from the trainer's own policy
+        guard_frozen_batch_pithtrain(args, rollout_id, data)
         guard_optimizer_step_pithtrain(args, rollout_id, 0, torch.tensor(1.), (optimizer,))
         optimizer.step()
         directory = tmp_path / 'steps' / f'rollout-{rollout_id}'
@@ -215,7 +217,7 @@ def test_async_guards_audit_every_rollout_in_its_own_directory(tmp_path, monkeyp
 
 def two_groups(masked=()):
     """One step's batch with two groups in flight; `masked` episodes have no actions."""
-    data = dict(rollout_ids=list(range(40)), num_microbatches=[40],
+    data = dict(rollout_ids=list(range(40)), num_microbatches=[40], weight_versions=[['1']] * 40,
                 log_probs=[torch.tensor([-.2, -100.]) for _ in range(40)],
                 rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(40)],
                 loss_masks=[torch.tensor([1, 0]) for _ in range(40)])
@@ -235,6 +237,7 @@ def test_withheld_step_skips_its_update_and_the_run_goes_on(tmp_path, monkeypatc
     optimizer = SimpleNamespace(step=lambda: calls.append(True))
     batches = [two_groups(masked=(4, 33)), two_groups(masked=range(40)), two_groups()]
     for rollout_id, data in enumerate(batches):
+        data['weight_versions'] = [[str(rollout_id + 1)]] * 40
         guard_frozen_batch_pithtrain(args, rollout_id, data)
         guard_optimizer_step_pithtrain(args, rollout_id, 0, torch.tensor(0. if rollout_id == 1 else 1.), (optimizer,))
         optimizer.step()

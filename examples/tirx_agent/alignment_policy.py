@@ -46,8 +46,9 @@ POLICIES = {
         # 20): then the fault is not one episode's, and the batch stops.
         'episode_k3_kl_max': 0.005,
         'dropped_episode_fraction_max': 0.1,
-        # A token sampled under another policy version than the run allows is reported; true stops the batch.
-        'stop_on_version_mismatch': False,
+        # Stop a batch with tokens of a policy the run does not allow: more versions behind the trainer than
+        # async_steps.staleness_bound, newer than the trainer, or of no known version. False only reports them.
+        'stop_on_version_mismatch': True,
         'extreme_band': [0.5, 2.0],
         # Warn. 1% outside 20% is x1.31-1.36 of the healthy error, and it is about 4% where k3_kl stops the batch;
         # k3_kl 0.0016 is twice its healthy value.
