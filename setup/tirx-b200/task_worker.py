@@ -56,14 +56,16 @@ def accepted_shapes(shape):
 
 
 def check_parameters(oracle, params):
-    """The candidate's declared buffers against BUFFERS; returns each parameter's rank."""
+    """The candidate's declared buffers against BUFFERS; returns each parameter's rank. The CPU checks ask the same of the
+    task's kernel (harness_check.check_declared)."""
     if len(params) != len(oracle.BUFFERS):
         raise ValueError(f'{oracle.ENTRY} requires {len(oracle.BUFFERS)} buffers {parameter_names(oracle)}')
     ranks = []
     for param, (name, shape, dtype, _) in zip(params, oracle.BUFFERS, strict=True):
         declared = [int(v) for v in param.shape]
         if str(param.dtype) != dtype or declared not in accepted_shapes(shape):
-            raise ValueError(f'{name} must be {dtype} of shape {list(shape)} or [{math.prod(shape)}]')
+            accepted = ' or '.join(str(one) for one in accepted_shapes(shape)[:min(len(shape), 2)])
+            raise ValueError(f'{name} must be {dtype} of shape {accepted}; this kernel declares {param.dtype} of shape {declared}')
         ranks.append(len(declared))
     return ranks
 

@@ -615,7 +615,7 @@
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "oracle_common.py": "e930576a920c74b3394da662c010cf83206bbc33da9a3a83bc5664ce0c41293e",
     "public_case.py": "32ef6e42f4157b5f25cec8d8b0c9ad64e7324ebb33e656fb7ff0ba12ac478aec",
-    "task_worker.py": "02792747532fe50bf2b4da3674938bd76f83961dc44c36e1f8620dc8e0582a24",
+    "task_worker.py": "b9d5bdeb57a3ba11bb51cbf7f6534360ca5d9a5321342e75e06c12d6c357fb19",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "reference_name": "gemm_1024_reference.py",
@@ -654,7 +654,7 @@
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "oracle_common.py": "e930576a920c74b3394da662c010cf83206bbc33da9a3a83bc5664ce0c41293e",
     "public_case.py": "32ef6e42f4157b5f25cec8d8b0c9ad64e7324ebb33e656fb7ff0ba12ac478aec",
-    "task_worker.py": "02792747532fe50bf2b4da3674938bd76f83961dc44c36e1f8620dc8e0582a24",
+    "task_worker.py": "b9d5bdeb57a3ba11bb51cbf7f6534360ca5d9a5321342e75e06c12d6c357fb19",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "reference_name": "gemm_reference.py",
@@ -693,7 +693,7 @@
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "oracle_common.py": "e930576a920c74b3394da662c010cf83206bbc33da9a3a83bc5664ce0c41293e",
     "public_case.py": "32ef6e42f4157b5f25cec8d8b0c9ad64e7324ebb33e656fb7ff0ba12ac478aec",
-    "task_worker.py": "02792747532fe50bf2b4da3674938bd76f83961dc44c36e1f8620dc8e0582a24",
+    "task_worker.py": "b9d5bdeb57a3ba11bb51cbf7f6534360ca5d9a5321342e75e06c12d6c357fb19",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "reference_name": "gemm_2048_reference.py",
@@ -788,7 +788,7 @@
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "oracle_common.py": "e930576a920c74b3394da662c010cf83206bbc33da9a3a83bc5664ce0c41293e",
     "public_case.py": "32ef6e42f4157b5f25cec8d8b0c9ad64e7324ebb33e656fb7ff0ba12ac478aec",
-    "task_worker.py": "02792747532fe50bf2b4da3674938bd76f83961dc44c36e1f8620dc8e0582a24",
+    "task_worker.py": "b9d5bdeb57a3ba11bb51cbf7f6534360ca5d9a5321342e75e06c12d6c357fb19",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "order": [
@@ -823,7 +823,7 @@
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "oracle_common.py": "e930576a920c74b3394da662c010cf83206bbc33da9a3a83bc5664ce0c41293e",
     "public_case.py": "32ef6e42f4157b5f25cec8d8b0c9ad64e7324ebb33e656fb7ff0ba12ac478aec",
-    "task_worker.py": "02792747532fe50bf2b4da3674938bd76f83961dc44c36e1f8620dc8e0582a24",
+    "task_worker.py": "b9d5bdeb57a3ba11bb51cbf7f6534360ca5d9a5321342e75e06c12d6c357fb19",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "order": [
@@ -858,7 +858,7 @@
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "oracle_common.py": "e930576a920c74b3394da662c010cf83206bbc33da9a3a83bc5664ce0c41293e",
     "public_case.py": "32ef6e42f4157b5f25cec8d8b0c9ad64e7324ebb33e656fb7ff0ba12ac478aec",
-    "task_worker.py": "02792747532fe50bf2b4da3674938bd76f83961dc44c36e1f8620dc8e0582a24",
+    "task_worker.py": "b9d5bdeb57a3ba11bb51cbf7f6534360ca5d9a5321342e75e06c12d6c357fb19",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
    },
    "order": [

@@ -135,7 +135,7 @@ class HarnessTool(unittest.TestCase):
         contract = load(BASE / 'factory_contract.py', 'factory_contract')
         shapes = lambda: self.shapes or [[2048, 4096], [8650752]]  # noqa: E731
         contract.load_kernel = lambda path, entry='gemm', parameters=('A', 'B', 'C'): FakeFunc(
-            [FakeParam(name, shape, 'uint8') for name, shape in zip(parameters, shapes())])
+            [FakeParam(name, shape, dtype) for name, shape, dtype in zip(parameters, shapes(), ('bfloat16', 'uint8'))])
         compat = types.ModuleType('checker_compat')
         compat.CheckerUnsupportedError = type('CheckerUnsupportedError', (ValueError,), {})
         compat.checked_loop_form = lambda path, source, func, entry, parameters: (func, 0)
@@ -354,7 +354,7 @@ class MessageTests(HarnessTool):
             kernel = Path(directory) / 'kernel.py'
             kernel.write_text(renamed)
             tool.load_kernel = lambda path, entry, parameters: FakeFunc(
-                [FakeParam(name, shape, 'uint8') for name, shape in zip(('q', 'x'), self.shapes)])
+                [FakeParam(name, shape, dtype) for name, shape, dtype in zip(('q', 'x'), self.shapes, ('bfloat16', 'uint8'))])
             result = tool.check(kernel, 'racecheck')
         self.assertIn('Parameter x has a symbolic size in dimension 0 (declared shape (?,), ? = symbolic); '
                       'the task spec gives it the static shape (8650752,)', result['error'])
@@ -441,6 +441,34 @@ class MessageTests(HarnessTool):
             self.assertEqual(list(workspace.glob('*.tmp')), [])
             run('dump')                  # a new report takes its place
             self.assertEqual((saved('dump')['checked']['sha256'], 'outdated' in saved('dump')), (now, False))
+
+    def test_the_check_refuses_the_buffers_that_evaluate_refuses(self):
+        # rope_kv_append 5498018.801 episode 5: uint32 OFFSETS passed the probe, and evaluate then said "OFFSETS must be int32
+        # of shape [33] or [33]", where the shape was right.
+        oracle = load(BASE / 'rope_kv_append_reference.py', 'rope_kv_append_reference')
+        declared = [[name, list(shape), dtype] for name, shape, dtype, _ in oracle.BUFFERS]
+
+        def refused(at, shape, dtype, mode='probe'):
+            params = [FakeParam(*one) for one in declared]
+            params[at] = FakeParam(params[at].name, shape, dtype)
+            with tempfile.TemporaryDirectory() as directory, self.tool('rope_kv_append') as tool:
+                kernel = Path(directory) / 'kernel.py'
+                kernel.write_text('k = 1')
+                tool.validate = lambda source, entry, parameters: None
+                tool.bounded_load = lambda path, entry, parameters: FakeFunc(params)
+                result = tool.check(kernel, mode)
+            result = result['report']['steps']['dump'] if mode == 'probe' else result
+            import task_worker
+            with self.assertRaises(ValueError) as worker:
+                task_worker.check_parameters(oracle, params)
+            self.assertEqual((result['stage'], result['error']), ('trace_error', str(worker.exception)))
+            return result['error']
+        offsets = [name for name, *_ in declared].index('OFFSETS')
+        self.assertEqual(refused(offsets, [33], 'uint32'),
+                         'OFFSETS must be int32 of shape [33]; this kernel declares uint32 of shape [33]')
+        self.assertEqual(refused(0, [8192, 1024], 'bfloat16', 'racecheck'),
+                         'K_NEW must be bfloat16 of shape [8192, 8, 128] or [8388608]; this kernel declares bfloat16 of shape '
+                         '[8192, 1024]')
 
     def test_a_failed_dump_leaves_no_files_of_an_earlier_source(self):
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
@@ -1636,7 +1664,6 @@ class ModuleRulesTests(HarnessTool):
             tvm.tirx = tirx
             contract = sys.modules['factory_contract']
             contract.module_violations = lambda executable: found
-            tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('X', [8], 'float32')])
             tool.compile_device_source = compiled.append
             tool.dump_report = lambda func: {'ok': bool(tool.compile_kernel(func))}
             with mock.patch.dict(sys.modules, {'tvm_tirx': tvm, 'tvm_tirx.tirx': tirx}):

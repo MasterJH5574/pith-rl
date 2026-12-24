@@ -2040,6 +2040,20 @@ def checked_on(runs, check):
     return check(inputs), note
 
 
+def check_declared(func, spec):
+    """ValueError when the task's kernel does not declare the task's buffers, as evaluate refuses it when it compiles the
+    kernel (task_worker.check_parameters). A probe passed with uint32 OFFSETS that evaluate then refused."""
+    for i, param in enumerate(func.params):
+        static_shape(param, spec, i)
+    try:
+        import importlib
+        import task_worker
+        oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
+    except (ImportError, KeyError):  # not in a task's sandbox
+        return
+    task_worker.check_parameters(oracle, func.params)
+
+
 def check_registry_task(path, mode, spec):
     """One check of a kernel: the task's entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
@@ -2051,6 +2065,8 @@ def check_registry_task(path, mode, spec):
         validate(source, entry=entry, parameters=parameters)
         stage = 'trace_error'
         func = bounded_load(path, entry=entry, parameters=parameters)
+        if parameters:
+            check_declared(func, spec)
         check_expression_size(func)
         note_warnings(func, path)
         note_mbarriers(func, path, source)
