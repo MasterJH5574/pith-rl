@@ -1,5 +1,6 @@
 """A run's --save-only, --expect and --show evaluated after the GPU lease (run_kernel.show_later, remote_runner._show_later):
 what the model reads is what the run itself would have printed."""
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -273,6 +274,24 @@ class SecondSandboxTests(unittest.TestCase):
         for rendered in ({'case_error': 'x'}, None):
             text, code = read(gpu_run.rendered_outcome({'run': run, 'rendered': rendered}, {'status': 'COMPLETED'}))
             self.assertEqual((text.splitlines()[1:], code), ([gpu_run.NOT_SHOWN], 0))
+        # Lost results are ours: the run is not counted, nor its time.
+        for service, rendered, used in (('COMPLETED', {'case_error': 'exit 1: '}, 0), ('COMPLETED', None, 0),
+                                        ('COMPLETED', {'shown': True, 'exit_code': 1, 'stdout': 'an error', 'stderr': ''}, 1),
+                                        ('FAILED', {'case_error': 'x'}, 1)):
+            with self.subTest(service=service, rendered=rendered), tempfile.TemporaryDirectory() as directory:
+                runner = gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=5)
+                outcome = gpu_run.rendered_outcome({'run': run, 'rendered': rendered}, {'status': service})
+                clock = mock.Mock()
+                token = gpu_run.episode_clock.CLOCK.set(clock)
+                try:
+                    with mock.patch.object(runner, 'request', return_value=(outcome, {'status': service})):
+                        result, _ = asyncio.run(runner._run(['/workspace/k.py', '--show', 'Y'], {'/workspace/k.py': b''},
+                                                            '/workspace/k.py', None, '/workspace/o.npz'))
+                finally:
+                    gpu_run.episode_clock.CLOCK.reset(token)
+                self.assertEqual((runner.used, clock.exclude_since.called), (used, not used))
+                self.assertTrue(result['output'].startswith(f'[GPU runs used: {used} of 5; {5 - used} left]'), result['output'])
+                self.assertEqual('the run was not counted' in result['output'], not used)
         for args, later in ((['k.py', '--expect', 'Y=X'], True), (['k.py', '--show=Y'], True), (['k.py', '--save-only', 'Y'], True),
                             (['k.py', '--save', 'o.npz'], False), (['k.py', '--show', 'Y', '--bench'], False),
                             (['k.py', '--task-case', '--show', 'Y'], False), (['k.py'], False)):
