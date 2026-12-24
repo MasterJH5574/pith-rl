@@ -606,5 +606,199 @@ class PagedGqaDecodeB64Tests(PagedGqaDecodeTests):
         return o.MIN_LEN + extra * min(1.0, (o.TOKENS - o.PAGE * o.B - o.MIN_LEN * o.B) / extra.sum())
 
 
+class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
+    TASK = 'block_sparse_attention'
+    TIMED = {'listed': 749, 'lengths': (7, 13)}  # blocks in all, and in the shortest and the longest timed list
+    # Mistakes in reading the lists. Each fails the NumSim case too, which is the only one a kernel's author can run.
+    REJECTED = {**AttentionContract.REJECTED,
+                'next_block': ({'lists': 'next_block'}, ['random', 'uniform_mean', 'negative_scores']),
+                'list_of_the_next_query_block': ({'lists': 'next_list'}, ['random', 'uniform_mean', 'negative_scores']),
+                'first_block_skipped': ({'lists': 'without_first'}, ['list_edge_peaks', 'uniform_mean']),
+                'last_block_skipped': ({'lists': 'without_last'}, ['list_edge_peaks', 'uniform_mean']),
+                'odd_last_block_skipped': ({'lists': 'pairs'}, ['list_edge_peaks', 'uniform_mean']),
+                'odd_last_block_twice': ({'lists': 'pairs_repeated'}, ['list_extremes', 'uniform_mean']),
+                'blocks_assumed_contiguous': ({'lists': 'contiguous'}, ['random', 'uniform_mean', 'negative_scores']),
+                'length_ignored': ({'lists': 'twelve'}, ['random', 'uniform_mean', 'negative_scores']),
+                'long_lists_cut': ({'lists': 'at_most_64'}, ['list_extremes']),
+                'lists_of_the_public_case': ({'lists': 'public'}, ['random', 'uniform_mean', 'negative_scores']),
+                'every_block': ({'lists': 'dense'}, ['random', 'unlisted_spikes', 'negative_scores']),
+                'key_blocks_of_128': ({'lists': 'wide'}, ['random', 'uniform_mean', 'negative_scores']),
+                'values_of_the_next_block': ({'values': 'next_block'}, ['random', 'uniform_mean']),
+                # The tokens that the last key block lacks, read as zeros: score 0 and value 0.
+                'missing_tokens_attended': ({'missing': 'zeros'}, ['negative_scores', 'uniform_mean']),
+                'last_key_block_skipped': ({'missing': 'block'}, ['list_extremes']),
+                # The empty half of a 128-key step of an odd list.
+                'padding_attended': ({'lists': 'pairs_padded'}, ['negative_scores', 'uniform_mean']),
+                'next_head': ({'heads': 'next'}, ['random', 'head_scales', 'uniform_mean']),
+                'keys_of_head_0': ({'heads': 'first'}, ['random', 'head_scales', 'uniform_mean']),
+                'empty_list_divides_by_zero': ({'empty': np.nan}, ['list_extremes']),
+                'empty_list_not_written': ({'empty': None}, ['list_extremes']),
+                # Tokens beside the listed blocks that enter the running maximum only (not the sum).
+                'neighbours_in_max': ({'leak': True}, ['unlisted_spikes'])}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.prepared = {}
+
+    def assert_rejected(self, run, cases=None, seed=0, numsim=True):
+        """OracleContract's, on seed 0's cases and references, made once."""
+        if not self.prepared:
+            for name, inputs in self.oracle.cases(0):
+                expected = self.oracle.reference(inputs)
+                self.prepared[name] = worker.initial_state(self.oracle, inputs, expected), expected
+        if numsim:
+            self.assertFalse(self.numsim_check(run)['ok'], 'the NumSim case passes a kernel that grading rejects')
+        failed = {}
+        for name in cases or self.prepared:
+            state, expected = self.prepared[name]
+            failed[name] = not self.oracle.assess(state, run({k: v.copy() for k, v in state.items()}), expected)['ok']
+            if cases is None and failed[name]:
+                return
+        self.assertTrue(cases and all(failed.values()), failed)
+
+    def kernel(self, *, lists='right', values='right', missing='masked', heads='right', empty=0.0, leak=False,
+               scale=None, **options):
+        o = self.oracle
+
+        def read(offsets, indices, m):
+            """The blocks a kernel takes for query block m; -1 is a tile of zeros."""
+            a, b = int(offsets[m]), int(offsets[m + 1])
+            right = indices[a:b].tolist()
+            n = len(right)
+            if lists == 'next_list':
+                m = (m + 1) % o.QN
+                return indices[offsets[m]:offsets[m + 1]].tolist()
+            return {'right': right, 'next_block': [min(x + 1, o.KN - 1) for x in right],
+                    'without_first': right[1:], 'without_last': right[:-1], 'pairs': right[:n // 2 * 2],
+                    'pairs_repeated': right + right[-1:] * (n % 2), 'pairs_padded': right + [-1] * (n % 2),
+                    'contiguous': [x for x in range(right[0], right[0] + n) if x < o.KN] if n else [],
+                    'twelve': [x for x in indices[a:a + 12].tolist() if x >= 0], 'at_most_64': right[:64],
+                    'dense': range(o.KN),
+                    'wide': [y for x in right for y in (2 * x, 2 * x + 1) if y < o.KN]}[lists]
+
+        def run(state):
+            offsets, indices = state['BLOCK_OFFSETS'], state['BLOCK_INDICES']
+            if lists == 'public':
+                public = o.numsim_case()[1]
+                offsets, indices = public['BLOCK_OFFSETS'], public['BLOCK_INDICES']
+            reader = 'right' if lists == 'public' else lists
+            # Three more blocks of zeros: the missing tokens, and a tile of padding (block -1).
+            q, k, v = (np.concatenate([state[n].astype(F32), np.zeros((o.KN * o.KB - o.T + 2 * o.KB, o.H, o.D), F32)])
+                       for n in ('Q', 'K', 'V'))
+            out = state['O'].astype(F32)
+            for m in range(o.QN):
+                blocks = np.array(read(offsets, indices, m) if reader != 'right'
+                                  else indices[offsets[m]:offsets[m + 1]], dtype='int64')
+                rows = slice(m * o.QB, min((m + 1) * o.QB, o.T))
+                if missing == 'block':
+                    blocks = blocks[blocks != o.KN - 1]
+                keys = (np.where(blocks < 0, o.KN, blocks)[:, None] * o.KB + np.arange(o.KB)).reshape(-1)
+                if missing != 'zeros':
+                    keys = keys[(keys < o.T) | (keys >= o.KN * o.KB)]
+                if not len(keys):
+                    if empty is not None:
+                        out[rows] = empty
+                    continue
+                source = (keys + o.KB) % o.T if values == 'next_block' else keys
+                lo = np.zeros(rows.stop - rows.start, dtype='int64')
+                hi, max_leak = lo + len(keys), None
+                if leak:
+                    # The two tokens on each side of a block, at the end of the keys.
+                    near = np.setdiff1d(np.concatenate([keys - 1, keys + 1]), keys)
+                    keys = np.concatenate([keys, near[(near >= 0) & (near < o.T)]])
+                    source, max_leak = keys, lambda r, j: np.ones((len(r), j.shape[1]), dtype=bool)
+                for h in range(o.H):
+                    g = {'right': h, 'next': (h + 1) % o.H, 'first': 0}[heads]
+                    out[rows, h] = flash_numpy(q[rows, h], k[keys, g], v[source, g], lo, hi,
+                                               o.SCALE if scale is None else scale, max_leak=max_leak, **options)
+            return {**state, 'O': out.astype(BF16)}
+        return run
+
+    def test_reference_matches_a_plain_sum(self):
+        """The formula written out for single rows: both ends of query blocks, the last one, and an empty list."""
+        o = self.oracle
+        case = dict(o.cases(0))['list_extremes']
+        found = o.reference(case)['O']
+        q, k, v = (case[n].astype('float64') for n in ('Q', 'K', 'V'))
+        for i in (0, 127, 128, 255, 256, 3 * 128 + 5, 6 * 128, 7 * 128 + 127, 8 * 128, o.T - 1):
+            m, h = i // 128, i % o.H
+            blocks = case['BLOCK_INDICES'][case['BLOCK_OFFSETS'][m]:case['BLOCK_OFFSETS'][m + 1]].tolist()
+            keys = [j for j in range(o.T) if j // 64 in blocks]
+            with self.subTest(row=i, blocks=len(blocks)):
+                if not blocks:
+                    self.assertFalse(found[i].any())
+                    continue
+                s = np.array([q[i, h] @ k[j, h] / np.sqrt(128) for j in keys])
+                p = np.exp(s - s.max())
+                np.testing.assert_allclose(found[i, h], sum(w * v[j, h] for w, j in zip(p / p.sum(), keys)), rtol=1e-10)
+
+    def test_cases_hold_what_they_are_made_for(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        lists = {name: o.block_lists(i['BLOCK_OFFSETS'], i['BLOCK_INDICES']) for name, i in cases.items()}
+        lists['mixed'] = o.block_lists(*(o.numsim_case()[1][n] for n in ('BLOCK_OFFSETS', 'BLOCK_INDICES')))
+        for name in ('list_extremes', 'mixed'):
+            lengths = [len(x) for x in lists[name]]
+            with self.subTest(case=name):
+                self.assertEqual((lengths[0], lengths[4:6], lengths[3], lengths[-1]), (0, [0, 0], o.KN, o.KN))
+                self.assertLessEqual({0, 1, 2, 3, 4, 5, 6, 7}, set(lengths))
+        self.assertEqual(sum(map(len, lists['random_peaked'])), o.CAP)  # BLOCK_INDICES is full
+        # One listed token holds nearly all the weight, and it lies at an edge of the first, middle or last block.
+        case = cases['list_edge_peaks']
+        q, k = (case[n].astype('float64') for n in ('Q', 'K'))
+        for m, blocks in enumerate(lists['list_edge_peaks']):
+            keys = o.tokens(blocks)
+            s = q[m * o.QB, 1] @ k[keys, 1].T * o.SCALE
+            self.assertGreater(np.sort(s)[-1] - np.sort(s)[-2], 10)
+            self.assertIn(keys[s.argmax()] % o.KB, (0, o.KB - 1, (o.T - 1) % o.KB))
+        # Tokens beside a list score more than 200 log2 units above all of its own. With more than 64 query blocks, two
+        # share a dimension and the later one takes a token that both want, so a few query blocks lose theirs.
+        case = cases['unlisted_spikes']
+        q, k = (case[n].astype('float64') for n in ('Q', 'K'))
+        above = []
+        for m, blocks in enumerate(lists['unlisted_spikes']):
+            keys = o.tokens(blocks)
+            near = np.setdiff1d(np.concatenate([keys - 1, keys + 1]), keys)
+            near = near[(near >= 0) & (near < o.T)]
+            s = q[m * o.QB, 1] @ k[:, 1].T * o.SCALE * LOG2E
+            above.append(np.median(s[near]) - s[keys].max() > 200)
+        self.assertGreaterEqual(np.mean(above), 1 if o.QN <= 64 else 0.95)
+
+    def test_timed_case_has_the_same_lists_for_every_seed(self):
+        o = self.oracle
+        timed = [list(o.cases(seed))[-1] for seed in (0, 1)]
+        self.assertEqual([name for name, _ in timed], ['negative_scores'] * 2)
+        for buffer in ('BLOCK_OFFSETS', 'BLOCK_INDICES'):
+            np.testing.assert_array_equal(timed[0][1][buffer], timed[1][1][buffer])
+        self.assertFalse(np.array_equal(timed[0][1]['Q'], timed[1][1]['Q']))
+        lengths = np.diff(timed[0][1]['BLOCK_OFFSETS'])
+        self.assertEqual({'listed': lengths.sum(), 'lengths': (lengths.min(), lengths.max())}, self.TIMED)
+
+    def test_zeros_are_valid_lists(self):
+        """All-zero offsets are empty lists, and O is 0: the inputs of a check that runs on zeros."""
+        o = self.oracle
+        inputs = {name: np.zeros(shape, dtype=BF16 if dtype == 'bfloat16' else dtype)
+                  for name, shape, dtype, role in o.BUFFERS if role == 'input'}
+        inputs['BLOCK_INDICES'][:] = -1
+        self.assertFalse(o.reference(inputs)['O'].any())
+
+    def test_list_contract_is_enforced(self):
+        o = self.oracle
+        _, good = o.numsim_case()
+        end = int(good['BLOCK_OFFSETS'][-1])
+        full = int(good['BLOCK_OFFSETS'][3])
+        for label, buffer, index, value in (
+                ('first_offset_not_zero', 'BLOCK_OFFSETS', 0, 1), ('decreasing', 'BLOCK_OFFSETS', 5, 0),
+                ('more_than_the_capacity', 'BLOCK_OFFSETS', o.QN, o.CAP + 1),
+                ('repeated_block', 'BLOCK_INDICES', full + 1, 0), ('descending', 'BLOCK_INDICES', full, 5),
+                ('block_out_of_range', 'BLOCK_INDICES', full + o.KN - 1, o.KN),
+                ('listed_block_missing', 'BLOCK_INDICES', full, -1), ('padding_not_marked', 'BLOCK_INDICES', end, 0)):
+            inputs = {**good, buffer: good[buffer].copy()}
+            inputs[buffer][index] = value
+            with self.subTest(contract=label), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+
 if __name__ == '__main__':
     unittest.main()

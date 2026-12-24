@@ -147,6 +147,12 @@
       "parameters": [["K_NEW", [8192, 8, 128], "bfloat16"], ["V_NEW", [8192, 8, 128], "bfloat16"],
                      ["ROPE", [4096, 64, 2], "float32"], ["OFFSETS", [33], "int32"], ["POS", [32], "int32"],
                      ["PAGE_TABLE", [32, 64], "int32"], ["KV_CACHE", [2, 512, 64, 8, 128], "bfloat16"]]
+    },
+    "block_sparse_attention": {
+      "task_id": "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1",
+      "parameters": [["Q", [8160, 8, 128], "bfloat16"], ["K", [8160, 8, 128], "bfloat16"], ["V", [8160, 8, 128], "bfloat16"],
+                     ["BLOCK_OFFSETS", [65], "int32"], ["BLOCK_INDICES", [1024], "int32"],
+                     ["O", [8160, 8, 128], "bfloat16"]]
     }
   }
 }

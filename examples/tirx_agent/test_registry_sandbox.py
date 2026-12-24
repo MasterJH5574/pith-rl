@@ -233,7 +233,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                                    'paged_gqa_decode': ['PAGE_TABLE', 'KV_LEN'],
                                    'gqa_varlen_prefill': ['CU_SEQLENS'], 'mla_decode': ['PAGE_TABLE', 'KV_LEN'],
                                    'grouped_mxfp8_gemm': ['M_INDPTR'], 'top_k_top_p': ['TOP_K'],
-                                   'rope_kv_append': ['OFFSETS', 'POS', 'PAGE_TABLE']})
+                                   'rope_kv_append': ['OFFSETS', 'POS', 'PAGE_TABLE'],
+                                   'block_sparse_attention': ['BLOCK_OFFSETS', 'BLOCK_INDICES']})
 
     def test_a_short_run_settles_only_a_kernel_without_an_error(self):
         for task in ('gdn_prefill', 'kda_prefill'):

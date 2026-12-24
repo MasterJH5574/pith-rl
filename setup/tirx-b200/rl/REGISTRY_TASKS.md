@@ -408,6 +408,29 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
   integers steer it: with the public ones, a full launch takes 16 s in racecheck and 88 s in synccheck, compilation
   included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
 
+Block-sparse attention (`block_sparse_attention`, `block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1`, not
+calibrated): the attention of video diffusion models. 8160 BF16 tokens, 8 heads of dimension 128, no causal mask; each
+block of 128 queries attends the 64-token key blocks on its list, the same for every head. The lists are offsets [65]
+into indices [1024], ascending, 0 to 128 blocks long. It is meant for training and held back (`training_hold`)
+until synccheck and racecheck run on its lists and its first 20 rollouts are in.
+- 8160 is a multiple of neither block: the last query block has 96 rows, the last key block 32 tokens. An empty list
+  makes O zero, which is also what all-zero inputs mean; so on zeros a check would see no attention at all. This
+  checkout's gate with image v12u runs the checks on the public case's lists (public_case.control_inputs): it refuses a
+  kernel whose race only lists of one block cause.
+- The timed case (`negative_scores`, last) has the same lists for every seed: 749 blocks, 7 to 13 a query block, 9% of
+  all pairs: 5 blocks around the query block's place in its frame, 3 in each frame beside it, 1 two frames away.
+- The oracle is `attention_oracle.attend` over the listed tokens, with its tolerance unchanged (n = listed tokens).
+  FP32 in PyTorch uses 10 to 22% of the bound, the control 15 to 32%. Seed 0's nine references take 24 s with 2 threads.
+- The control is `gqa_varlen_prefill`'s (TMA, BF16 tcgen05) over lists: one CTA per query block and head, two listed
+  blocks per 128-key step. It passes NumSim on every case; nine changes of it (neighbouring block, last odd block
+  skipped or read twice, missing tokens unmasked, contiguous blocks, next list, fixed length, next head, maximum from 0)
+  fail the visible case. With the public lists and 4 CPUs of a GPU node, synccheck takes 112 s and racecheck 174 s; the
+  production gate took 225 s of its 600.
+- FlashInfer v0.6.18 has the operation as `bsa_attn_sm100_blk128_fwd` (key blocks of 128, a padded table per head) and
+  `bsa_attn_sm100_blk64` (query blocks of 64). The kernel library's three block-sparse kernels follow the same shapes:
+  the closest (vsa, blk64) has this layout and 64-token key blocks, but 64-row query blocks and one length for all
+  lists. None has 128 rows by 64 tokens with offsets, a partial last block and empty lists; a port has to change these.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

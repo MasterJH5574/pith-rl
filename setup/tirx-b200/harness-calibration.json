@@ -1278,5 +1278,11 @@
       ]
     }
   },
-  "pending": {}
+  "pending": {
+    "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1": {
+      "worker": "block_sparse_attention_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh block_sparse_attention (control rl/controls/block_sparse_attention.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    }
+  }
 }
