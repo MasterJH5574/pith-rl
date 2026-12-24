@@ -12,6 +12,7 @@ It reads the heartbeats that trial_step.sh writes to <results>/heartbeat/ (run_h
   save        a save that runs for 20 minutes (it took 6), or has not grown for 5
   wandb       no W&B record 30 minutes after the first episode, none for 30 minutes later on, or no train/step
               20 minutes after the first training phase ended
+  held        a batch failed the alignment check and waits for a decision (examples/tirx_agent/alignment_hold.py)
 Exit status: 0 when the driver and the checkpoint check passed, 1 when the run ended otherwise.
 
 usage: watch_trial.py <checkout>/workspace/async-pithtrain/<job>.<step> [--wandb-run NAME --wandb-python PYTHON]
@@ -68,8 +69,9 @@ class Watch:
             return -1
         return now - self.since.setdefault(name, now)
 
-    def update(self, nodes, wandb, now):
-        """The lines to print for the heartbeats {0: trainer, 1: engine} and the W&B state (None: not asked)."""
+    def update(self, nodes, wandb, now, held=()):
+        """The lines to print for the heartbeats {0: trainer, 1: engine}, the W&B state (None: not asked) and the
+        alerts of held batches."""
         lines, alerts = [], {}
         trainer, engine = nodes.get(0) or {}, nodes.get(1) or {}
         beats = {node: beat for node, beat in nodes.items() if beat}
@@ -100,6 +102,16 @@ class Watch:
         reach('saving', checkpoint['bytes'], 'the checkpoint save started')
         reach('saved', checkpoint['complete'], f'the checkpoint is written: {checkpoint["bytes"] / 2**30:.0f} GiB')
 
+        for alert in held:
+            name = f'held {alert["id"]}'
+            if alert['state'] in ('saving', 'waiting'):
+                text = '; '.join(alert['failures']) + f'. Decide in {alert["decision_file"]}'
+                if alert.get('deadline'):
+                    text += time.strftime(' by %H:%MZ', time.gmtime(alert['deadline']))
+                alerts[name] = text + f', else {alert["no_answer"]["action"]} (decide_alignment.py)'
+            decided = (alert.get('decision') or {}).get('action')
+            reach((name, alert['state'], decided), alert['state'] in ('continued', 'stopped', 'interrupted'),
+                  f'{name}: {alert["state"]} after {decided}')
         for node in (0, 1):
             beat = nodes.get(node)
             if self.first is not None and now - (beat or {}).get('time', self.first) > 10 * MINUTE:
@@ -142,6 +154,9 @@ def ending(results):
     if not (results / 'exit-node0').exists():
         return None
     driver, check = read(results / 'driver-result.json'), read(results / 'checkpoint-verification.json')
+    if driver and driver.get('status') == 'stopped':
+        return False, (f'ended: stopped by the alignment check at rollout {driver["rollout_id"]}: '
+                       f'{"; ".join(driver["failures"])}. Weights: {driver["weights"]}, checkpoint check {(check or {}).get("status")}')
     passed = bool(driver and driver.get('status') == 'passed' and check and check.get('status') == 'passed')
     return passed or (driver or {}).get('status') == 'dry_run', f'ended: driver {(driver or {}).get("status")}, checkpoint {(check or {}).get("status")}'
 
@@ -161,7 +176,8 @@ def main():
         now, end = time.time(), ending(args.results)
         nodes = {node: read(args.results / f'heartbeat/node{node}.json') for node in (0, 1)}
         wandb = wandb_state(args.wandb_python, args.wandb_run) if args.wandb_run and end is None else None
-        for line in watch.update(nodes, wandb, now) if end is None else [end[1]]:
+        held = [alert for path in sorted(args.results.glob('alignment/rollout-*/alert.json')) if (alert := read(path))]
+        for line in watch.update(nodes, wandb, now, held) if end is None else [end[1]]:
             print(time.strftime('%H:%MZ', time.gmtime(now)), line, flush=True)
         if end is not None:
             sys.exit(0 if end[0] else 1)

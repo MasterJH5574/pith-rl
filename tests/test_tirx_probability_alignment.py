@@ -43,7 +43,7 @@ def test_broad_admission_requires_exact_policy_and_trainable_settings():
         capture_disable_radix_cache=False, capture_cuda_graph=True, capture_tp_size=4, qwen_gdn_backend='fla',
         capture_episode_interrupted=False, capture_infrastructure_error=None,
         episode_alignment=alignment, contexts=[{'alignment': alignment}] * 3, strict_budget_failed=False,
-        batch_alignment={'policy': _policy_json(), 'status': 'within_budget'})
+        batch_alignment=_verdict())
     validate_broad_report(report, 'checkpoint', TP4)
     # Reports from the concluded precision investigation still carry its fields, all False or '0'.
     validate_broad_report({**report, 'fla_disable_backend_dispatch': '0', 'fp32_lm_head': False,
@@ -65,7 +65,7 @@ def test_broad_admission_requires_exact_policy_and_trainable_settings():
     with pytest.raises(ValueError, match='batch alignment'):
         validate_broad_report({k: v for k, v in report.items() if k != 'batch_alignment'}, 'checkpoint', TP4)
     with pytest.raises(ValueError, match='batch alignment'):
-        validate_broad_report({**report, 'batch_alignment': {'policy': _policy_json(), 'status': 'outside_budget'}},
+        validate_broad_report({**report, 'batch_alignment': _verdict(k3=.0031)},
                               'checkpoint', TP4)
     # Captures from the earlier code hold the verdict under 'trial' (test_gates_accept_legacy_...).
     legacy = {k: v for k, v in report.items() if k not in ('batch_alignment', 'strict_budget_failed')}
@@ -189,8 +189,8 @@ def test_guard_records_per_episode_excess_as_a_warning(tmp_path, monkeypatch):
     assert reduced == [0]
     verdict = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())['batch_alignment']
     assert verdict['status'] == 'within_budget' and verdict['failures'] == []
-    assert verdict['policy']['version'] == one_step.ALIGNMENT_POLICY_VERSION == 'alignment-batch-gate-v2'
-    assert verdict['per_episode_warnings'] == ['episode 3: outside_fraction 0.0200',
+    assert verdict['policy']['version'] == 'alignment-k3-gate-v3'
+    assert verdict['per_episode_warnings'] == ['episode 3: outside_20_percent_fraction 0.0200',
                                                'episode 5: mean_absolute_ratio_error 0.0202']
 
 
@@ -200,13 +200,13 @@ def test_guard_withholds_when_misalignment_is_broad(tmp_path, monkeypatch):
 
     _fake_megatron(monkeypatch, tmp_path)
     data = _group(extreme_episodes=())
-    for e in (3, 4, 5):
-        data['log_probs'][e][:200] += math.log(.7)  # 600 of 100,000 outside [0.8, 1.2]
+    for e in range(20):
+        data['log_probs'][e][:300] += math.log(.7)  # 6% of every episode: k3_kl 0.0034, below the limit of an episode
     with pytest.raises(ValueError, match='optimizer withheld'):
         one_step.guard_frozen_batch(_correction_args(), 0, data)
     verdict = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())['batch_alignment']
-    assert verdict['failures'] == ['group outside_fraction 0.00600']
-    assert len(verdict['per_episode_warnings']) == 3
+    assert verdict['failures'] == ['group_k3_kl 0.003400 above group_k3_kl_max 0.003'] and not verdict['drop_episodes']
+    assert len(verdict['warnings']) == 2 and len(verdict['per_episode_warnings']) == 20
 
 
 def test_guard_withholds_when_extremes_are_not_rare(tmp_path, monkeypatch):
@@ -220,7 +220,7 @@ def test_guard_withholds_when_extremes_are_not_rare(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='optimizer withheld'):
         one_step.guard_frozen_batch(_correction_args(), 0, data)
     report = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())
-    assert report['batch_alignment']['failures'] == ['group extreme_fraction 0.001200']
+    assert report['batch_alignment']['failures'] == ['group_extreme_fraction 0.001200 above group_extreme_fraction_max 0.001']
 
 
 def _correction_args(**changes):
@@ -266,25 +266,59 @@ def test_slime_mis_config_masks_truncates_and_vetoes():
     assert weights[0][2] / weights[0][0] == pytest.approx(2.)  # truncated (and rejected)
 
 
-def _policy_json():
-    from examples.tirx_agent.one_step import ALIGNMENT_POLICY, ALIGNMENT_POLICY_VERSION
-    return {**ALIGNMENT_POLICY, 'version': ALIGNMENT_POLICY_VERSION}
+def _verdict(k3=8e-4, extreme=5e-5, outside=.004, **fields):
+    """A verdict as this code writes it, with the measured values the start-up check reads."""
+    from examples.tirx_agent.alignment_policy import policy
+    return {'policy': policy(), 'status': 'within_budget', 'actions': 1000, 'group_k3_kl': k3,
+            'group_extreme_fraction': extreme, 'group_outside_20_percent_fraction': outside, **fields}
 
 
-def test_gates_accept_a_v1_verdict_without_a_version():
-    """Group replays written before the batch-only gate carry the same thresholds and no version:
-    v1 was stricter, so they still admit."""
-    from examples.tirx_agent.one_step import ALIGNMENT_POLICY
+def test_start_up_judges_measured_values_by_the_limits_of_this_run():
+    """Not by the limits the replay was judged with: a looser or stricter run reads the same evidence."""
+    from examples.tirx_agent.alignment_policy import policy
     from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
-    report = _pithtrain_report(batch_alignment={'policy': dict(ALIGNMENT_POLICY), 'status': 'within_budget'})
-    validate_pithtrain_broad_report(report, 'ckpt', {'pp': 1, 'cp': 8}, TP8)
+
+    def check(limits, **values):
+        return validate_pithtrain_broad_report(_pithtrain_report(batch_alignment=_verdict(**values)), 'ckpt',
+                                               {'pp': 1, 'cp': 8}, TP8, limits=limits)
+    assert check(policy(), status='outside_budget')['group_k3_kl'] == 8e-4
+    check(policy(changes={'group_k3_kl_max': .004}), k3=.0035)
+    with pytest.raises(ValueError, match='above group_k3_kl_max 0.0005'):
+        check(policy(changes={'group_k3_kl_max': .0005}))
+    old = policy('alignment-batch-gate-v2')
+    check(old, k3=None)  # the old rule does not ask for it
+    with pytest.raises(ValueError, match='group_outside_20_percent_fraction'):
+        check(old, outside=.0051)
+    # Values without the episodes that were left out are not the evidence's.
+    with pytest.raises(ValueError, match='above group_k3_kl_max'):
+        check(policy(), before_drops={'group_k3_kl': .0032})
+
+
+def test_start_up_measures_older_evidence_from_its_stored_ratios(tmp_path):
+    import json
+    from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+    layout = {'pp': 1, 'cp': 8}
+    report = _pithtrain_report(generated_tokens=4)
+    del report['batch_alignment']['group_k3_kl']
+    with pytest.raises(ValueError, match='lacks a value'):
+        validate_pithtrain_broad_report(report, 'ckpt', layout, TP8, directory=tmp_path)
+    for index, ratios in enumerate(([1., 1.05], [.96, 1.])):
+        (tmp_path / f'context-{index}.json').write_text(json.dumps({'action_ratios': ratios}))
+    measured = validate_pithtrain_broad_report(report, 'ckpt', layout, TP8, directory=tmp_path)
+    assert measured['group_k3_kl'] == pytest.approx((.05 - math.log(1.05) - .04 - math.log(.96)) / 4)
+    (tmp_path / 'context-1.json').write_text(json.dumps({'action_ratios': [.5, 1.]}))
+    with pytest.raises(ValueError, match='above group_k3_kl_max'):
+        validate_pithtrain_broad_report(report, 'ckpt', layout, TP8, directory=tmp_path)
+    (tmp_path / 'context-1.json').write_text(json.dumps({'action_ratios': [1.]}))  # one ratio is missing
+    with pytest.raises(ValueError, match='lacks a value'):
+        validate_pithtrain_broad_report(report, 'ckpt', layout, TP8, directory=tmp_path)
 
 
 def _legacy_verdict(status='within_budget'):
     """The batch verdict as reports written before the rename hold it: under 'trial', with a
     policy version and guard_masks."""
-    return {'policy': {**_policy_json(), 'version': 'rollout-correction-v1', 'guard_masks': False},
-            'status': status}
+    verdict = _verdict(k3=8e-4 if status == 'within_budget' else .0031, status=status)
+    return {**verdict, 'policy': {'extreme_band': [.5, 2.], 'version': 'rollout-correction-v1', 'guard_masks': False}}
 
 
 def _pithtrain_report(**changes):
@@ -294,7 +328,7 @@ def _pithtrain_report(**changes):
               'capture_cuda_graph': True, 'capture_tp_size': 8,
               'capture_episode_interrupted': False, 'capture_infrastructure_error': None,
               'strict_budget_failed': True,
-              'batch_alignment': {'policy': _policy_json(), 'status': 'within_budget'}}
+              'batch_alignment': _verdict()}
     report.update(changes)
     return report
 
@@ -307,9 +341,10 @@ def test_pithtrain_gate_admits_batch_verdict_in_the_training_layout():
         capture_fp32_lm_head=False, capture_qk_rounding_diagnostic=False), 'ckpt', layout, TP8)
     for changes, message in [
             (dict(layout={'pp': 1, 'cp': 1}), 'layout'),
-            (dict(batch_alignment={'policy': _policy_json(), 'status': 'outside_budget'}), 'batch alignment'),
-            (dict(batch_alignment={'policy': {**_policy_json(), 'group_extreme_fraction_max': 1.},
-                                   'status': 'within_budget'}), 'batch alignment'),
+            (dict(batch_alignment=_verdict(k3=.0031)), 'batch alignment'),
+            (dict(batch_alignment=_verdict(extreme=.0011)), 'batch alignment'),
+            (dict(batch_alignment=_verdict(k3=None)), 'batch alignment'),
+            (dict(batch_alignment=_verdict(actions=0)), 'batch alignment'),
             (dict(batch_alignment=None), 'batch alignment'),
             (dict(coverage_complete=False), 'complete'),
             (dict(trainer='megatron'), 'complete'),
@@ -323,8 +358,7 @@ def test_pithtrain_gate_admits_batch_verdict_in_the_training_layout():
 
 @pytest.mark.parametrize('version', ['rollout-correction-v1', 'mask-extremes-trial-v2'])
 def test_gates_accept_legacy_trial_verdict_with_matching_thresholds(version):
-    """Captures from the earlier code record the verdict under 'trial'; its version and guard_masks
-    are ignored and the thresholds must equal ALIGNMENT_POLICY."""
+    """Captures from the earlier code record the verdict under 'trial'; only its values count."""
     from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
     layout = {'pp': 1, 'cp': 8}
     legacy = _legacy_verdict()
@@ -335,7 +369,7 @@ def test_gates_accept_legacy_trial_verdict_with_matching_thresholds(version):
     with pytest.raises(ValueError, match='batch alignment'):
         validate_pithtrain_broad_report({**report, 'trial': _legacy_verdict('outside_budget')}, 'ckpt', layout, TP8)
     stricter = _legacy_verdict()
-    stricter['policy']['outside_20_percent_fraction_max'] = .005
+    stricter['policy']['extreme_band'] = [.4, 2.]  # its extreme share is another one
     with pytest.raises(ValueError, match='batch alignment'):
         validate_pithtrain_broad_report({**report, 'trial': stricter}, 'ckpt', layout, TP8)
 
@@ -369,7 +403,7 @@ def _group_report(**changes):
               'layout': {'pp': 1, 'cp': 8, 'fsdp': 8}, 'capture_deterministic_inference': False,
               'capture_disable_radix_cache': False, 'capture_cuda_graph': True, 'capture_tp_size': 8,
               'group_size': 20, 'episodes_covered': 20, 'coverage_complete': True,
-              'batch_alignment': {'policy': _policy_json(), 'status': 'within_budget'}}
+              'batch_alignment': _verdict()}
     report.update(changes)
     return report
 
@@ -390,7 +424,7 @@ def test_group_replay_report_admits_as_gate_evidence():
             (dict(layout={'pp': 1, 'cp': 1}), 'layout'),
             (dict(capture_tp_size=4), 'recipe'),
             (dict(capture_disable_radix_cache=True), 'recipe'),
-            (dict(batch_alignment={'policy': _policy_json(), 'status': 'outside_budget'}), 'batch alignment')]:
+            (dict(batch_alignment=_verdict(k3=.0031)), 'batch alignment')]:
         with pytest.raises(ValueError, match=message):
             validate_group_report(_group_report(**changes), 'ckpt', TP8, trainer='pithtrain', layout=layout)
 

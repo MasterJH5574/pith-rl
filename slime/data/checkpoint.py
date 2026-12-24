@@ -87,6 +87,32 @@ def save_checkpoint(args, rollout_id, actor_model, critic_model, rollout_manager
         ray.get(rollout_manager.checkpoint_committed.remote(rollout_id))
 
 
+def save_held_checkpoint(args, rollout_id, actor_model, rollout_manager, *, num_rollout_per_epoch=None):
+    """Save the weights as they are while the batch of rollout_id is held untrained (--held-batch-path), as the
+    checkpoint of rollout_id - 1, committed as --commit-checkpoints does, so that a resume generates the held groups
+    again. Returns its step, or None before the first update of this attempt: then the weights are the loaded ones."""
+    import ray
+
+    from slime.utils.misc import should_run_periodic_action
+
+    if rollout_id == args.start_rollout_id:
+        return None
+    previous = rollout_id - 1
+    if not should_run_periodic_action(previous, args.save_interval, num_rollout_per_epoch, args.num_rollout):
+        prepare_latest_save(args, previous)
+        actor_model.save_model(previous, force_sync=True)
+        ray.get(rollout_manager.save.remote(previous, batch_untrained=True))
+    elif getattr(args, "commit_checkpoints", False):
+        return rollout_id  # that save has committed them, with this batch's groups still unconsumed
+    try:
+        weight_version = ray.get(rollout_manager.get_weight_version.remote())
+    except Exception:
+        logging.getLogger(__name__).exception("Serving weight version unavailable; committing without it")
+        weight_version = None
+    commit_latest_checkpoint(args, previous, weight_version=weight_version)
+    return rollout_id
+
+
 def _record_payloads(root, model):
     """Fsync a saved model directory and describe its files for a commit marker: every size, and
     the hash of the small metadata files (hashing the weights themselves would take too long)."""

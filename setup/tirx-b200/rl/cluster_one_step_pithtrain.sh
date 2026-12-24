@@ -141,6 +141,8 @@ bash -c '
     head "$0" "$1" "$2" "$TIRX_RAY_TEMP"
 ' "$VENV" "$head_ip" "$port" || status=$?
 (( status == 0 )) || exit "$status"
+# A run that stopped at a held batch before its first update saved nothing (alignment_hold.py).
+if [[ -e $TIRX_RL_OUTPUT/alignment-stop.json && ! -e $TIRX_RL_OUTPUT/keep-checkpoint ]]; then TIRX_VERIFY_CHECKPOINT=0; fi
 if [[ ${TIRX_VERIFY_CHECKPOINT:-0} == 1 && ${TIRX_DRY_RUN:-0} != 1 ]]; then
   # Ray has stopped, so the trainer's GPUs are free: load the node-local checkpoint back before it is deleted.
   echo 'Loading the checkpoint back'

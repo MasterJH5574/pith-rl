@@ -3,12 +3,12 @@ import time
 
 import ray
 
-from slime.data.checkpoint import save_checkpoint
+from slime.data.checkpoint import save_checkpoint, save_held_checkpoint
 from slime.observability.logging_utils import configure_logger, finish_tracking, init_tracking
 from slime.ray.placement_group import create_rollout_manager, create_training_models
 from slime.utils.arguments import parse_args
 from slime.utils.cleanup import Cleanup
-from slime.utils.misc import should_run_periodic_action
+from slime.utils.misc import load_function, should_run_periodic_action
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,23 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
             else:
                 ray.get(value_refs)
         else:
-            ray.get(actor_model.async_train(rollout_id, rollout_data_ref))
+            held = ray.get(actor_model.async_train(rollout_id, rollout_data_ref))
+            if getattr(args, "held_batch_path", None) is not None and any(held):
+                settle = load_function(args.held_batch_path)
+                if not settle(
+                    args,
+                    rollout_id,
+                    held,
+                    train_held=lambda decision: ray.get(actor_model.async_train_held(rollout_id, decision)),  # noqa: B023
+                    save_weights=lambda: save_held_checkpoint(  # noqa: B023
+                        args,
+                        rollout_id,  # noqa: B023
+                        actor_model,
+                        rollout_manager,
+                        num_rollout_per_epoch=num_rollout_per_epoch,
+                    ),
+                ):
+                    return
 
         # Runtime completion releases queue capacity, without claiming that the
         # model/optimizer or this data progress have a durable joint checkpoint.

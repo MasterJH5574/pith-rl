@@ -402,23 +402,32 @@ class RolloutManager:
         )
         log_eval_rollout_data(rollout_id, self.args, data, result.metrics)
 
-    def save(self, rollout_id):
+    def save(self, rollout_id, batch_untrained=False):
+        """batch_untrained: the batch that generate() returned last is not trained and may never be, so the snapshot
+        keeps its prompts among the unconsumed ones."""
         # Keep admission frozen across source and builder snapshots. Source.save
         # preserves this pre-existing pause instead of resuming between files.
         paused = []
         try:
             for consumer in getattr(self.data_source, "consumers", {}).values():
                 paused.append((consumer, consumer.pause()))
+                if batch_untrained:
+                    consumer.save_taken = True
             self.data_source.save(rollout_id)
             self.batch_builder.save(rollout_id)
         finally:
             # Resume only consumers that this save paused, even if saving fails.
             # Recovery may have deliberately left other consumers paused.
             for consumer, was_paused in paused:
+                if batch_untrained:
+                    consumer.save_taken = False
                 if not was_paused:
                     consumer.resume()
 
     def training_completed(self, rollout_id):
+        for consumer in getattr(self.data_source, "consumers", {}).values():
+            if (forget := getattr(consumer, "forget_taken", None)) is not None:
+                forget()
         self.batch_builder.training_completed(rollout_id)
 
     def load(self, rollout_id=None):

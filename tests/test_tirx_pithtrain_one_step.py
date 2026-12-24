@@ -98,6 +98,8 @@ def test_frozen_batch_guard_withholds_update(tmp_path, monkeypatch, pithtrain_co
     from examples.tirx_agent.one_step import guard_frozen_batch_pithtrain
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
     data = fresh_group(misaligned=7 if defect == 'misaligned' else None)
+    if defect == 'misaligned':  # three of twenty: too many to leave out
+        data['log_probs'][8] = data['log_probs'][9] = data['log_probs'][7]
     if defect == 'duplicate':
         data['rollout_ids'][-1] = 0
     if defect == 'missing_replay':

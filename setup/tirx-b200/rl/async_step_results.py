@@ -63,8 +63,13 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
     result = {'rollout_id': rollout_id, 'replay_status': replay.get('status')}
     alignment = replay.get('batch_alignment') or {}
     result['batch_alignment'] = {k: alignment.get(k) for k in (
-        'status', 'actions', 'group_outside_20_percent_fraction', 'group_extreme_fraction',
-        'extreme_tokens', 'failures', 'per_episode_warnings')}
+        'status', 'policy', 'actions', 'group_k3_kl', 'group_mean_signed_ratio_error',
+        'group_outside_20_percent_fraction', 'group_extreme_fraction',
+        'extreme_tokens', 'failures', 'warnings', 'per_episode_warnings')}
+    # Left out by the policy's per-episode limit or by a decision (alignment_hold.py), and that decision.
+    dropped = set(replay.get('dropped_episodes', []))
+    result.update(dropped_episodes=sorted(dropped), decision=replay.get('decision'),
+                  policy_version_problems=(replay.get('policy_versions') or {}).get('problems'))
     # The guard lists every episode without actions: an ungraded one excluded from training
     # (training.excluded_episode, with excluded.json in its trace), or a sibling of a group
     # withheld for more than MAX_UNGRADED_PER_GROUP of those (training.post_process_rewards).
@@ -78,7 +83,7 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
     result['excluded_episodes'] = excluded
     result['excluded_count'] = len(excluded)
     result['withheld_groups'] = sorted({int(p.name.split('-')[1]) for e in masked for p in traces[e]
-                                        if not (p / 'excluded.json').exists()})
+                                        if e not in dropped and not (p / 'excluded.json').exists()})
     result['withheld'] = bool(replay.get('withheld'))
     # The trainer holds version r + 1 when it trains rollout r (the initial sync is version 1).
     versions = sorted({v for paths in traces.values() for p in paths for v in episode_versions(p)})
@@ -103,7 +108,9 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
     if any(s not in (None, 'failed', finished) for s in states):
         problems.append(f'optimizer {sorted({s for s in states if s})} on a step expected {finished}')
     result['problems'] = problems
-    if replay.get('status') == 'failed' or 'failed' in states or problems:
+    if replay.get('status') == 'held':
+        result['status'] = 'held'
+    elif replay.get('status') == 'failed' or 'failed' in states or problems:
         result['status'] = 'failed'
     elif replay.get('status') == 'passed' and states.count(finished) == ranks:
         result['status'] = 'passed'

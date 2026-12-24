@@ -775,9 +775,15 @@ def test_fresh_batch_guard_skips_episodes_without_actions():
     assert report['batch_alignment']['actions'] == 38
     assert report['batch_alignment']['group_extreme_fraction'] == 0
     assert {c['episode'] for c in report['contexts']} == set(range(40)) - {5, 30}
-    # The batch thresholds are fractions over the action tokens that train, with or without them.
+    # One episode that is far off is left out; more than a tenth of the batch's episodes stop it.
     data['log_probs'][7] = torch.tensor([-10., -100.])
-    assert admit_batch(data, 40)['failed']
+    report = admit_batch(data, 40)
+    assert not report['failed'] and report['batch_alignment']['drop_episodes'] == [7]
+    assert report['batch_alignment']['actions'] == 37 and report['batch_alignment']['before_drops']['actions'] == 38
+    for e in range(8, 12):
+        data['log_probs'][e] = torch.tensor([-10., -100.])
+    report = admit_batch(data, 40)
+    assert report['failed'] and not report['batch_alignment']['drop_episodes']
 
 
 def test_a_group_of_different_reward_terms_is_withheld_and_the_other_group_still_trains():

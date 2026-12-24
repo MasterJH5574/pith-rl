@@ -37,7 +37,8 @@ class Command(unittest.TestCase):
     def arguments(self, **changed):
         values = {'job': '5483315', 'nodes': 'a,b', 'arm_dir': '/v/arm', 'config': '/v/c.json', 'replay': '/v/r.json',
                   'step0': '/v/s', 'venv': '/v/venv', 'pithtrain_src': '/v/pith', 'name': 'trial-1', 'steps': 3,
-                  'prompt_data': 'rows.jsonl', 'dry_run': False, **changed}
+                  'prompt_data': 'rows.jsonl', 'dry_run': False, 'alignment_policy': None, 'alignment_limits': None,
+                  'alignment_wait': None, 'alignment_no_answer': None, **changed}
         return SimpleNamespace(**values)
 
     def test_the_trial_and_its_dry_run(self):
@@ -52,6 +53,9 @@ class Command(unittest.TestCase):
         dry = shlex.split(launch_trial.command(self.arguments(dry_run=True)))
         self.assertIn('TIRX_DRY_RUN=1', dry)
         self.assertEqual([w for w in dry if w.startswith(('--mem', '--gres'))], ['--gres=none', '--mem=40G'] * 2)
+        self.assertFalse([word for word in words if 'ALIGNMENT' in word])
+        changed = shlex.split(launch_trial.command(self.arguments(alignment_limits='{"group_k3_kl_max": 0.004}', alignment_wait='90')))
+        self.assertLess({'TIRX_ALIGNMENT_LIMITS={"group_k3_kl_max": 0.004}', 'TIRX_ALIGNMENT_WAIT_MINUTES=90'}, set(changed))
 
 
 class Watching(unittest.TestCase):
@@ -93,6 +97,19 @@ class Watching(unittest.TestCase):
         watch.update({0: beat(0), 1: beat(0)}, None, 0)
         self.assertEqual([line.split(':')[0] for line in watch.update({0: beat(0), 1: beat(900)}, None, 900)],
                          ['ALERT heartbeat of node 0'])
+
+    def test_a_held_batch_alerts_once_a_check_and_reports_its_end(self):
+        watch, now = watch_trial.Watch(), 1000.
+        alert = {'id': 'x-check-1', 'state': 'waiting', 'failures': ['group_k3_kl 0.0040 above 0.003'], 'deadline': 3600.,
+                 'decision_file': '/d/decision.json', 'no_answer': {'action': 'stop'}}
+        lines = watch.update({}, None, now, [alert])
+        self.assertEqual(lines, ['ALERT held x-check-1: group_k3_kl 0.0040 above 0.003. Decide in /d/decision.json by '
+                                 '01:00Z, else stop (decide_alignment.py)'])
+        self.assertEqual(watch.update({}, None, now, [alert]), [])
+        self.assertIn('ALERT held x-check-2', watch.update({}, None, now, [{**alert, 'id': 'x-check-2'}])[0])
+        ended = {**alert, 'id': 'x-check-2', 'state': 'continued', 'decision': {'action': 'skip'}}
+        self.assertEqual(watch.update({}, None, now, [ended]),
+                         ['held x-check-2: continued after skip', 'cleared: held x-check-2'])
 
     def test_the_end(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -205,6 +222,19 @@ class Step(unittest.TestCase):
                 self.assertIn(f'TIRX_WANDB_NAME=t-{job}.4\n', passed)
                 self.assertNotIn('TIRX_CHECKPOINT_ROOT', passed)
                 subprocess.run(['rm', '-rf', str(root / 'workspace')])
+            # The weights saved for a held batch stay, whether or not the results were published; the rest goes as before.
+            fake = rl / 'cluster_async_pithtrain.sh'
+            fake.write_text(fake.read_text().replace('exit 7', 'touch $o/keep-checkpoint $o/checkpoint/weights; mkdir $o/../ray; exit 0'))
+            for publish in (None, root / f'workspace/async-pithtrain/{job}.4'):
+                subprocess.run(['rm', '-rf', str(local)])
+                run = subprocess.run(['bash', str(rl / 'trial_step.sh'), 'replay', 'step0'], capture_output=True, text=True,
+                                     timeout=60, env={**environment, **({'PUBLISH': str(publish)} if publish else {})})
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertTrue((local / 'output/checkpoint/weights').exists())
+                if publish:
+                    self.assertEqual(sorted(p.name for p in local.iterdir()), ['output'])
+                    self.assertEqual(sorted(p.name for p in (local / 'output').iterdir()), ['checkpoint', 'keep-checkpoint'])
+                    self.assertIn('KEPT the weights', run.stdout)
 
 
 class RayNode(unittest.TestCase):

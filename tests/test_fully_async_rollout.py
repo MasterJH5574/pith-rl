@@ -438,6 +438,15 @@ def test_save_without_drain_does_not_wait_and_keeps_untrained_prompts(monkeypatc
         assert all(sample.response == "" for group in state["pending"] for sample in group)
         assert cursor == 3
 
+        # A save while the batch taken is held untrained keeps its prompts as well; once trained they are forgotten.
+        worker.pause()
+        worker.save_taken = True
+        assert [group[0].index for group in worker.state_dict()["pending"]] == [0, 1, 2]
+        worker.forget_taken()
+        assert [group[0].index for group in worker.state_dict()["pending"]] == [1, 2]
+        worker.save_taken = False
+        worker.resume()
+
         # The live run still trains group 2 once it finishes.
         released.add(2)
         _wait(lambda: worker.queue_size() == 2)

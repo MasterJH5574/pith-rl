@@ -7,7 +7,8 @@
 #   - A heartbeat of each node every minute in <results>/heartbeat/, for watch_trial.py.
 #   - Every name, port and folder carries the job and the step; at exit the step removes only its own.
 # Preemption: Slurm allows 30 s after SIGTERM, enough for the logs and records but not for a checkpoint. A trial does
-# not resume: start it again as a new step, which is a new W&B run.
+# not resume: start it again as a new step, which is a new W&B run. A batch that fails the alignment check does not end
+# it at once: see examples/tirx_agent/alignment_hold.py. The weights of a run that stops there stay on the node.
 #
 # Environment: TRIAL_ARM_DIR (executor.json and task-runtime.json), TRIAL_CONFIG (the RL config), TRIAL_NAME, and
 # those of cluster_async_pithtrain.sh.
@@ -31,7 +32,9 @@ cleanup() {
   trap '' TERM INT
   [[ -z $child ]] || { kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
   [[ -z $heartbeat ]] || { kill "$heartbeat" 2>/dev/null; wait "$heartbeat" 2>/dev/null; }
-  rm -rf -- "$run_local/output/checkpoint"
+  # The weights saved for a batch that failed the alignment check stay (examples/tirx_agent/alignment_hold.py).
+  local kept=
+  if [[ -e $run_local/output/keep-checkpoint ]]; then kept=1; else rm -rf -- "$run_local/output/checkpoint"; fi
   # Unpublished results (shared storage full) stay on the node; launch_trial.py names them.
   local log=console.log
   [[ $node == 0 ]] || log=worker-node$node.log
@@ -40,6 +43,12 @@ cleanup() {
         "/tmp/pith-rl-numsim-layer-$UID-$SLURM_JOB_ID-$SLURM_STEP_ID" \
         "/tmp/pith-rl-tirx-enroot-$UID-$SLURM_JOB_ID/training-etc-$SLURM_STEP_ID".*; do
       [[ -e $path ]] || continue
+      if [[ -n $kept && $path == "$run_local" ]]; then
+        find "$path" "$path/output" -mindepth 1 -maxdepth 1 ! -path "$path/output" ! -path "$path/output/checkpoint" \
+          ! -path "$path/output/keep-checkpoint" -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null
+        echo "[trial $id] KEPT the weights in $(hostname):$path/output/checkpoint: copy them, then delete $path"
+        continue
+      fi
       chmod -R u+w -- "$path" 2>/dev/null
       rm -rf -- "$path" && echo "[trial $id] removed $(hostname):$path"
     done

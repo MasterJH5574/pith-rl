@@ -9,6 +9,8 @@ every launch check and the driver's arguments; it stops where the trainer would 
 
 usage: launch_trial.py --job JOB --nodes TRAINER,ENGINE --arm-dir DIR --config FILE --replay FILE --step0 DIR
          --venv DIR --pithtrain-src DIR [--name NAME] [--steps 2] [--prompt-data FILE] [--dry-run] [--go]
+         [--alignment-policy NAME] [--alignment-limits JSON] [--alignment-wait MINUTES] [--alignment-no-answer stop|skip]
+         (examples/tirx_agent/alignment_policy.py)
 """
 import argparse
 import json
@@ -23,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[2]
 sys.path[:0] = [str(HERE), str(CHECKOUT)]
 from defer_cpu_validation import pithtrain_command  # noqa: E402
+from examples.tirx_agent.alignment_policy import hold_options, run_policy  # noqa: E402
 
 ROWS = 'setup/tirx-b200/rl/data/t{episode_turns}-c{context_tokens}/trial.jsonl'
 HOURS_PER_STEP = 2.5  # the trial's groups took 2.0 to 2.7 hours without a trainer
@@ -65,9 +68,17 @@ def allocation_problems(args):
     return found
 
 
+def alignment_options(args):
+    """The run's alignment options that were given, by their variable's name."""
+    return {f'TIRX_ALIGNMENT_{name}': value for name, value in (
+        ('POLICY', args.alignment_policy), ('LIMITS', args.alignment_limits), ('WAIT_MINUTES', args.alignment_wait),
+        ('NO_ANSWER', args.alignment_no_answer)) if value is not None}
+
+
 def command(args):
     environment = ''.join(f'{name}={shlex.quote(str(value))} ' for name, value in (
-        ('TRIAL_ARM_DIR', args.arm_dir), ('TRIAL_CONFIG', args.config), ('TRIAL_NAME', args.name)))
+        ('TRIAL_ARM_DIR', args.arm_dir), ('TRIAL_CONFIG', args.config), ('TRIAL_NAME', args.name),
+        *alignment_options(args).items()))
     return pithtrain_command('async-pithtrain', args.job, args.nodes, str(args.replay), str(args.step0), steps=args.steps,
                              prompt_data=args.prompt_data, checkout=str(CHECKOUT), pithtrain_src=str(args.pithtrain_src),
                              venv=str(args.venv), step_script='trial_step.sh', extra_environment=environment,
@@ -83,7 +94,8 @@ def clean(args, step):
     script = (f'for path in /tmp/tirx-run-{step} /tmp/pith-rl-tirx-enroot-{job}-{number} '
               f'/tmp/pith-rl-numsim-layer-$UID-{job}-{number} /tmp/pith-rl-tirx-enroot-$UID-{job}/training-etc-{number}.*; do '
               '[ -e "$path" ] || continue; '
-              'if [ -e "$path/output" ]; then rm -rf "$path/output/checkpoint"; echo "$(hostname): results kept in $path/output"; '
+              'if [ -e "$path/output/keep-checkpoint" ]; then echo "$(hostname): results and weights kept in $path/output"; '
+              'elif [ -e "$path/output" ]; then rm -rf "$path/output/checkpoint"; echo "$(hostname): results kept in $path/output"; '
               'else chmod -R u+w "$path"; rm -rf "$path"; echo "$(hostname): removed $path"; fi; done')
     for node in args.nodes.split(','):
         subprocess.run(['env', '-u', 'SLURM_OVERLAP', 'srun', f'--jobid={args.job}', '--partition=lowprio', '--exact',
@@ -100,11 +112,18 @@ def main():
     parser.add_argument('--name', default=time.strftime('trial-%Y%m%d', time.gmtime()))
     parser.add_argument('--steps', type=int, default=2, choices=(1, 2, 3))
     parser.add_argument('--prompt-data')
+    for name in ('policy', 'limits', 'wait', 'no-answer'):
+        parser.add_argument('--alignment-' + name)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--go', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'\d+', args.job) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', args.name):
         parser.error('--job is a raw job id; --name is letters, digits, "_" and "-"')
+    try:
+        print('Alignment policy:', json.dumps(run_policy(alignment_options(args))))
+        hold_options(alignment_options(args))
+    except ValueError as error:
+        parser.error(str(error))
     for name in ('arm_dir', 'config', 'replay', 'step0', 'venv', 'pithtrain_src'):
         setattr(args, name, getattr(args, name).resolve())
     if args.prompt_data is None:

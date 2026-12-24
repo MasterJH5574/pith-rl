@@ -12,6 +12,7 @@ training_args=(
   --use-tis --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
   --custom-config-path examples/train_infer_mismatch_helper/mis.yaml
   --rollout-data-postprocess-path examples.tirx_agent.one_step.guard_frozen_batch_pithtrain
+  --held-batch-path examples.tirx_agent.alignment_hold.settle
   --custom-pithtrain-before-optimizer-step-hook-path examples.tirx_agent.one_step.guard_optimizer_step_pithtrain
   --eval-function-path slime.rollout.sglang_rollout.generate_rollout
   --eval-config setup/tirx-b200/rl/weight-sync-eval.json --skip-eval-before-train)

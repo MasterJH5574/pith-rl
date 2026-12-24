@@ -105,6 +105,10 @@ class AsyncRolloutWorker:
         # policy. Nothing untrained is recorded as consumed, and nothing trained is replayed.
         self.save_in_flight = bool(getattr(args, "save_without_drain", False))
         self.admitted: dict[int, list[Sample]] = {}
+        # The groups taken for the batch in training, until it is trained (forget_taken). A snapshot leaves them out,
+        # as the save that follows the update must, unless save_taken: that batch is held and may not be trained.
+        self.taken: dict[int, list[Sample]] = {}
+        self.save_taken = False
         # Restored unconsumed prompt groups, admitted before the source is read again.
         self.pending: list[list[Sample]] = []
         self.next_gid = 0
@@ -142,7 +146,8 @@ class AsyncRolloutWorker:
             if self.save_in_flight:
                 # Groups in flight and finished groups not yet trained on are both saved as
                 # unconsumed prompts (oldest first); the data cursor already counts them.
-                admitted = [self.admitted[gid] for gid in sorted(self.admitted)]
+                groups = {**self.taken, **self.admitted} if self.save_taken else self.admitted
+                admitted = [groups[gid] for gid in sorted(groups)]
                 return {"ready": [], "pending": copy.deepcopy(self.pending + admitted)}
             with self.output_queue.mutex:
                 return {"ready": list(self.output_queue.queue)}
@@ -189,8 +194,14 @@ class AsyncRolloutWorker:
         with self.condition:
             # Taken for training: from here the checkpoint after its update accounts for it.
             for gid, _ in completed:
-                self.admitted.pop(gid, None)
+                if (prompts := self.admitted.pop(gid, None)) is not None:
+                    self.taken[gid] = prompts
         return completed
+
+    def forget_taken(self) -> None:
+        """The batch in training is trained."""
+        with self.condition:
+            self.taken.clear()
 
     def queue_size(self) -> int:
         return self.output_queue.qsize()

@@ -40,17 +40,23 @@ report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
 from examples.tirx_agent.rollout_recipe import training_recipe
 from examples.tirx_agent.one_step import require_rollout_correction
 from examples.tirx_agent.probability_alignment import validate_group_report, validate_pithtrain_broad_report
+from examples.tirx_agent.alignment_policy import hold_options, run_policy
 from examples.tirx_agent.async_steps import require_async_scope, require_training_context
 recipe = training_recipe(args)
 require_rollout_correction(args)
 print('Inference recipe:', recipe, flush=True)
 distributed = args.pithtrain.distributed
 layout = {'pp': distributed.pipeline_parallel_size, 'cp': distributed.context_parallel_size}
+# The replay's measured values are held against this run's limits, whatever they are.
+limits, (hold_seconds, no_answer) = run_policy(), hold_options()
+print('Alignment policy:', json.dumps(limits), f'; a failed batch waits {hold_seconds:.0f} s for a decision, then: {no_answer}', flush=True)
+evidence = dict(limits=limits, directory=Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).parent)
 if report.get('kind') == 'group_replay':
     # Group evidence (episode_alignment.py summarize) in place of a single capture.
-    validate_group_report(report, args.hf_checkpoint, recipe, trainer='pithtrain', layout=layout)
+    measured = validate_group_report(report, args.hf_checkpoint, recipe, trainer='pithtrain', layout=layout, **evidence)
 else:
-    validate_pithtrain_broad_report(report, args.hf_checkpoint, layout, recipe=recipe)
+    measured = validate_pithtrain_broad_report(report, args.hf_checkpoint, layout, recipe=recipe, **evidence)
+print('Replay evidence measured:', json.dumps(measured), flush=True)
 if async_steps is not None:
     require_async_scope(args, async_steps, groups)
 elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
@@ -62,7 +68,8 @@ if args.normalize_advantages or args.use_rollout_logprobs or not args.use_tis:
     raise RuntimeError('Require episode normalization and the backend\'s validated old-log-prob source')
 if (args.rollout_data_postprocess_path != 'examples.tirx_agent.one_step.guard_frozen_batch_pithtrain'
         or args.custom_pithtrain_before_optimizer_step_hook_path
-        != 'examples.tirx_agent.one_step.guard_optimizer_step_pithtrain'):
+        != 'examples.tirx_agent.one_step.guard_optimizer_step_pithtrain'
+        or args.held_batch_path != 'examples.tirx_agent.alignment_hold.settle'):
     raise RuntimeError('The run requires its replay and optimizer guards')
 # Ray workers inherit explicit experiment environment, never another user's Ray
 # cluster. The enclosing Slurm step supplies the verified idle GPUs.
@@ -143,6 +150,12 @@ try:
     from examples.tirx_agent.async_steps import step_output
     configure_logger()
     main(args, restore)
+    from examples.tirx_agent.alignment_hold import stopped_result
+    stopped = stopped_result(output, start, updates)
+    if stopped is not None:
+        (output / 'driver-result.json').write_text(json.dumps(stopped, indent=2))
+        print('STOPPED by the alignment check:', json.dumps(stopped), flush=True)
+        sys.exit(0)
     probe_name = 'post-update-probe.json'
     probe = json.loads((output / probe_name).read_text())
     if probe['status'] != 'passed':

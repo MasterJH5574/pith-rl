@@ -182,28 +182,11 @@ def frozen_batch_report(data, episodes=20):
             'alignment_policy': POLICY.copy(), 'failed': failed, 'outside': sum(r['outside'] for r in reports)}
 
 
-# The admission policy. Per-token handling is slime's own rollout correction in the loss
+# The admission policy is alignment_policy.py's. Per-token handling is slime's own rollout correction in the loss
 # (examples/train_infer_mismatch_helper: TIS truncation at 2, token rejection outside [0.5, 2],
-# sequence veto below 1e-4), as verl, miles and IcePop do. The guard keeps only this batch-level
-# health check, which fails closed: these frameworks log it, we withhold the update. It never masks
-# tokens and never voids a group for rare extreme tokens; the correction handles those in the loss.
-#
-# Only the whole-batch thresholds gate the optimizer. The per-episode ones are recorded as warnings
-# (per_episode_warnings): one episode's mean |r-1| sits close to the batch's own, so a 20-episode
-# batch puts its largest episode near any fixed per-episode cap. Over 180 episodes of the async
-# run, per-episode mean |r-1| had median 0.0175, p90 0.0188 and max 0.0202 (on-policy step 1 had
-# max 0.0183); one episode at 0.0202 stopped the run while the batch had outside fraction 0.0041
-# and extreme fraction 4.7e-5. An episode that is broadly off still moves the batch fractions.
-ALIGNMENT_POLICY = {
-    "mean_absolute_ratio_error_max": 0.02,          # per episode, warning only
-    "outside_20_percent_fraction_max": 0.01,        # per episode, warning only
-    "group_outside_20_percent_fraction_max": 0.005, # whole batch, gates
-    "extreme_band": [0.5, 2.0],
-    "group_extreme_fraction_max": 1e-3,             # whole batch, outside extreme_band, gates
-}
-# Recorded with every verdict. v1 also gated on the per-episode thresholds, so a v1 verdict that
-# admitted would admit under v2 too (probability_alignment._check_batch_alignment accepts both).
-ALIGNMENT_POLICY_VERSION = 'alignment-batch-gate-v2'
+# sequence veto below 1e-4), as verl, miles and IcePop do. The guard keeps only a health check of the batch and of
+# whole episodes. It never masks single tokens and never voids a group for rare extreme ones; the correction handles
+# those in the loss.
 ROLLOUT_CORRECTION_ARGS = {
     "use_tis": True,
     "custom_tis_function_path": "examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp",
@@ -220,59 +203,80 @@ def require_rollout_correction(args):
                          '--custom-config-path {custom_config_path}'.format(**ROLLOUT_CORRECTION_ARGS))
 
 
-def batch_alignment_decision(data):
-    """The batch-level admission verdict under ALIGNMENT_POLICY over all action tokens: failures
-    (whole-batch thresholds) withhold the update; per_episode_warnings are recorded only. A context
-    without actions (an excluded episode's placeholder) contributes nothing."""
-    import torch
+def batch_alignment_decision(data, limits=None):
+    """The verdict of the run's policy (alignment_policy.py), or of `limits`, over all action tokens.
 
-    policy = ALIGNMENT_POLICY
-    low, high = policy["extreme_band"]
+    drop_episodes: the episodes beyond the per-episode limit; the group_* values, which the batch's stops judge, are
+    then of the other episodes, and before_drops holds those of all. More of them than the policy lets go stop the
+    batch and none is dropped. Warnings are recorded only. A context without actions (an excluded episode's
+    placeholder) contributes nothing."""
+    import torch
+    from .alignment_policy import STOPS, WARNINGS, over, run_policy
+
+    policy = run_policy() if limits is None else limits
+    low, high = policy['extreme_band']
     episodes = {}
     for rid, trainer, rollout, mask in zip(data['rollout_ids'], data['log_probs'], data['rollout_log_probs'], data['loss_masks'], strict=True):
         mask = torch.as_tensor(mask).bool()
         if not mask.any():
             continue
-        r = (torch.as_tensor(trainer) - torch.as_tensor(rollout)).double().exp()[mask]
-        e = episodes.setdefault(int(rid), {'actions': 0, 'abs_error': 0., 'outside': 0, 'extreme': 0})
+        delta = (torch.as_tensor(trainer) - torch.as_tensor(rollout)).double()[mask]
+        r = delta.exp()
+        e = episodes.setdefault(int(rid), dict.fromkeys(('actions', 'abs_error', 'signed', 'k3', 'abs_log', 'outside', 'extreme'), 0))
         e['actions'] += int(mask.sum())
-        e['abs_error'] += float((r - 1).abs().nan_to_num(posinf=1e6).sum())
+        # A value that is not finite counts as a huge one, so it can never pass a limit.
+        for key, value in (('abs_error', (r - 1).abs()), ('signed', r - 1), ('k3', torch.expm1(delta) - delta), ('abs_log', delta.abs())):
+            e[key] += float(value.nan_to_num(nan=1e6, posinf=1e6, neginf=-1e6).sum())
         e['outside'] += int(((~torch.isfinite(r)) | (r < .8) | (r > 1.2)).sum())
         e['extreme'] += int(((~torch.isfinite(r)) | (r < low) | (r > high)).sum())
-    failures, warnings, summary = [], [], []
+
+    def values(chosen):
+        actions = sum(e['actions'] for e in chosen)
+        mean = lambda key: sum(e[key] for e in chosen) / actions if actions else None  # noqa: E731
+        return {'actions': actions, 'group_k3_kl': mean('k3'), 'group_extreme_fraction': mean('extreme'),
+                'group_outside_20_percent_fraction': mean('outside'), 'group_mean_signed_ratio_error': mean('signed'),
+                'group_mean_absolute_logprob_error': mean('abs_log'),
+                'extreme_tokens': sum(e['extreme'] for e in chosen)}
+
+    summary, drop, episode_warnings = [], [], []
     for rid, e in sorted(episodes.items()):
-        mean, outside = e['abs_error'] / e['actions'], e['outside'] / e['actions']
-        if mean > policy["mean_absolute_ratio_error_max"]:
-            warnings.append(f'episode {rid}: mean_absolute_ratio_error {mean:.4f}')
-        if outside > policy["outside_20_percent_fraction_max"]:
-            warnings.append(f'episode {rid}: outside_fraction {outside:.4f}')
-        summary.append({'episode': rid, 'actions': e['actions'], 'mean_absolute_ratio_error': mean,
-                        'outside_20_percent_fraction': outside, 'extreme_tokens': e['extreme']})
-    actions = sum(e['actions'] for e in episodes.values())
-    extreme_tokens = sum(e['extreme'] for e in episodes.values())
+        row = {'episode': rid, 'actions': e['actions'], 'k3_kl': e['k3'] / e['actions'],
+               'mean_signed_ratio_error': e['signed'] / e['actions'],
+               'mean_absolute_ratio_error': e['abs_error'] / e['actions'],
+               'mean_absolute_logprob_error': e['abs_log'] / e['actions'],
+               'outside_20_percent_fraction': e['outside'] / e['actions'], 'extreme_tokens': e['extreme']}
+        summary.append(row)
+        if policy['episode_k3_kl_max'] is not None and row['k3_kl'] > policy['episode_k3_kl_max']:
+            drop.append(rid)
+        for name in ('mean_absolute_ratio_error', 'outside_20_percent_fraction'):
+            limit = policy[f'episode_{name}_warn']
+            if limit is not None and row[name] > limit:
+                episode_warnings.append(f'episode {rid}: {name} {row[name]:.4f}')
+    failures = []
+    if len(drop) > policy['dropped_episode_fraction_max'] * len({int(rid) for rid in data['rollout_ids']}):
+        failures.append(f'{len(drop)} episodes above episode_k3_kl_max {policy["episode_k3_kl_max"]}: {drop}')
+        drop = []
+    measured = values([e for rid, e in episodes.items() if rid not in drop])
     # No actions at all: every group of the step was withheld (training.post_process_rewards).
     # Nothing trains, so there is nothing to admit; the optimizer hook skips the update.
-    group_outside = sum(e['outside'] for e in episodes.values()) / actions if actions else None
-    group_extreme = extreme_tokens / actions if actions else None
-    if actions and group_outside > policy["group_outside_20_percent_fraction_max"]:
-        failures.append(f'group outside_fraction {group_outside:.5f}')
-    if actions and group_extreme > policy["group_extreme_fraction_max"]:
-        failures.append(f'group extreme_fraction {group_extreme:.6f}')
-    status = 'no_actions' if not actions else 'within_budget' if not failures else 'outside_budget'
-    return {'policy': {**policy, 'extreme_band': list(policy['extreme_band']), 'version': ALIGNMENT_POLICY_VERSION},
-            'status': status, 'failures': failures,
-            'per_episode_warnings': warnings,
-            'actions': actions, 'group_outside_20_percent_fraction': group_outside,
-            'group_extreme_fraction': group_extreme, 'extreme_tokens': extreme_tokens,
-            'episodes': summary}
+    if measured['actions']:
+        failures += over(measured, policy, STOPS)
+    status = 'outside_budget' if failures else 'within_budget' if measured['actions'] else 'no_actions'
+    result = {'policy': policy, 'status': status, 'failures': failures,
+              'warnings': over(measured, policy, WARNINGS) if measured['actions'] else [],
+              'per_episode_warnings': episode_warnings, **measured, 'drop_episodes': drop, 'episodes': summary}
+    if drop:
+        result['before_drops'] = values(episodes.values())
+    return result
 
 
-def admit_batch(data, episodes=20):
+def admit_batch(data, episodes=20, limits=None):
     """The strict per-context report stays recorded as a diagnostic; the batch verdict admits. A
-    batch without actions (every group withheld) passes as withheld: its update is skipped."""
+    batch without actions (every group withheld) passes as withheld: its update is skipped. The caller drops the
+    verdict's drop_episodes."""
     report = frozen_batch_report(data, episodes)
     report['strict_budget_failed'] = report['failed']
-    report['batch_alignment'] = batch_alignment_decision(data)
+    report['batch_alignment'] = batch_alignment_decision(data, limits)
     report['withheld'] = report['batch_alignment']['status'] == 'no_actions'
     report['failed'] = report['batch_alignment']['status'] not in ('within_budget', 'no_actions')
     return report
@@ -296,6 +300,8 @@ def guard_frozen_batch(args, rollout_id, data):
             report = admit_batch(data)
             if report['withheld']:
                 raise ValueError('The one-step group was withheld; it has no update to make')
+            if report['batch_alignment']['drop_episodes']:
+                raise ValueError('The Megatron one-step run cannot leave an episode out')
         except Exception as error:
             # Any defect must still reach the all_reduce, or the other stages wait forever.
             report.update(error=repr(error), outside=1, failed=True)
@@ -374,25 +380,31 @@ def authorize_rollout(args, rollout_id):
         raise ValueError(f'Rollout {rollout_id} is outside the {args.num_rollout} authorized updates')
 
 
-def guard_frozen_batch_pithtrain(args, rollout_id, data):
+def guard_frozen_batch_pithtrain(args, rollout_id, data, decision=None):
     """PithTrain counterpart of guard_frozen_batch, run by the PithTrain actor before training.
 
     data holds this data-parallel rank's share of the twenty siblings, with log_probs the
-    trainer's no-grad replay of them. The shares are gathered over the training ranks, every rank
-    checks the whole group, and the update is withheld everywhere unless the batch verdict admits. The
+    trainer's no-grad replay of them. The shares are gathered over the training ranks and every rank
+    checks the whole batch by the run's policy (alignment_policy.py). The
     asynchronous run applies the same check to every rollout's batch, written under
     steps/rollout-<id>/ (async_steps.step_output): with two groups in flight that batch is both
-    groups, 40 episodes, and the group-level thresholds of ALIGNMENT_POLICY apply to the whole
-    batch, the step's health check. Episodes without actions (excluded or withheld,
-    frozen_batch_report) count toward the 40 and add no tokens to those fractions; a batch with no
-    actions at all passes as withheld, and guard_optimizer_step_pithtrain skips its update.
+    groups, 40 episodes. Episodes without actions (excluded or withheld,
+    frozen_batch_report) count toward the 40 and add no tokens to the fractions; a batch with no
+    actions at all passes as withheld, and guard_optimizer_step_pithtrain skips its update. An episode
+    beyond the policy's per-episode limit is left out of the batch (alignment_batch.leave_out).
+
+    A batch that fails is held if the launch has --held-batch-path: its per-token values are saved, nothing is
+    trained, and the return value tells the driver (alignment_hold.settle), which calls this again with `decision`.
+    Without that option the failure raises. Returns None for a batch to train.
     """
     import json
     import os
     import torch
     import torch.distributed as dist
     from pithtrain.contexts import distributed
-    from .async_steps import step_output
+    from . import alignment_batch
+    from .alignment_policy import run_policy
+    from .async_steps import allows_policy_crossing, staleness_bound, step_output
 
     authorize_rollout(args, rollout_id)
     if distributed.pp_size != 1:
@@ -402,42 +414,91 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
     keys = ('rollout_ids', 'log_probs', 'rollout_log_probs', 'loss_masks')
     local = {key: [torch.as_tensor(x).detach().cpu() if key != 'rollout_ids' else int(x) for x in data[key]]
              for key in keys}
-    local['cp_rank'] = distributed.cp_rank
+    optional = [key for key in ('rewards', 'weight_versions') if key in data]
+    local.update({key: list(data[key]) for key in optional}, cp_rank=distributed.cp_rank)
     shares = [None] * dist.get_world_size()
     dist.all_gather_object(shares, local)
     # Under context parallelism every cp rank holds the same whole samples: count each once.
     shares = [share for share in shares if share['cp_rank'] == 0]
-    merged = {key: [x for share in shares for x in share[key]] for key in keys}
+    merged = {key: [x for share in shares for x in share[key]] for key in (*keys, *optional)}
     merged['num_microbatches'] = data['num_microbatches']
+    limits = getattr(args, 'tirx_alignment_policy', None) or run_policy()
+    trained = getattr(args, 'trained_weight_version', rollout_id + 1)
+    apply = None
     try:
-        report = admit_batch(merged, 20 * groups)
+        report, plan, judged_by = alignment_batch.judge(merged, 20 * groups, limits, decision)
+        apply = alignment_batch.prepare(data, plan)
+        versions = report['policy_versions'] = alignment_batch.policy_versions(
+            merged, trained, staleness_bound(groups) if allows_policy_crossing(args) else 0)
+        if judged_by['stop_on_version_mismatch'] and versions['problems'] and not report['withheld']:
+            report['batch_alignment']['failures'] += versions['problems'][:5]
+            report['failed'] = True
     except Exception as error:
         report = {'contexts': [], 'outside': 1, 'failed': True, 'error': repr(error)}
     device = 'cuda' if dist.get_backend() == 'nccl' else 'cpu'
     bad = torch.tensor(int(report['failed']), device=device, dtype=torch.int64)
     dist.all_reduce(bad)  # every rank reaches this, so a defect on one cannot strand the others
-    report.update(status='passed' if bad.item() == 0 else 'failed', rollout_id=rollout_id,
+    hold = bool(bad.item()) and getattr(args, 'held_batch_path', None) is not None
+    report.update(status='passed' if bad.item() == 0 else 'held' if hold else 'failed', rollout_id=rollout_id,
         scope=f'fresh batch of {groups} twenty-sibling group(s) before its update (PithTrain replay)')
+    if decision is not None:
+        report['decision'] = decision
+    check = report['check'] = decision['check'] + 1 if decision is not None else 1
     directory = step_output(os.environ['TIRX_RL_OUTPUT'], args.num_rollout, rollout_id)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f'fresh-replay-rank-{dist.get_rank()}.json').write_text(json.dumps(report, indent=2))
+    rank = dist.get_rank()
+    values = directory / f'held-batch-rank-{rank}.npz'
+    if bad.item() and distributed.cp_rank == 0 and not values.exists():
+        try:
+            alignment_batch.save_values(values, data)
+        except Exception as error:  # the report still says what was measured
+            report['values_error'] = repr(error)
+    text = json.dumps(report, indent=2)
+    (directory / f'fresh-replay-rank-{rank}.json').write_text(text)
+    if rank == 0:
+        if hold or decision is not None:  # the next check overwrites the file above
+            (directory / f'alignment-check-{check}.json').write_text(text)
+        for warning in (report.get('batch_alignment') or {}).get('warnings', []):
+            print(f'Alignment warning, rollout {rollout_id}: {warning}', flush=True)
+        if getattr(args, 'use_wandb', False) or getattr(args, 'use_tensorboard', False):
+            from slime.observability import logging_utils
+            from slime.observability.metric_utils import compute_rollout_step
+            logging_utils.log(args, {**alignment_batch.metrics(report),
+                                     'rollout/step': compute_rollout_step(args, rollout_id)}, step_key='rollout/step')
+    if hold:
+        verdict = report.get('batch_alignment') or {}
+        return {'held': True, 'check': check, 'report': str(directory / f'alignment-check-{check}.json'),
+                'values': str(values) if values.exists() else None,
+                'failures': verdict.get('failures') or [report.get('error', 'another rank found a defect')],
+                'measured': {key: value for key, value in verdict.items() if key.startswith('group_')},
+                'policy': limits, 'episodes': verdict.get('episodes', []),
+                'policy_versions': report.get('policy_versions')}
     if bad.item():
         raise ValueError('Fresh cohort probabilities do not align; optimizer withheld')
+    apply()
+    if decision is not None and decision.get('scope') == 'run':
+        args.tirx_alignment_policy = judged_by
+    if report['dropped_episodes'] and rank == 0:
+        print(f'Rollout {rollout_id} trains without episodes {report["dropped_episodes"]}', flush=True)
+    return None
 
 
-def prune_checkpoints(args, rollout_id):
+def prune_checkpoints(args, rollout_id, saving=None):
     """Before the save that follows this rollout's update, delete the earlier checkpoints under
     --save: a node's /tmp holds one 27B checkpoint (about 300 GB of about 540 GB free), not two.
     Every step below the coming one is removed, complete or not, but never anything under --load.
     A durable checkpoint root (--commit-checkpoints) keeps its previous checkpoint until the new
-    one is committed; slime deletes it then (slime.data.checkpoint.commit_latest_checkpoint)."""
+    one is committed; slime deletes it then (slime.data.checkpoint.commit_latest_checkpoint).
+    saving: whether this rollout's weights are saved, when that is not the save interval's to say."""
     import shutil
     from pathlib import Path
     from slime.utils.misc import should_run_periodic_action
 
     if getattr(args, 'commit_checkpoints', False):
         return []
-    if not args.save or not should_run_periodic_action(rollout_id, args.save_interval, None, args.num_rollout):
+    if saving is None:
+        saving = should_run_periodic_action(rollout_id, args.save_interval, None, args.num_rollout)
+    if not args.save or not saving:
         return []
     root = Path(args.save, 'torch-dcp')
     load = Path(args.load).resolve() if getattr(args, 'load', None) else None
@@ -489,12 +550,14 @@ def guard_optimizer_step_pithtrain(args, rollout_id, step_id, gradient_norm, opt
         record = {'status': 'failed', 'rollout_id': rollout_id, 'step_id': step_id, 'grad_norm': norm}
         try:
             if replay.get('withheld'):
-                # Every group of this step was withheld (training.post_process_rewards): the
+                # Every group of this step was withheld (training.post_process_rewards), or a decision
+                # skipped the batch (alignment_hold.py): the
                 # gradient is zero, and an optimizer step would still move the weights by its
                 # momentum and weight decay. Skip it; the scheduler, the weight sync and the next
                 # rollout go on as after any update.
                 result = None
-                record.update(status='skipped', reason='every group of the step was withheld')
+                record.update(status='skipped', reason='every group of the step was withheld'
+                              if (replay.get('decision') or {}).get('action') != 'skip' else 'the batch was skipped')
             else:
                 result = original_step(*step_args, **step_kwargs)
                 record['status'] = 'completed'

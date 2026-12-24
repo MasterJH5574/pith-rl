@@ -454,6 +454,20 @@ class StepResults(unittest.TestCase):
         self.assertEqual((result['excluded_count'], result['withheld_groups'], result['withheld']), (1, [], False))
 
 
+    def test_step_result_of_a_held_batch_and_of_its_decision(self):
+        path = self.run / 'steps' / 'rollout-0' / 'fresh-replay-rank-0.json'
+        replay = json.loads(path.read_text())
+        write(path, {**replay, 'status': 'held'}, 0)
+        self.assertEqual(async_step_results.step_result(self.run, 0, 2)['status'], 'held')
+        # Dropped by the policy or by a decision: neither an ungraded episode nor a withheld group.
+        write(path, {**replay, 'episodes': [{'episode': 0}], 'excluded_episodes': [1], 'dropped_episodes': [1],
+                     'decision': {'action': 'drop', 'episodes': [1]}}, 0)
+        result = async_step_results.step_result(self.run, 0, 2)
+        self.assertEqual((result['status'], result['dropped_episodes'], result['withheld_groups'], result['excluded_count']),
+                         ('passed', [1], [], 0))
+        self.assertEqual(result['decision']['action'], 'drop')
+
+
 class TwoGroupStepResults(unittest.TestCase):
     """Two groups per step: step 0 trains groups 0 and 1, step 1 groups 2 and 3."""
 

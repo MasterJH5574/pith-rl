@@ -80,6 +80,7 @@ _IGNORED_ROLLOUT_KEYS = frozenset(
         "micro_batch_indices",
         "source_names",
         "local_raw_reward",
+        "weight_versions",
     }
 )
 _PER_ROLLOUT_MEAN_KEYS = frozenset(
@@ -527,13 +528,15 @@ class PithTrainRayActor(TrainRayActor):
         payload["rollout/step"] = compute_rollout_step(self.args, rollout_id)
         logging_utils.log(self.args, payload, step_key="rollout/step")
 
-    def train(self, rollout_id: int, rollout_data_ref: Box, external_data: None = None) -> None:
+    def train(self, rollout_id: int, rollout_data_ref: Box, external_data: None = None) -> object:
         """
         Train on one rollout, running the optimizer steps build_dp_schedule split it into.
 
         The first step of the process is wrapped in pithtrain.kernels.tune_kernels, as pithtrain
         pretraining does: before it to install the cached launch configs, after it to tune the
         shapes it used. Untuned kernels run their default configs.
+
+        Returns None, or what the postprocess hook returned to hold the batch.
         """
         if self.args.debug_rollout_only:
             return None
@@ -549,8 +552,28 @@ class PithTrainRayActor(TrainRayActor):
 
         if self.rollout_data_postprocess is not None:
             rollout_data["log_probs"] = self._replay_log_probs(rollout_data)
-            self.rollout_data_postprocess(self.args, rollout_id, rollout_data)
+            self.args.trained_weight_version = self.weight_updater.weight_version
+            held = self.rollout_data_postprocess(self.args, rollout_id, rollout_data)
+            if held is not None and getattr(self.args, "held_batch_path", None) is not None:
+                self._held_batch = rollout_data
+                return held
+        return self._train_rollout(rollout_id, rollout_data)
 
+    def train_held(self, rollout_id: int, decision: dict) -> object:
+        """
+        Apply a decision to the batch that the last train() held (--held-batch-path): the postprocess
+        hook sees both, and the batch trains unless it is held again.
+        """
+        held = self.rollout_data_postprocess(self.args, rollout_id, self._held_batch, decision=decision)
+        if held is not None:
+            return held
+        rollout_data, self._held_batch = self._held_batch, None
+        return self._train_rollout(rollout_id, rollout_data)
+
+    def _train_rollout(self, rollout_id: int, rollout_data: RolloutBatch) -> None:
+        """
+        The optimizer steps of train(), once its batch may train.
+        """
         self._log_rollout_data(rollout_id, rollout_data)
 
         num_microbatches = rollout_data["num_microbatches"]

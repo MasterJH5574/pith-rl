@@ -421,6 +421,11 @@ class BatchBuilder:
         if samples[0].metadata is not None:
             train_data["source_names"] = [get_source(sample) for sample in samples]
 
+        # Which policies sampled each response, for a check in the trainer. The other transports store arrays.
+        transport = getattr(self.args, "rollout_data_transport", "object-store")
+        if transport == "object-store" and any(sample.weight_versions for sample in samples):
+            train_data["weight_versions"] = [[str(v) for v in sample.weight_versions] for sample in samples]
+
         return train_data
 
     def split_by_dp(self, data):
@@ -461,6 +466,7 @@ class BatchBuilder:
             "rollout_top_p_log_probs",
             "rollout_routed_experts",
             "source_names",
+            "weight_versions",
             "prompt",
             "teacher_log_probs",
         ]

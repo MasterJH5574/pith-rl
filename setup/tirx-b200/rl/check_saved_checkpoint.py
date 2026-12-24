@@ -53,7 +53,9 @@ def main():
     pith_logging.stdout = logging.getLogger('verify-checkpoint')
     started = time.monotonic()
     driver = json.loads(args.driver_result.read_text())
-    updates, step = driver['optimizer_updates_completed'], driver['optimizer_updates_requested']
+    updates = driver['optimizer_updates_completed']
+    # A run that stopped at a held batch saved an earlier step than its last.
+    step = driver.get('checkpoint_step', driver['optimizer_updates_requested'])
     cfg = make_cfg()
     setup_distributed(cfg)
     model_path = Path(os.environ['TIRX_HF_CHECKPOINT'])

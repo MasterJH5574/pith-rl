@@ -105,6 +105,10 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       mounts+=(--mount "$path:$path:none:bind,ro,x-create=dir")
     done
   fi
+  # Where a held batch's alert and decision are exchanged (node_local_output.sh), on shared storage.
+  if [[ -n ${TIRX_ALIGNMENT_DIR:-} ]]; then
+    mounts+=(--mount "$TIRX_ALIGNMENT_DIR:$TIRX_ALIGNMENT_DIR:none:bind,rw,x-create=dir")
+  fi
   # An extra writable directory at the same path (cluster_pithtrain_contexts.sh's output).
   if [[ -n ${TIRX_EXTRA_RW_MOUNT:-} ]]; then
     mounts+=(--mount "$TIRX_EXTRA_RW_MOUNT:$TIRX_EXTRA_RW_MOUNT:none:bind,rw,x-create=dir")
@@ -130,6 +134,7 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_RAY_TEMP TIRX_REPLAY_CP \
       TIRX_RUN_SCRIPT TIRX_ASYNC_STEPS TIRX_GROUPS_IN_FLIGHT TIRX_SAVE_EVERY TIRX_PROMPT_DATA \
       TIRX_CHECKPOINT_ROOT TIRX_RESUME TIRX_PITHTRAIN_RECOMPUTE \
+      TIRX_ALIGNMENT_DIR TIRX_ALIGNMENT_POLICY TIRX_ALIGNMENT_LIMITS TIRX_ALIGNMENT_WAIT_MINUTES TIRX_ALIGNMENT_NO_ANSWER \
       TIRX_WANDB_NAME TIRX_WANDB_OFFLINE TIRX_WANDB_HOST NETRC TIRX_SLOT_CLASS TIRX_DRY_RUN; do
     if [[ -v $name ]]; then environment+=(--env "$name=${!name}"); fi
   done

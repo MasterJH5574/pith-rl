@@ -594,6 +594,17 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 ),
             )
             parser.add_argument(
+                "--held-batch-path",
+                type=str,
+                default=None,
+                help=(
+                    "PithTrain backend. With this option --rollout-data-postprocess-path may hold a batch by returning "
+                    "a value other than None: the trainer keeps the batch without training on it and train.py calls "
+                    "this function(args, rollout_id, results, train_held=..., save_weights=...), which decides about "
+                    "it. False from it ends the run."
+                ),
+            )
+            parser.add_argument(
                 "--rollout-data-transport",
                 type=str,
                 choices=["straw", "object-store", "nixl"],

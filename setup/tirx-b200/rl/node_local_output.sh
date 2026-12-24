@@ -7,7 +7,12 @@
 # then deleted, since nothing resumes from a node's /tmp. TIRX_KEEP_NODE_CHECKPOINT=1 keeps it.
 # (The async run's TIRX_CHECKPOINT_ROOT puts its checkpoint on shared storage instead; none is
 # left here.)
+# When a batch fails the alignment check, the driver saves the weights and writes keep-checkpoint into the output
+# directory (examples/tirx_agent/alignment_hold.py): such a checkpoint is never deleted here.
 TIRX_RESULTS=${1:?Supply the shared results directory}
+# Where the driver writes that alert and reads the decision, on shared storage while the run goes.
+export TIRX_ALIGNMENT_DIR="$TIRX_RESULTS/alignment"
+mkdir -p "$TIRX_ALIGNMENT_DIR" || unset TIRX_ALIGNMENT_DIR
 export TIRX_RUN_LOCAL="/tmp/tirx-run-$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_RL_OUTPUT="$TIRX_RUN_LOCAL/output"
 # Short: Ray's AF_UNIX socket paths under its session directory must stay within 107 bytes.
@@ -41,7 +46,8 @@ publish_results() {
   trap '' PIPE
   # First, within Slurm's kill wait after a cancel.
   cancel_sandbox_steps
-  local checkpoint="$TIRX_RL_OUTPUT/checkpoint"
+  local checkpoint="$TIRX_RL_OUTPUT/checkpoint" TIRX_KEEP_NODE_CHECKPOINT=${TIRX_KEEP_NODE_CHECKPOINT:-0}
+  [[ ! -e $TIRX_RL_OUTPUT/keep-checkpoint ]] || TIRX_KEEP_NODE_CHECKPOINT=1
   if [[ -d $checkpoint ]] && (( status >= 128 )); then
     # A preempted or cancelled step has 30 s (Slurm's KillWait), too short to hash 300 GB: publish the results.
     [[ ${TIRX_KEEP_NODE_CHECKPOINT:-0} == 1 ]] || rm -rf -- "$checkpoint" &
