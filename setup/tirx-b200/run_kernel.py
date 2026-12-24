@@ -197,16 +197,26 @@ def storage_dtype(name):
     return np.dtype(f'uint{bits}')
 
 
+def shared():
+    """endless_iteration.py: beside this file on the GPU machine, the sandbox's sitecustomize.py; None without it."""
+    for name in ('endless_iteration', 'sitecustomize'):
+        try:
+            module = importlib.import_module(name)
+        except ImportError:
+            continue
+        if hasattr(module, 'checked_expression'):
+            return module
+    return None
+
+
 def load(path, entry=None):
     """(entry name, Function) of the kernel `entry` in the Python file `path`."""
     path = Path(path)
     if not path.is_file():
         raise RunError(f'{path} is not a file')
-    try:
-        import endless_iteration
-        endless_iteration.install()
-    except ImportError:  # the sandbox's copy is its sitecustomize.py
-        pass
+    tools = shared()
+    if tools:
+        tools.install()
     import tvm_tirx  # noqa: F401  (the DSLs register their types on import)
     name = 'run_kernel_' + re.sub(r'\W', '_', path.stem)
     spec = importlib.util.spec_from_file_location(name, path)
@@ -862,13 +872,10 @@ def noted_load(path, entry=None, prefix=STAGE_NOTE):
             pass
 
     def poll(signum, frame):
-        try:
-            import endless_iteration
-            found = None if large else endless_iteration.checked_expression(frame)
-            if found:
-                large.append('; ' + endless_iteration.said_expression(*found, path).rstrip('.'))
-        except ImportError:
-            pass
+        tools = shared()
+        found = tools.checked_expression(frame) if tools and not large else None
+        if found:
+            large.append('; ' + tools.said_expression(*found, path).rstrip('.'))
         note(f'loading {name}, which traces its kernels, had taken {time.monotonic() - started:.0f} s and was at '
              f'{running_line(frame, path)}{"".join(large)}')
         if prefix != STAGE_NOTE:  # every line is shown, not only the last

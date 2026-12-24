@@ -118,7 +118,7 @@ class EndlessIterationTests(unittest.TestCase):
 
     def test_run_kernel_and_every_command_have_it(self):
         text = (BASE / 'run_kernel.py').read_text()
-        self.assertIn('endless_iteration.install()', text[text.index('def load(path'):text.index('def syntax_place')])
+        self.assertIn('tools.install()', text[text.index('def load(path'):text.index('def syntax_place')])
         self.assertEqual(gpu_run.TRUSTED['endless_iteration.py'], BASE / 'endless_iteration.py')
         remote = (BASE / 'remote_runner.py').read_text()
         self.assertIn("'endless_iteration.py'", remote[remote.index('\nTRUSTED = '):remote.index('\nTASK_CASE = ')])

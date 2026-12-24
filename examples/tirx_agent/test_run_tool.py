@@ -1364,11 +1364,14 @@ print(r.noted_load({path!r}))
         self.assertRegex(last, r'^run_kernel: compile: slow\.py was loaded after 1 s and its kernel was being compiled$')
 
     def test_a_slow_load_names_the_kernels_largest_expression(self):
-        # On the GPU machine there is no harness_check.py; --cpu shows each line, and so has it in one of them only.
+        # On the GPU machine there is no harness_check.py, and in the sandbox the shared file is sitecustomize.py. --cpu shows
+        # each line, and so has it in one of them only.
         code = """
 import sys
 sys.path.insert(0, {directory!r})
-import run_kernel as r, endless_iteration as e
+import run_kernel as r
+e = r.shared()
+assert e.__name__ == {module!r}, e
 r.LOADING_SECONDS = 0.3
 e.checked_expression = lambda frame: (e.EXPRESSION_NODES + 1, None)
 def load(path, entry=None):
@@ -1381,10 +1384,15 @@ r.noted_load({path!r}, prefix={prefix!r})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'slow.py'
             path.write_text('import time\nend = time.monotonic() + 1\nwhile time.monotonic() < end:\n    pass\n')
-            for prefix in ('run_kernel: compile: ', 'run_kernel: '):
+            files, sandbox = run_tool.tool_files(), Path(directory) / 'sandbox'
+            (sandbox / 'python').mkdir(parents=True)
+            for name in ('run_kernel.py', 'python/sitecustomize.py'):
+                (sandbox / name).write_bytes(files[name].read_bytes())
+            for prefix, module, where in (('run_kernel: compile: ', 'endless_iteration', files['run_kernel.py'].parent),
+                                          ('run_kernel: ', 'sitecustomize', sandbox)):
                 done = subprocess.run([sys.executable, '-c', code.format(
-                    directory=str(Path(_module('run_kernel').__file__).parent), path=str(path), prefix=prefix)],
-                    capture_output=True, text=True, timeout=60)
+                    directory=str(where), path=str(path), prefix=prefix, module=module)], capture_output=True, text=True,
+                    timeout=60, env={**os.environ, 'PYTHONPATH': str(sandbox / 'python')} if where == sandbox else None)
                 loading = [line for line in done.stderr.splitlines() if 'loading slow.py' in line]
                 self.assertGreater(len(loading), 1, done.stderr)
                 self.assertEqual([fact in line for line in loading],
