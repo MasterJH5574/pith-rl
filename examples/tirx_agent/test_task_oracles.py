@@ -590,9 +590,84 @@ def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e
     return packed, scale_codes
 
 
+def nvfp4_mistake(oracle, inputs, mistake=None):
+    """What a kernel with one mistake (NVFP4_MISTAKES) writes for a case, or a correct kernel."""
+    T, S, B = oracle.T, oracle.SCALES, 16
+    x, g = np.asarray(inputs['X'], dtype='float32').reshape(T, S, B), np.float32(inputs['G'][0])
+    x = {'row 0 for every row': lambda: np.broadcast_to(x[:1], x.shape),
+         'block 0 for every block': lambda: np.broadcast_to(x[:, :1], x.shape),
+         'neighbouring block': lambda: np.roll(x, 1, axis=1)}.get(mistake, lambda: x)()
+    if mistake == 'ignores the global scale':
+        g = np.float32(1)
+    vmax = {'max over the first 8 values': lambda: np.abs(x[..., :8]).max(axis=-1),
+            'max over the last 8 values': lambda: np.abs(x[..., 8:]).max(axis=-1),
+            'max without absolute value': lambda: np.maximum(x.max(axis=-1), 0)}.get(
+                mistake, lambda: np.abs(x).max(axis=-1))()
+    s = (g * (vmax / np.float32(6))).astype('float32')
+    scales = qf.e4m3_encode(s)
+    if mistake == 'subnormal scales become zero':
+        scales = np.where(s < 2.0**-6, 0, scales)
+    elif mistake == 'scale rounded down':
+        scales = np.searchsorted(qf.E4M3_VALUES, np.minimum(s, 448), side='right') - 1
+    elif mistake == 'scale overflow gives NaN':
+        scales = np.where(s >= 464, 0x7F, scales)
+    decoded = qf.E4M3_VALUES[np.where(scales < 0x7F, scales, 0)]
+    ratio = np.where(decoded > 0, g / np.where(decoded > 0, decoded, 1).astype('float32'), 0).astype('float32')
+    scaled = np.clip((x * ratio[..., None]).astype('float32'), -1e30, 1e30).astype('float32')
+    codes = qf.e2m1_encode(scaled)
+    midpoints, magnitude = (qf.E2M1_VALUES[1:] + qf.E2M1_VALUES[:-1]) / 2, np.abs(scaled)
+    index = {'ties away from zero': lambda: np.searchsorted(midpoints, magnitude, side='right'),
+             'ties toward zero': lambda: np.searchsorted(midpoints, magnitude, side='left'),
+             'codes rounded down': lambda: np.searchsorted(qf.E2M1_VALUES, magnitude, side='right') - 1}.get(mistake)
+    if index:
+        codes = index() | np.where(np.signbit(scaled), 8, 0)
+    elif mistake == 'sign dropped':
+        codes = codes & 7
+    elif mistake == 'values above the maximum wrap':
+        codes = np.where(magnitude > 6.5, codes & 8, codes)
+    elif mistake == 'nibbles swapped':
+        codes = codes.reshape(T, S, 8, 2)[..., ::-1].reshape(T, S, B)
+    elif mistake == 'scales written column first':
+        scales = scales.T.reshape(T, S)
+    return {**inputs, 'Q': oracle.pack(codes.astype('uint8'), scales.astype('uint8'))}
+
+
+# Every one but the two of a tie's direction, which the oracle accepts (SLACK), is wrong.
+NVFP4_TIES = ('ties away from zero', 'ties toward zero')
+NVFP4_MISTAKES = (
+    'row 0 for every row', 'block 0 for every block', 'neighbouring block', 'max over the first 8 values',
+    'max over the last 8 values', 'max without absolute value', 'ignores the global scale',
+    'subnormal scales become zero', 'scale rounded down', 'scale overflow gives NaN', 'codes rounded down',
+    'sign dropped', 'values above the maximum wrap', 'nibbles swapped', 'scales written column first')
+
+
 class Nvfp4Tests(OracleContract, unittest.TestCase):
     TASK = 'nvfp4_quantize'
     ACTIVE = True
+
+    def test_numsim_case_is_one_of_the_cases(self):
+        """It deliberately is not: no graded case alone fails every mistake below."""
+        name, inputs = self.oracle.numsim_case()
+        self.assertEqual(name, 'mixed_blocks')
+        self.assertNotIn(name, self.spec['cases'])
+        self.assertIn(f'numsim_case ({name})', self.shape.cpu_gate['numsim'])
+        again = self.oracle.numsim_case()[1]
+        for buffer, shape, dtype, role in self.oracle.BUFFERS:
+            if role == 'input':
+                self.assertEqual((inputs[buffer].shape, str(inputs[buffer].dtype)), (shape, dtype))
+                self.assertEqual(inputs[buffer].tobytes(), again[buffer].tobytes())
+
+    def test_numsim_case_fails_every_mistake_that_grading_rejects(self):
+        o = self.oracle
+        visible = o.numsim_case()[1]
+        expected = o.reference(visible)
+        graded = [(inputs, o.reference(inputs)) for _, inputs in o.cases(7)]
+        for mistake in (None, *NVFP4_TIES, *NVFP4_MISTAKES):
+            with self.subTest(mistake=mistake):
+                passes = all(o.assess(inputs, nvfp4_mistake(o, inputs, mistake), reference)['ok']
+                             for inputs, reference in graded)
+                self.assertEqual(passes, mistake not in NVFP4_MISTAKES)
+                self.assertEqual(o.assess(visible, nvfp4_mistake(o, visible, mistake), expected)['ok'], passes)
 
     def test_reference_ties_codes_and_packing(self):
         o = self.oracle

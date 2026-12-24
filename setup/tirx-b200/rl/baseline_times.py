@@ -35,8 +35,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from examples.tirx_agent.performance_reward import COMPILER, DEVICE, HARNESS_CALIBRATION  # noqa: E402
 from examples.tirx_agent.task_registry import find_task_id  # noqa: E402
 
-# Oracles (reference_sha256) before cases other than the timed one were added, or before more kernels were accepted
-# (mxfp8_quantize): torch_reference is the same, and test_oracle_timed_case.py holds the timed case to the same bytes.
+# Oracles (reference_sha256) before cases other than the timed one were added, before more kernels were accepted
+# (mxfp8_quantize), or before the NumSim case changed (nvfp4_quantize): torch_reference is the same, and
+# test_oracle_timed_case.py holds the timed case to the same bytes.
 EARLIER = {
     'grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2': '35e938da',
     'gemm_mlp_bf16_b200_256_8192_4096_v2': 'c98a5b25',
@@ -47,6 +48,7 @@ EARLIER = {
     'kda_prefill_fp32_b200_3_4096_16_128_v2': 'eeb1b6f8',
     'mxfp8_quantize_bf16_b200_2048_4096_v3': '7a5ef7d7',
     'mxfp8_quantize_bf16_b200_512_14336_v1': '7fe6cde5',
+    'nvfp4_quantize_bf16_b200_512_4096_v2': '3469d79d',
 }
 # Shown at their calibration time: the CPUs of the judge's host were saturated during most of their recorded requests,
 # which slows PyTorch on these tasks, while the calibration ran on an unloaded host.
