@@ -8,8 +8,9 @@ from statistics import median, pstdev, mean
 # latency was the median of three further requests (rechecks) of the winner; until v7 an episode without a
 # correct kernel was -1 when any of its kernels failed; until v8 it was when its last one had, though another
 # never got a verdict, which now leaves it ungraded (no_incumbent_score); until v8, too, a kernel whose own
-# tensor map was refused at run time had no verdict (kcoral_evaluator.refused_tensor_map).
-VERSION = 'b200-log1p-evaluation-v9'
+# tensor map was refused at run time had no verdict (kcoral_evaluator.refused_tensor_map); until v9 every timed
+# launch had the same buffers (gpu_timing.Copies).
+VERSION = 'b200-log1p-evaluation-v10'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
 # judge loads, so its compiler (rl/release.json) must be the judge's exactly.

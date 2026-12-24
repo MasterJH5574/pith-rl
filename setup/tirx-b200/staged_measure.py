@@ -235,7 +235,7 @@ def measure(plan):
     import tvm_tirx as tvm
     import tvm_tirx.tirx  # noqa: F401  (task_worker.measure imports it before the GPU too)
     from tvm_tirx.codegen import Executable
-    from gpu_timing import samples_ms, BACKENDS
+    from gpu_timing import samples_ms, Copies, BACKENDS
     oracle, prepared, seed = plan.oracle, plan.prepared, plan.seed
     report = prepared['identity']
     limit = deadline_seconds()
@@ -297,11 +297,15 @@ def measure(plan):
         return {**report, 'numerically_correct': False, 'failure_kind': 'correctness', 'case': failure['case'],
                 'error': str(failure), 'correctness_cases': reports, 'input_seed': seed, **deadline}
     mark('timing')
+    phase('trusted_setup')  # ours: the copies that do not fit are not the kernel's failure
+    copies = Copies(args, number=50)
+    mark('copies_ready')
     phase('candidate_timing')
-    measured = samples_ms(executable, args, number=50)
+    measured = samples_ms(executable, copies, number=50)
     mark('candidate_timed')
     # Ours from here on, timed or not: a crash or a limit reached after the kernel is not the kernel's.
     phase('trusted_timing')
+    del copies
     baseline = time_baseline(samples_ms, oracle.torch_reference, tensors)
     if baseline:
         mark('baseline_timed')
