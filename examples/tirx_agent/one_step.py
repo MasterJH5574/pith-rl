@@ -569,10 +569,12 @@ def guard_optimizer_step_pithtrain(args, rollout_id, step_id, gradient_norm, opt
                 # momentum and weight decay. Skip it; the scheduler, the weight sync and the next
                 # rollout go on as after any update.
                 result = None
+                args.optimizer_step_applied = False
                 record.update(status='skipped', reason='every group of the step was withheld'
                               if (replay.get('decision') or {}).get('action') != 'skip' else 'the batch was skipped')
             else:
                 result = original_step(*step_args, **step_kwargs)
+                args.optimizer_step_applied = True  # what --engine-weight-check-path expects of the next sync
                 record['status'] = 'completed'
             if rank == 0 and args.num_rollout > 1:
                 try:

@@ -605,6 +605,18 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 ),
             )
             parser.add_argument(
+                "--engine-weight-check-path",
+                type=str,
+                default=None,
+                help=(
+                    "PithTrain backend. After every weight sync and before generation resumes, compare the checksum "
+                    "of each tensor on each engine GPU with what the trainer sent, and send once more on a mismatch. "
+                    "train.py calls this function(args, rollout_id, report, save_weights=...) with the report; False "
+                    "from it ends the run. rollout_id is -1 plus the first rollout for the sync at the start. If the "
+                    "second transfer does not match either, the engines stay paused and it has to return False."
+                ),
+            )
+            parser.add_argument(
                 "--rollout-data-transport",
                 type=str,
                 choices=["straw", "object-store", "nixl"],
@@ -2005,6 +2017,9 @@ def slime_validate_args(args):
         or args.rollout_data_transport == "straw"
     ):
         raise ValueError("--save-without-drain applies to the local fully-async rollout worker (not straw)")
+    if getattr(args, "engine_weight_check_path", None) is not None:
+        if args.train_backend != "pithtrain" or args.update_weight_transport == "disk":
+            raise ValueError("--engine-weight-check-path needs the PithTrain backend and a direct weight transfer")
     if getattr(args, "commit_checkpoints", False):
         if args.train_backend != "pithtrain" or not args.save or args.rollout_data_transport == "straw":
             raise ValueError(

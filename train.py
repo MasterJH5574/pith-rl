@@ -30,8 +30,30 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
     if args.offload_rollout and not release_train:
         ray.get(rollout_manager.onload_weights.remote())
 
+    def sync_weights(rollout_id):
+        """Give the engines the weights after rollout_id's update. False: the run ends, they do not hold them."""
+        report = actor_model.update_weights()
+        if report is None:
+            return True
+        go_on = load_function(args.engine_weight_check_path)(
+            args,
+            rollout_id,
+            report,
+            save_weights=lambda **progress: save_held_checkpoint(
+                args,
+                rollout_id + 1,  # no batch of the next rollout has been trained
+                actor_model,
+                rollout_manager,
+                num_rollout_per_epoch=num_rollout_per_epoch,
+                **progress,
+            ),
+        )
+        assert report["ok"] or not go_on, "the engines do not hold the trainer's weights and stay paused"
+        return go_on
+
     # Always push actor weights to rollout once weights are loaded.
-    actor_model.update_weights()
+    if not sync_weights(args.start_rollout_id - 1):
+        return
     # Reattached async producers stay paused until restored weights are installed.
     # This startup notification resumes them once, before entering the train loop.
     ray.get(rollout_manager.training_ready.remote())
@@ -116,7 +138,8 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
         if args.offload_rollout and not release_train:
             ray.get(rollout_manager.onload_weights.remote())
         was_paused = ray.get(rollout_manager.pause_rollout_admission.remote())
-        actor_model.update_weights()
+        if not sync_weights(rollout_id):
+            return
         # Final evaluation uses the synchronized engines directly. Keep training
         # producers paused when no later rollout will consume their new work.
         if rollout_id + 1 < args.num_rollout:

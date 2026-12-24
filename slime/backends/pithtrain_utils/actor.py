@@ -252,14 +252,15 @@ class PithTrainRayActor(TrainRayActor):
             self.sleep()
 
     @timer
-    def update_weights(self) -> None:
+    def update_weights(self) -> dict | None:
         """
-        Sync the current weights into the rollout engines, over CUDA IPC or NCCL.
+        Sync the current weights into the rollout engines, over CUDA IPC or NCCL. Rank 0 returns the
+        report of --engine-weight-check-path.
 
         Both transports read the weights from GPU memory, so an offloaded actor reloads first.
         """
         if self.args.debug_train_only or self.args.debug_rollout_only:
-            return
+            return None
         # The manager retires a failed engine after each rollout and relaunches it only here. Rank 0
         # recovers before the weights reload, so the new engine starts on free GPU memory.
         if not self.args.rollout_external or self.args.use_fault_tolerance:
@@ -270,10 +271,11 @@ class PithTrainRayActor(TrainRayActor):
             self.wake_up()
         self._connect_rollout_engines()
         print_memory("before update_weights")
-        self.weight_updater.update_weights()
+        report = self.weight_updater.update_weights()
         print_memory("after update_weights")
         if self.args.offload_train:
             self.sleep()
+        return report
 
     def _connect_rollout_engines(self) -> None:
         """

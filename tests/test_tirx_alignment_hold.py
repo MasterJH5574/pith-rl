@@ -536,7 +536,7 @@ def test_stop_leaves_a_checkpoint_that_a_resume_accepts(loop, trainer):
     (trainer.output / 'driver-result.json').write_text(json.dumps(result))
     (trainer.output / 'exit-node0').write_text('0')
     passed, text = watch_trial.ending(trainer.output)
-    assert not passed and 'stopped by the alignment check at rollout 1' in text
+    assert not passed and 'stopped at rollout 1, a batch failed the alignment check' in text
 
 
 def test_no_answer_saves_and_stops_by_default(loop, trainer, monkeypatch):

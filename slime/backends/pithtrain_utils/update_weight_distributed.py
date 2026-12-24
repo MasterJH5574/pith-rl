@@ -137,6 +137,7 @@ class UpdateWeightFromDistributed(UpdateWeightToTensor):
         engines as well, since a NCCL group cannot gain members.
         """
         self._engines = list(rollout_engines)
+        self._engine_gpu_counts = list(engine_gpu_counts)
         if dist.get_rank() == 0:
             if self._group is not None:
                 ray.get([engine.destroy_weights_update_group.remote(GROUP_NAME) for engine in self._engines])

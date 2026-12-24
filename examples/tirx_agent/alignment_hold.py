@@ -52,15 +52,16 @@ def write(path, value):
 
 
 def stopped_result(output, start, updates):
-    """driver-result.json of a run that ended by decision at a held batch, or None. Its weights are saved and its exit
-    is clean, but it is no passed run. start: the updates made before this attempt; updates: those the run was for."""
+    """driver-result.json of a run that ended by decision at a held batch or by engine_weights.settle, or None. Its
+    weights are saved and its exit is clean, but it is no passed run. start: the updates made before this attempt; updates: those the run was for."""
     path = Path(output) / STOPPED
     if not path.exists():
         return None
     alert = json.loads(path.read_text())
     done = [json.loads(path.read_text()).get('status')
             for path in Path(output).glob('steps/rollout-*/optimizer-completed-rank-0.json')]
-    return {'status': 'stopped', 'cause': 'a batch failed the alignment check', 'checkpoint_step': alert['weights']['step'],
+    return {'status': 'stopped', 'cause': alert.get('cause', 'a batch failed the alignment check'),
+            'checkpoint_step': alert['weights']['step'],
             'optimizer_updates_requested': updates, 'optimizer_updates_completed': start + done.count('completed'),
             **{key: alert.get(key) for key in ('rollout_id', 'failures', 'decision', 'weights', 'values', 'report')}}
 
@@ -164,39 +165,50 @@ class Hold:
             sleep(min(POLL_SECONDS, deadline - now))
 
 
+class WeightSaver:
+    """Saves the weights as they are before rollout_id's update, for a run that may end here.
+
+    save_weights(model_saved=, on_model_saved=) returns the checkpoint's step, or None when the weights are still
+    those the run started from. It calls on_model_saved(step) once the weights are written; model_saved: an earlier
+    call got that far, and those weights must not be written again."""
+
+    def __init__(self, args, output, rollout_id, save_weights):
+        self.args, self.rollout_id, self.save_weights = args, rollout_id, save_weights
+        self.keep = output / KEEP if Path(args.save).is_relative_to(output) else None
+        self.written = {}
+
+    def model_saved(self, step, **fields):
+        self.written.update(step=step, root=str(self.args.save), node=os.uname().nodename)
+        if self.keep is not None:
+            write(self.keep, {**self.written, **(fields or {'incomplete': 'no rollout state or commit yet: weights only'})})
+
+    def save(self):
+        from .one_step import prune_checkpoints
+
+        if not self.written:
+            prune_checkpoints(self.args, self.rollout_id - 1, saving=True)
+        step = self.save_weights(model_saved=bool(self.written), on_model_saved=self.model_saved)
+        if step is None:
+            return {'step': None, 'note': 'no update yet: the weights are those the run started from'}
+        self.model_saved(step, complete=True)
+        return dict(self.written)
+
+
 def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sleep, now=time.time):
     """Settle the batch that the trainer holds. True: trained or skipped, go on. False: the run ends here.
 
     results: what the training ranks returned. train_held(decision) has them apply it and returns the same again.
-    save_weights(model_saved=, on_model_saved=) saves the weights as they are, before this batch, and returns the
-    checkpoint's step, or None when they are still those the run started from. It calls on_model_saved(step) once the
-    weights are written; model_saved: an earlier call got that far, and those weights must not be written again."""
-    from .one_step import prune_checkpoints
-
+    save_weights: see WeightSaver."""
     output = Path(os.environ['TIRX_RL_OUTPUT'])
     seconds, no_answer = hold_options()
     hold = Hold(output, rollout_id, now)
     run = f'{os.environ.get("SLURM_JOB_ID", "local")}.{os.environ.get("SLURM_STEP_ID", "0")}'
     keep = output / KEEP
-    weights, written = None, {}
+    weights, saver = None, WeightSaver(args, output, rollout_id, save_weights)
     standing = {'episodes': [], 'limits': {}, 'run_limits': {}}  # of the decisions applied to this batch so far
 
     def held():
         return next((result for result in results if result), None)
-
-    def model_saved(step, **fields):
-        written.update(step=step, root=str(args.save), node=os.uname().nodename)
-        if Path(args.save).is_relative_to(output):
-            write(keep, {**written, **(fields or {'incomplete': 'no rollout state or commit yet: weights only'})})
-
-    def save():
-        if not written:
-            prune_checkpoints(args, rollout_id - 1, saving=True)
-        step = save_weights(model_saved=bool(written), on_model_saved=model_saved)
-        if step is None:
-            return {'step': None, 'note': 'no update yet: the weights are those the run started from'}
-        model_saved(step, complete=True)
-        return dict(written)
 
     def describe(**fields):
         found = held()
@@ -208,9 +220,9 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
         describe(state='saving', no_answer={'after_seconds': seconds, 'action': no_answer})
         print(f'HELD {hold.alert["id"]}: {"; ".join(hold.alert["failures"])}. Saving the weights.', flush=True)
         try:
-            weights = save()
+            weights = saver.save()
         except Exception as error:  # the wait is still worth it; a stop tries again
-            weights = {**written, 'error': repr(error)}
+            weights = {**saver.written, 'error': repr(error)}
             print('Weights not saved while the batch is held:', repr(error), flush=True)
         hold.update(weights=weights)
         while True:
@@ -230,7 +242,7 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
                         _skipped.append(rollout_id)
                     hold.update(state='continued')
                     keep.unlink(missing_ok=True)
-                    if written and not getattr(args, 'commit_checkpoints', False):
+                    if saver.written and not getattr(args, 'commit_checkpoints', False):
                         # The next save on this node replaces the checkpoint; no commit may name it then.
                         (Path(args.save) / 'checkpoint-commit.json').unlink(missing_ok=True)
                     return True
@@ -245,7 +257,7 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
                     continue
                 hold.alert['history'].append({'failures': hold.alert['failures'], 'decision': 'stop: the batch cannot be skipped'})
             if 'error' in weights:
-                weights = save()
+                weights = saver.save()
             hold.update(state='stopped', weights=weights)
             write(output / STOPPED, hold.alert)
             return False

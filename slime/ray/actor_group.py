@@ -180,11 +180,12 @@ class RayTrainGroup:
             self.args.no_load_optim = self.args.no_save_optim
             self.args.no_load_rng = False
 
-    def update_weights(self) -> None:
-        """Publish actor weights; disk reload is coordinated after all ranks save."""
+    def update_weights(self) -> dict | None:
+        """Publish actor weights; disk reload is coordinated after all ranks save. Returns the report of
+        --engine-weight-check-path."""
         if not self._full_disk_weight_update_enabled():
-            ray.get([actor.update_weights.remote() for actor in self._actor_handlers])
-            return
+            results = ray.get([actor.update_weights.remote() for actor in self._actor_handlers])
+            return next((result for result in results if result is not None), None)
 
         weight_version = self._disk_weight_version + 1
         disk_weight_dir = Path(self.args.update_weight_disk_dir) / f"weight_v{weight_version:06d}"
@@ -193,6 +194,7 @@ class RayTrainGroup:
         if self._release_train_enabled():
             self.release()
         self._reload_rollout_weights_from_disk(disk_weight_dir, str(weight_version))
+        return None
 
     def onload(self):
         return ray.get([actor.wake_up.remote() for actor in self._actor_handlers])

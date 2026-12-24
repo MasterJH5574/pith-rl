@@ -38,7 +38,7 @@ class Command(unittest.TestCase):
         values = {'job': '5483315', 'nodes': 'a,b', 'arm_dir': '/v/arm', 'config': '/v/c.json', 'replay': '/v/r.json',
                   'step0': '/v/s', 'venv': '/v/venv', 'pithtrain_src': '/v/pith', 'name': 'trial-1', 'steps': 3,
                   'prompt_data': 'rows.jsonl', 'dry_run': False, 'alignment_policy': None, 'alignment_limits': None,
-                  'alignment_wait': None, 'alignment_no_answer': None, **changed}
+                  'alignment_wait': None, 'alignment_no_answer': None, 'check_engine_weights': False, **changed}
         return SimpleNamespace(**values)
 
     def test_the_trial_and_its_dry_run(self):
@@ -53,7 +53,9 @@ class Command(unittest.TestCase):
         dry = shlex.split(launch_trial.command(self.arguments(dry_run=True)))
         self.assertIn('TIRX_DRY_RUN=1', dry)
         self.assertEqual([w for w in dry if w.startswith(('--mem', '--gres'))], ['--gres=none', '--mem=40G'] * 2)
-        self.assertFalse([word for word in words if 'ALIGNMENT' in word])
+        self.assertFalse([word for word in words if 'ALIGNMENT' in word or 'ENGINE_WEIGHTS' in word])
+        checked = shlex.split(launch_trial.command(self.arguments(check_engine_weights=True)))
+        self.assertIn('TIRX_CHECK_ENGINE_WEIGHTS=1', checked)
         changed = shlex.split(launch_trial.command(self.arguments(alignment_limits='{"group_k3_kl_max": 0.004}', alignment_wait='90')))
         self.assertLess({'TIRX_ALIGNMENT_LIMITS={"group_k3_kl_max": 0.004}', 'TIRX_ALIGNMENT_WAIT_MINUTES=90'}, set(changed))
 

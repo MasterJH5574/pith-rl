@@ -11,6 +11,7 @@ usage: launch_trial.py --job JOB --nodes TRAINER,ENGINE --arm-dir DIR --config F
          --venv DIR --pithtrain-src DIR [--name NAME] [--steps 2] [--prompt-data FILE] [--dry-run] [--go]
          [--alignment-policy NAME] [--alignment-limits JSON] [--alignment-wait MINUTES] [--alignment-no-answer stop|skip]
          (examples/tirx_agent/alignment_policy.py)
+         [--check-engine-weights]  after every sync (examples/tirx_agent/engine_weights.py)
 """
 import argparse
 import json
@@ -78,7 +79,7 @@ def alignment_options(args):
 def command(args):
     environment = ''.join(f'{name}={shlex.quote(str(value))} ' for name, value in (
         ('TRIAL_ARM_DIR', args.arm_dir), ('TRIAL_CONFIG', args.config), ('TRIAL_NAME', args.name),
-        *alignment_options(args).items()))
+        *alignment_options(args).items(), *([('TIRX_CHECK_ENGINE_WEIGHTS', 1)] if args.check_engine_weights else [])))
     return pithtrain_command('async-pithtrain', args.job, args.nodes, str(args.replay), str(args.step0), steps=args.steps,
                              prompt_data=args.prompt_data, checkout=str(CHECKOUT), pithtrain_src=str(args.pithtrain_src),
                              venv=str(args.venv), step_script='trial_step.sh', extra_environment=environment,
@@ -114,6 +115,7 @@ def main():
     parser.add_argument('--prompt-data')
     for name in ('policy', 'limits', 'wait', 'no-answer'):
         parser.add_argument('--alignment-' + name)
+    parser.add_argument('--check-engine-weights', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--go', action='store_true')
     args = parser.parse_args()

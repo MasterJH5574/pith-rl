@@ -154,7 +154,7 @@ try:
     stopped = stopped_result(output, start, updates)
     if stopped is not None:
         (output / 'driver-result.json').write_text(json.dumps(stopped, indent=2))
-        print('STOPPED by the alignment check:', json.dumps(stopped), flush=True)
+        print('STOPPED:', json.dumps(stopped), flush=True)
         sys.exit(0)
     probe_name = 'post-update-probe.json'
     probe = json.loads((output / probe_name).read_text())

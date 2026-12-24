@@ -155,7 +155,7 @@ def ending(results):
         return None
     driver, check = read(results / 'driver-result.json'), read(results / 'checkpoint-verification.json')
     if driver and driver.get('status') == 'stopped':
-        return False, (f'ended: stopped by the alignment check at rollout {driver["rollout_id"]}: '
+        return False, (f'ended: stopped at rollout {driver["rollout_id"]}, {driver["cause"]}: '
                        f'{"; ".join(driver["failures"])}. Weights: {driver["weights"]}, checkpoint check {(check or {}).get("status")}')
     passed = bool(driver and driver.get('status') == 'passed' and check and check.get('status') == 'passed')
     return passed or (driver or {}).get('status') == 'dry_run', f'ended: driver {(driver or {}).get("status")}, checkpoint {(check or {}).get("status")}'
