@@ -54,7 +54,15 @@ class SplitRuntimeTests(unittest.TestCase):
             validate('import os\n'+SOURCE)
 
     def test_numerical_mismatch_remains_visible(self):
-        r=self.run_check(SOURCE,'numsim')
+        # NumSim runs the task's own inputs, so this kernel has the task's 128x128 buffers.
+        copies='''from tvm_tirx.script import tirx as T
+@T.function
+def gemm(A: T.Tensor((128,128), "bfloat16"), B: T.Tensor((128,128), "bfloat16"), C: T.Tensor((128,128), "bfloat16")):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=128, block=128))
+    b, t = T.cuda.block_idx("x"), T.cuda.thread_idx("x")
+    C[b,t] = A[b,t]
+'''
+        r=self.run_check(copies,'numsim')
         self.assertEqual(r['failure_kind'],'numerical_mismatch',r)
         self.assertGreater(r['report']['failed_elements'],0)
 

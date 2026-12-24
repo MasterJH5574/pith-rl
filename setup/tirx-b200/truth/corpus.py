@@ -246,20 +246,20 @@ def put(buf, t, v):
         source='import subprocess\n' + HEAD + '    txl.cuda.cta_sync()\n', checks=dict.fromkeys(CLEAN, 'failed'),
         kind='source_contract', sites={'error': 'import subprocess'}, says=[r'subprocess'],
         cause='The source rules do not allow importing subprocess.'),
-    # The kernel of setup/tirx-b200/test_rc0.py and its unsupported form (test_checker_diagnostics.py).
+    # After the kernel of setup/tirx-b200/test_rc0.py and its unsupported form (test_checker_diagnostics.py), at the task's size.
     'wrong_output': dict(
         source='''from tvm_tirx.script import tirx as T
 @T.function
-def gemm(A: T.Tensor((8,8), "bfloat16"), B: T.Tensor((8,8), "bfloat16"), C: T.Tensor((8,8), "bfloat16")):
-    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=64))
-    t = T.cuda.thread_idx("x")
-    C[t//8,t%8] = A[t//8,t%8]
+def gemm(A: T.Tensor((128,128), "bfloat16"), B: T.Tensor((128,128), "bfloat16"), C: T.Tensor((128,128), "bfloat16")):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=128, block=128))
+    b, t = T.cuda.block_idx("x"), T.cuda.thread_idx("x")
+    C[b,t] = A[b,t]
 ''', task='gemm', checks={**CLEAN, 'numsim': 'failed', 'probe': 'failed'}, kind='numerical_mismatch',
         cause='The kernel copies A to C and does not multiply.'),
     'unsupported_vector_loop': dict(
         source='''from tvm_tirx.script import tirx as T
 @T.function
-def gemm(A: T.Tensor((8,8), "bfloat16"), B: T.Tensor((8,8), "bfloat16"), C: T.Tensor((8,8), "bfloat16")):
+def gemm(A: T.Tensor((128,128), "bfloat16"), B: T.Tensor((128,128), "bfloat16"), C: T.Tensor((128,128), "bfloat16")):
     T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=32))
     t = T.cuda.thread_idx("x")
     s = T.alloc_shared((64,), "bfloat16")
