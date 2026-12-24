@@ -29,6 +29,24 @@ def introduction(guide):
     return ' '.join(guide.split('\n## ', 1)[0].split())
 
 
+async def side_by_side(checks, count):
+    """Run the coroutines, `count` at a time in their order. The first failure stops the others and is raised."""
+    slots = asyncio.Semaphore(count)
+
+    async def one(check):
+        async with slots:
+            await check
+    running = [asyncio.create_task(one(check)) for check in checks]
+    try:
+        await asyncio.gather(*running)
+    finally:
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        for check in checks:
+            check.close()
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--rootfs', required=True)
@@ -172,27 +190,30 @@ async def main():
             print(name, 'passed', flush=True)
 
     try:
-        await check('safe-shared', SOURCE)
-        await check('race', SOURCE.replace('    T.cuda.cta_sync()\n', ''),
-                    modes=('racecheck',), expected={'racecheck': 'checker_findings'})
-        await check('barrier', SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'),
-                    modes=('synccheck',), expected={'synccheck': 'checker_findings'})
-        await check('bounds', SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='),
-                    modes=('racecheck',), expected={'racecheck': 'checker_findings'})
-        await check('bad-api', SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),
-                    modes=('synccheck',), expected={'synccheck': 'trace_error'})
-        await check('source-contract', 'import os\n' + SOURCE,
-                    modes=('synccheck',), expected={'synccheck': 'source_contract'})
+        checks = []
+        checks.append(check('safe-shared', SOURCE))
+        checks.append(check('race', SOURCE.replace('    T.cuda.cta_sync()\n', ''),
+                    modes=('racecheck',), expected={'racecheck': 'checker_findings'}))
+        checks.append(check('barrier', SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'),
+                    modes=('synccheck',), expected={'synccheck': 'checker_findings'}))
+        checks.append(check('bounds', SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='),
+                    modes=('racecheck',), expected={'racecheck': 'checker_findings'}))
+        checks.append(check('bad-api', SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),
+                    modes=('synccheck',), expected={'synccheck': 'trace_error'}))
+        checks.append(check('source-contract', 'import os\n' + SOURCE,
+                    modes=('synccheck',), expected={'synccheck': 'source_contract'}))
         reference, right = (BASE / 'rl/controls/gemm.py').read_text(), 'C[tid, n]'
         if reference.count(right) != 1:
             raise RuntimeError('The gemm control no longer stores C as this check expects')
-        await check('wrong-numerics', reference.replace(right, 'C[tid, 127 - n]'),
-                    modes=('numsim',), expected={'numsim': 'numerical_mismatch'})
+        checks.append(check('wrong-numerics', reference.replace(right, 'C[tid, 127 - n]'),
+                    modes=('numsim',), expected={'numsim': 'numerical_mismatch'}))
         for task, control in controls().items():
-            await check(task, control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'))
+            checks.append(check(task, control.read_text(), task, modes=('synccheck', 'racecheck', 'dump')))
         for (task, shape), control in shape_controls().items():
-            await check(f'{task}_{shape}', control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'),
-                        shape=shape)
+            checks.append(check(f'{task}_{shape}', control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'),
+                        shape=shape))
+        # Each check has its own sandbox: they may run side by side. One at a time by default.
+        await side_by_side(checks, int(os.environ.get('TIRX_VALIDATION_PARALLEL', '1')))
         results['passed'] = True
     except BaseException as error:
         results['error'] = str(error)
