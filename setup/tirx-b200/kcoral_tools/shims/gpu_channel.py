@@ -42,6 +42,8 @@ WAITING = '[{tool}: waiting for a GPU]'
 QUEUED = '[{tool}: queued for a GPU slot, position {position}]'
 QUEUED_UNORDERED = '[{tool}: queued for a GPU slot]'
 WITHDRAWN = '{tool}: stopped by {signal} before the run reached the GPU; nothing ran and the run was not counted.'
+WITHDRAWN_UNKNOWN = ('{tool}: stopped by {signal} after the connection to the GPU service was lost. It is not known whether '
+                     'the run took place; it gave no result and was not counted.')
 CONTINUES = ('{tool}: stopped by {signal} after the run was sent to the GPU. The run continues and counts; its '
              'output will be written to {path}')
 
@@ -119,7 +121,7 @@ def _stopped(directory, tool, signum, cancel_seconds):
         response = _response(directory)
         if response is not None:
             if response.get('cancelled'):
-                _show(WITHDRAWN.format(tool=tool, signal=name))
+                _show((WITHDRAWN_UNKNOWN if response.get('unknown') else WITHDRAWN).format(tool=tool, signal=name))
             return response
         time.sleep(POLL_SECONDS)
     if not (directory / 'accepted').exists():  # nobody took it, and with `cancel` there no worker will

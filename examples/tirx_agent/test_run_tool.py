@@ -1254,6 +1254,29 @@ class CancelTest(unittest.TestCase):
         self.assertIn('ran on the GPU', result['output'])
         self.assertEqual(runner.used, 1)
 
+    def test_a_request_that_was_sent_and_lost_may_have_run(self):
+        from unittest import mock
+        runner, evaluator = self.runner(), self.evaluator
+
+        def lost(client, program, timeout_seconds, timing=None):
+            self.submitted.append(time.time())
+            raise evaluator.EvaluationInfrastructureError(evaluator.JUDGE_DISCONNECTED)
+        tool = "python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo rc=$?"
+        with mock.patch.object(self.gpu_run, 'execute_or_busy', lost), \
+                mock.patch.object(self.gpu_run, 'judge_ready', return_value=False):
+            stopped = self.run_command('timeout 2 ' + tool, runner)['output']
+            with mock.patch.object(self.gpu_run, 'judge_wait_seconds', return_value=0), \
+                    mock.patch.object(self.gpu_run, 'RETRY_SECONDS', .01):
+                ended = self.run_command(tool, runner)['output']
+        self.assertIn('kcoral_python: stopped by SIGTERM after the connection to the GPU service was lost. It is not known '
+                      'whether the run took place; it gave no result and was not counted.', stopped)
+        self.assertIn('rc=124', stopped)
+        self.assertIn('kcoral_python: the GPU service was unavailable (kcoral connection lost before a response; retry); the request '
+                      'had been sent, so it is not known whether it ran. It gave no result and the run was not counted. Try again '
+                      'later.', ended)
+        self.assertNotIn('nothing ran', stopped + ended)
+        self.assertEqual((runner.used, len(self.submitted)), (0, 2))
+
     def test_the_wait_lines_stay_out_of_a_pipe_or_file_of_the_command(self):
         result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; python3 .tirx/kcoral_python.py -- -c 'print(1)' > o; "
                                   "python3 .tirx/kcoral_python.py -- -c 'print(1)' | head -n 2; echo; cat o", self.runner())

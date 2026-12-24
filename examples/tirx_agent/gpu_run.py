@@ -92,6 +92,10 @@ TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 # controller can stop it only until the program is sent, after which it runs and is counted.
 CONTROL = contextvars.ContextVar('gpu_request_control', default=None)
 CANCELLED = '{tool}: the request was withdrawn before it reached the GPU: nothing ran and it was not counted.'
+# The same after an attempt that was sent and got no answer (may_have_run).
+CANCELLED_UNKNOWN = ('{tool}: the request was withdrawn after the connection to the GPU service was lost. It is not known '
+                     'whether it ran; it gave no result and was not counted.')
+UNAVAILABLE = '{tool}: the GPU service was unavailable ({error}); {ran} and the run was not counted. Try again later.'
 # A request whose GPU did not initialise before any of the request's code ran (remote_runner.device_failure):
 # the service's failure, retried once, then refused and not counted.
 DEVICE_UNAVAILABLE = 'device_unavailable'
@@ -529,12 +533,21 @@ class GpuRunner:
         return (f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run needs {cost}).'
                 + (' --cpu runs still work.' if tool == 'run_kernel' else ''))
 
-    def cancelled(self, tool, record=None, stem=None):
-        """The reply to a request withdrawn before it was sent (RequestCancelled): nothing ran, not counted."""
+    def cancelled(self, tool, record=None, stem=None, error=None):
+        """The reply to a request withdrawn before it was sent (RequestCancelled): nothing ran, not counted. `unknown` when
+        it had been sent before and the connection was lost: it may have run."""
+        unknown = may_have_run(error)
         if record is not None:
-            record.update(cancelled=True, finished=time.time())
+            record.update(cancelled=True, finished=time.time(), client_timing=getattr(error, 'client_timing', None))
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
-        return {**self.refused(CANCELLED.format(tool=tool), code=1), 'cancelled': True}
+        return {**self.refused((CANCELLED_UNKNOWN if unknown else CANCELLED).format(tool=tool), code=1), 'cancelled': True,
+                **({'unknown': True} if unknown else {})}
+
+    def unavailable(self, tool, error):
+        """The reply to a request that got no result: a busy, restarting or unreachable service."""
+        ran = ('the request had been sent, so it is not known whether it ran. It gave no result' if may_have_run(error)
+               else 'nothing ran')
+        return self.refused(UNAVAILABLE.format(tool=tool, error=error, ran=ran), code=1)
 
     async def _run(self, argv, files, file, inputs, save):
         """A run_kernel request with its files ({workspace path: bytes}): (result, files to write)."""
@@ -565,16 +578,15 @@ class GpuRunner:
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
-        except RequestCancelled:
+        except RequestCancelled as error:
             self.used -= cost
-            return self.cancelled('run_kernel', record, stem), []
+            return self.cancelled('run_kernel', record, stem, error), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
             record['client_timing'] = getattr(error, 'client_timing', None)
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
-            return self.refused(f'run_kernel: the GPU service was unavailable ({error}); nothing ran and the run '
-                                'was not counted. Try again later.', code=1), []
+            return self.unavailable('run_kernel', error), []
         record.update(service=service, finished=time.time())
         arrays = envelope.pop('arrays', None) if isinstance(envelope, dict) else None
         record['envelope'] = envelope
@@ -676,16 +688,15 @@ class GpuRunner:
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
-        except RequestCancelled:
+        except RequestCancelled as error:
             self.used -= cost
-            return self.cancelled(tool, record, stem), []
+            return self.cancelled(tool, record, stem, error), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
             record['client_timing'] = getattr(error, 'client_timing', None)
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
-            return self.refused(f'{tool}: the GPU service was unavailable ({error}); nothing ran and the run '
-                                'was not counted. Try again later.', code=1), []
+            return self.unavailable(tool, error), []
         files = outcome.pop('files', None) if isinstance(outcome, dict) else None
         report = outcome.pop('report', None) if isinstance(outcome, dict) else None
         record.update(service=service, outcome=outcome, finished=time.time(),
@@ -817,7 +828,7 @@ class GpuRunner:
             async with self.lock:
                 result, writes = await self._tool(tool, argv, parsed, archive)
         return {'exit_code': result['exit_code'], 'output': result['output'],
-                **({'cancelled': True} if result.get('cancelled') else {}),
+                **{key: True for key in ('cancelled', 'unknown') if result.get(key)},
                 'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
 
     async def _attempts(self, call, record):
@@ -994,6 +1005,7 @@ class GpuRunner:
                 elif str(error) != JUDGE_BUSY:
                     raise
                 else:  # nothing ran
+                    timing['refused_busy'] = True
                     episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
                 while True:
                     if time.monotonic() > deadline:
@@ -1003,7 +1015,9 @@ class GpuRunner:
                         if cancelled is None:
                             time.sleep(RETRY_SECONDS)
                         elif cancelled.wait(RETRY_SECONDS):
-                            raise RequestCancelled() from None  # withdrawn before the resubmission
+                            stopped = RequestCancelled()  # withdrawn before the resubmission
+                            stopped.client_timing = attempts
+                            raise stopped from None
                         ready = not lost or judge_ready(self.url)
                     finally:
                         episode_clock.exclude('judge_busy', time.time() - paused)
@@ -1059,6 +1073,13 @@ class RequestControl:
 def _withdrawn():
     control = CONTROL.get()
     return control is not None and control.cancelled.is_set()
+
+
+def may_have_run(error):
+    """Whether a request without a result (its error) was sent in one of its attempts and not refused as busy: whether
+    the judge ran it is not known then."""
+    return any('request_sent' in attempt and 'refused_busy' not in attempt
+               for attempt in getattr(error, 'client_timing', None) or ())
 
 
 def device_unavailable(outcome):

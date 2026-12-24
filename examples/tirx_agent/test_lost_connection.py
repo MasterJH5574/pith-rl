@@ -114,8 +114,18 @@ class LostConnectionTests(unittest.TestCase):
     def test_a_stopped_tool_ends_the_wait(self):
         control = gpu_run.RequestControl()
         threading.Timer(.1, control.cancelled.set).start()
-        with self.assertRaises(gpu_run.RequestCancelled):
+        with self.assertRaises(gpu_run.RequestCancelled) as caught:
             self.execute(['lost'], ready=[False] * 10000, control=control)
+        self.assertTrue(gpu_run.may_have_run(caught.exception))
+
+    def test_only_a_request_that_was_sent_and_not_refused_may_have_run(self):
+        for attempts, sent in ((['silent'], False), (['health'], False), (['closed'], False), (['busy', 'health'], False),
+                               (['lost'], True), (['lost', 'health'], True), (['busy', 'lost'], True)):
+            with self.subTest(attempts), self.assertRaises(Exception) as caught:
+                self.execute([*attempts, 'silent'], ready=[True] * (len(attempts) - 1) + [False] * 1000, window=.2)
+            self.assertEqual(gpu_run.may_have_run(caught.exception), sent)
+            text = gpu_run.GpuRunner('http://127.0.0.1:1', '.').unavailable('run_kernel', caught.exception)['output']
+            self.assertEqual('nothing ran and the run was not counted' in text, not sent, text)
 
     def test_the_wait_is_the_judge_time_and_ends_at_the_cap(self):
         clock = episode_clock.EpisodeClock(100, 200)
