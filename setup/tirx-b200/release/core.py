@@ -172,13 +172,13 @@ class Version:
     def state(self, item):
         """(state, record): passed | failed | none. All attempts stay; a failure followed by a pass is a pass that says so. A failure of this very tree, seen
         without the proof of additive.py, is not hidden by it."""
-        if self.as_base and (plain := self.key(item, plain=True)) != self.key(item) and (found := self.told(item, plain))[0] == 'failed': return found
+        if self.as_base and (plain := self.key(item, plain=True)) != self.key(item) and (found := self.told(item, plain))[0] == 'failed': return self.told(item, plain, self.key(item))
         return self.told(item, self.key(item))
 
-    def told(self, item, whole):
-        folder = self.folder(item, whole)
-        tries = [json.loads(p.read_text()) for p in sorted(folder.glob('try-*.json'))]
-        tries = [t for t in tries if t['key'] == whole and t['item'] == item['name']]
+    def told(self, item, whole, later=None):
+        def of(key): return [t for t in (json.loads(p.read_text()) for p in sorted(self.folder(item, key).glob('try-*.json'))) if t['key'] == key and t['item'] == item['name']]
+        tries = of(whole)
+        if later: tries += [t for t in of(later) if t['ended'] > tries[-1]['ended']]  # the plain key's failure, then what --retry said under the other
         tries = [t for t in tries if not (t['ok'] and memory(item, t) < self.gate_gb)]  # a failure counts, whatever memory it had
         if not tries: return 'none', None
         last = tries[-1]
@@ -224,6 +224,11 @@ def waivers(version):
     return out, problems, text['version']
 
 
+def excused(allowed, name, why):
+    """The waiver that covers this failure, for this reason."""
+    return name in allowed and bool(re.search(allowed[name].get('only', '.'), why))
+
+
 def verdict(version, base=None):
     """The answer, as a dict with "result" and every reason."""
     allowed, failed, waived, open_, reused, judge, retried, warn, less_memory = *waivers(version)[:2], [], [], [], [], [], [], {}
@@ -238,7 +243,7 @@ def verdict(version, base=None):
             warn += [f'{name}: {w}' for w in record.get('warnings', [])]
         elif state == 'failed':
             warn += [f'{name}: {w}' for w in record.get('warnings', [])]
-            if name in allowed and re.search(allowed[name].get('only', '.'), record['why']): waived.append(f"{name}: {record['why']} | WAIVED until version {allowed[name]['expires']}: {allowed[name]['reason']}")
+            if excused(allowed, name, record['why']): waived.append(f"{name}: {record['why']} | WAIVED until version {allowed[name]['expires']}: {allowed[name]['reason']}")
             elif item.get('blocks') == 'start' and version.registry['starts'][item['only']]['record'] == 'none': warn.append(f"{name}: {record['why']} (blocked anyway: no correctness record)")
             else: failed_now.append(f"{name}: {record['why']}")
         elif item.get('blocks') == 'start' and version.registry['starts'][item['only']]['record'] == 'none': pass  # blocked below, whatever this check says
@@ -250,7 +255,7 @@ def verdict(version, base=None):
         elif s['record'] != 'passed': blocked.append(name)
     def dropped(waiver, what):
         """Something the version in use had and this one lacks: a failure, or told with its waiver."""
-        if waiver in allowed: waived.append(f"{waiver}: {what} | WAIVED until version {allowed[waiver]['expires']}: {allowed[waiver]['reason']}")
+        if excused(allowed, waiver, what): waived.append(f"{waiver}: {what} | WAIVED until version {allowed[waiver]['expires']}: {allowed[waiver]['reason']}")
         else: failed_now.append(f'{what} (waive "{waiver}" to drop it)')
 
     def evidence(tree):
@@ -295,9 +300,10 @@ def main():
     a = p.parse_args()
     version = Version(a.tree, a.site, a.base, a.gate_gb)
     if a.command == 'plan':
-        rows = []
+        rows, allowed = [], waivers(version)[0]
         for item in version.items():
             state, record = version.state(item)
+            if state == 'failed' and excused(allowed, item['name'], record['why']): state = 'waived'
             rows.append({'name': item['name'], 'state': state, 'from': record and record['commit'][:12], 'key': version.key(item), 'phase': item['phase'], 'tier': item.get('tier', 5), 'folder': str(version.folder(item)),
                          **{k: item.get(k) for k in ('cpus', 'mem', 'lanes', 'gate', 'minutes', 'resumes')}})
         if a.json: print(json.dumps(rows))

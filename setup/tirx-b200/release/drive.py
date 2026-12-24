@@ -84,10 +84,11 @@ def run(nodes, running):
     for n in nodes:  # the image and its simulator once per node; also copies what an earlier run left there
         s, text = n.layer(); n.ready = s == 0; say('image on', n.name, 'ready' if n.ready else f'FAILED {s}: ' + text)
     nodes = [n for n in nodes if n.ready]
+    for n in nodes: n.cpus -= 4 * (n.cpus >= 32)  # the longer second try of a gate takes 8 CPUs, not the 4 that are counted for it
     if not nodes: return ['image']
     rows = [r for r in plan() if r['phase'] == a.phase and re.search(a.only, r['name']) and r['tier'] <= a.tier]
     bad = [r['name'] for r in rows if r['state'] == 'failed' and r['name'] not in a.retry]
-    todo = sorted((r for r in rows if r['state'] == 'none' or r['name'] in a.retry and r['state'] == 'failed'), key=order)
+    todo = sorted((r for r in rows if r['state'] == 'none' or r['name'] in a.retry and r['state'] in ('failed', 'waived')), key=order)
     say(len(rows), 'checks,', len(todo), 'to run,', len(bad), 'failed before:', *bad)
     if bad and not a.keep_going: say('a check has failed: --retry NAME, or --keep-going to run the others'); return bad
     for r in list(todo):
@@ -102,9 +103,9 @@ def run(nodes, running):
         for item in list(running):
             r, node, step, began = item
             if step.poll() is None: continue
-            running.remove(item); node.cpus += need(r)[0]; node.gb += need(r)[1]; ok = step.returncode == 0
+            running.remove(item); node.cpus += need(r)[0]; node.gb += need(r)[1]; ok = step.returncode in (0, 5)
             last = (here / f"{re.sub('[^A-Za-z0-9_.-]', '_', r['name'])}.log").read_text(errors='replace').splitlines()[-3:]
-            say('ok    ' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else ' / '.join(last)[:700])
+            say('ok    ' if step.returncode == 0 else 'waived' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else ' / '.join(last)[:700])
             if not ok:
                 failed.append(r['name'])
                 if not a.keep_going: stop = 'a check failed'

@@ -9,17 +9,17 @@
   "case:stopped_check_1": {
    "reason": "awaiting the user's decision: a check that stops without a verdict is shown as passed, by a deliberate rule of our wrapper",
    "expires": 12,
-   "only": "^a check that stopped without a verdict counts as passed: synccheck passed, error: .*completion_source_operation_failed.*racecheck passed, error: .*completion_source_operation_failed"
+   "only": "^a check that stopped without a verdict counts as passed: (?:(?:synccheck|racecheck) passed, error: \\w+ ERROR \\(\\d+ findings, native execution\\) \\{\"kind\": \"completion_source_operation_failed\"(?:(?!(?:synccheck|racecheck) passed,).)*)+$"
   },
   "case:stopped_check_2": {
    "reason": "awaiting the user's decision: a check that stops without a verdict is shown as passed, by a deliberate rule of our wrapper",
    "expires": 12,
-   "only": "^a check that stopped without a verdict counts as passed: synccheck passed, error: .*completion_source_operation_failed.*racecheck passed, error: .*completion_source_operation_failed"
+   "only": "^a check that stopped without a verdict counts as passed: (?:(?:synccheck|racecheck) passed, error: \\w+ ERROR \\(\\d+ findings, native execution\\) \\{\"kind\": \"completion_source_operation_failed\"(?:(?!(?:synccheck|racecheck) passed,).)*)+$"
   },
   "case:stopped_check_3": {
    "reason": "awaiting the user's decision: a check that stops without a verdict is shown as passed, by a deliberate rule of our wrapper",
    "expires": 12,
-   "only": "^a check that stopped without a verdict counts as passed: synccheck passed, error: .*completion_source_operation_failed.*racecheck passed, error: .*completion_source_operation_failed"
+   "only": "^a check that stopped without a verdict counts as passed: (?:(?:synccheck|racecheck) passed, error: \\w+ ERROR \\(\\d+ findings, native execution\\) \\{\"kind\": \"completion_source_operation_failed\"(?:(?!(?:synccheck|racecheck) passed,).)*)+$"
   }
  }
 }

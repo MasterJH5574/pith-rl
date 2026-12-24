@@ -58,6 +58,13 @@ class Drive(unittest.TestCase):
         assert code == 1 and [log.index(f'start  {n} ') for n in 'cba'] == sorted(log.index(f'start  {n} ') for n in 'cba') and 'NO ROOM big' in log, log
         assert self.there() == ['a', 'b', 'c'] and (self.root / 'results/a/k/try-01/log').read_text() == 'evidence\n' and not self.spool.exists(), log
 
+    def test_a_waived_failure_stops_nothing_and_a_real_one_does(self):
+        drive = self.tree / 'setup/tirx-b200/release/drive.py'; drive.write_text(drive.read_text().replace("action='store_true')\np.add_argument('--first'", "action='store_false')\np.add_argument('--first'"))  # drive() gives --keep-going: here it means the opposite
+        self.rows({'name': 'known'}, {'name': 'later', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != known ]] || exit 5\n')
+        code, log = self.drive(); assert code == 0 and 'waived known' in log and self.there() == ['later'], log
+        self.rows({'name': 'real'}, {'name': 'last', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != real ]] || exit 1\n')
+        code, log = self.drive(); assert code == 1 and 'FAILED 1 real' in log and 'start  last' not in log and self.there() == ['later'], log
+
     def test_a_deadline_ends_what_runs_and_keeps_what_was_done(self):
         self.rows({'name': 'quick'}, {'name': 'long', 'resumes': True, 'minutes': 60}, {'name': 'no-time', 'minutes': 90}); (self.root / 'act').write_text('[[ $1 == quick ]] || sleep 300\n')
         until = datetime.now(timezone.utc) + timedelta(minutes=11); until += timedelta(minutes=until.second > 45)

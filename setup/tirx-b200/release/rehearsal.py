@@ -33,9 +33,9 @@ async def main():
     async with EnrootEnvironment(IMAGE, task='gemm', runtime=run, log_dir=OUT / 'model', memory='32g', workspace_size='8g', command_timeout=900) as env:
         await run_tool.seed(env)
         error = await gpu_run.write_back(env, '/workspace/kernel.py', source.encode(), True); assert error is None, error
-        for name, command, wanted in (('dump', 'python /opt/harness_check.py dump kernel.py', r'"status": "passed"'), ('synccheck', 'python /opt/harness_check.py synccheck kernel.py', r'"verdict": "clean"'),
-                                      ('racecheck', 'python /opt/harness_check.py racecheck kernel.py', r'"verdict": "clean"'), ('numsim', 'python /opt/harness_check.py numsim kernel.py', r'"status": "passed"'),
-                                      ('run_kernel', f'python {run_tool.PATH} --cpu kernel.py --task-case', r'MATCH')):
+        for name, command, wanted in (('dump', 'python /opt/harness_check.py dump kernel.py', r'"status": ?"passed"'), ('synccheck', 'python /opt/harness_check.py synccheck kernel.py', r'"verdict": ?"clean"'),
+                                      ('racecheck', 'python /opt/harness_check.py racecheck kernel.py', r'"verdict": ?"clean"'), ('numsim', 'python /opt/harness_check.py numsim kernel.py', r'"status": ?"passed"'),
+                                      ('run_kernel', f'python {run_tool.PATH} --cpu kernel.py --task-case', r': MATCH')):
             began = time.monotonic(); r = await env.request('run', command=f'cd /workspace && {command} > /tmp/said 2>&1; s=$?; grep -cE {json.dumps(wanted)} /tmp/said; tail -c 1500 /tmp/said; exit $s', source='')
             text = r['stdout'].decode(errors='replace') if isinstance(r['stdout'], bytes) else r['stdout']; seconds[name] = round(time.monotonic() - began)
             found = (text.splitlines() or ['0'])[0] not in ('0', '')

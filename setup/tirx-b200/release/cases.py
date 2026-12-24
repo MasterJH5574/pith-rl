@@ -1,6 +1,6 @@
 """cases.py [--start]: one kernel with a known right answer (cases/<name>/, or a starting kernel) through the CPU gate, as evaluate runs it.
 cases/<name>/expect.json: task, and
-  right     passes: both checks end without an objection | refused | not passed: at least one check must not say passed
+  right     passes: both checks end without an objection | refused | not passed: not both checks may say passed, and none that ended without a clean verdict
   verdicts  what the checks may say of a kernel that passes (default: clean)
   checks    {check: {"kind": failure kind, "findings": [kinds that must be among them]}} of a refused kernel
   says      regular expressions, each found in what the checks say
@@ -28,7 +28,9 @@ def judge(expect, row):
     if expect['right'] == 'passes':
         why += [f'a correct kernel does not pass: {said[n]}' for n in ok if not ok[n]] + [f'{m} did not run' for m in ('synccheck', 'racecheck') if m not in checks]
     elif expect['right'] == 'not passed':
-        if all(c['status'] == 'passed' for c in checks.values()): why.append('a check that stopped without a verdict counts as passed: ' + '; '.join(said.values()))
+        stopped = [said[n] for n, c in checks.items() if c['status'] == 'passed' and not ok[n]]
+        if stopped: why.append('a check that stopped without a verdict counts as passed: ' + '; '.join(stopped))
+        elif all(ok.values()): why.append('a wrong kernel passes')
     else:
         assert expect['right'] == 'refused', expect['right']
         if all(ok.values()): why.append('a wrong kernel passes')

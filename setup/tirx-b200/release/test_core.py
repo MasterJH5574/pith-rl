@@ -139,7 +139,9 @@ class Reuse(unittest.TestCase):
             if i['name'] in repeat: self.place.store(version, i)
         assert core.verdict(version)['result'] == 'PASS'; version.carry()
         ran = next(i for i in version.items() if i['name'] == 'recorded-first'); plain = self.place.version(tree)
-        self.place.store(plain, ran, ok=False, why='failed for this very tree'); assert version.state(ran)[0] == 'failed'; self.place.store(plain, ran)
+        self.place.store(plain, ran, ok=False, why='failed for this very tree'); assert version.state(ran)[0] == 'failed'
+        self.place.store(version, ran); state, record = version.state(ran); assert state == 'passed' and record['earlier_failures'] == ['failed for this very tree']  # --retry
+        self.place.store(plain, ran)
         later = self.place.version(tree); assert all(later.state(i)[0] == 'passed' for i in later.items())
         assert core.verdict(later)['reused'] and next(later.state(i)[1] for i in later.items() if i['name'].startswith('recorded-rest:'))['commit'] == 'a' * 40
 
@@ -202,6 +204,17 @@ class Reuse(unittest.TestCase):
         self.place.store(version, items['recorded-first'], ok=False, why='out of memory', gate_gb='40')
         for x in (version, small): assert x.state(items['recorded-first'])[0] == 'failed'  # a failure counts for both
         self.place.store(version, items['recorded-first']); assert version.state(items['recorded-first'])[0] == 'passed' and core.verdict(small)['passed_on_retry']
+
+    def test_a_waiver_covers_its_reason_only(self):
+        allowed, problems, _ = core.waivers(self.place.version()); assert not problems
+        stop = '{0} passed, error: {0} ERROR (2 findings, native execution) {{"kind": "{1}", "message": "x; y"}}'; known, other = 'completion_source_operation_failed', 'out_of_memory'
+        said = lambda *x: 'a check that stopped without a verdict counts as passed: ' + '; '.join(stop.format(n, k) for n, k in x)
+        for good in ([('synccheck', known)], [('racecheck', known)], [('synccheck', known), ('racecheck', known)]): assert core.excused(allowed, 'case:stopped_check_3', said(*good))
+        for bad in ([('synccheck', other)], [('synccheck', known), ('racecheck', other)], [('synccheck', other), ('racecheck', known)]): assert not core.excused(allowed, 'case:stopped_check_3', said(*bad))
+        assert not core.excused(allowed, 'case:stopped_check_3', 'check case:stopped_check_3 of the version in use is gone')
+        import types; sys.modules.setdefault('runtime', types.SimpleNamespace(HERE=None, OUT=None, finish=None, gate=None)); import cases
+        end = lambda s, v: {'status': s, 'report': {'verdict': v}}; expect = {'right': 'not passed'}; row = lambda a, b: {'error': '', 'checks': {'synccheck': a, 'racecheck': b}}
+        assert cases.judge(expect, row(end('passed', 'error'), end('failed', 'error'))) and cases.judge(expect, row(end('passed', 'clean'), end('passed', 'clean'))) and not cases.judge(expect, row(end('failed', 'error'), end('failed', 'error')))
 
     def test_old_judge_results_expire(self):
         tree = self.place.copy('age', '3'); version = self.place.version(tree); item = next(i for i in version.items() if i['name'] == 'judge-rehearsal')
