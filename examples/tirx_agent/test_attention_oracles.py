@@ -4,7 +4,9 @@ The stand-in kernels are float32 NumPy flash attention (key tiles, a running max
 of log2e-scaled scores, BF16 weights before the P.V product), run through task_worker.check_cases
 like the judge's measure step runs the real candidate. Switches select one deviation each.
 """
+import os
 import unittest
+from unittest import mock
 
 import ml_dtypes
 import numpy as np
@@ -715,6 +717,33 @@ class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
                                                o.SCALE if scale is None else scale, max_leak=max_leak, **options)
             return {**state, 'O': out.astype(BF16)}
         return run
+
+    def test_the_timed_pytorch_form_agrees_on_every_case(self):
+        import torch
+        o = self.oracle
+        for name, inputs in o.cases(0):
+            expected = o.reference(inputs)
+            state = worker.initial_state(o, inputs, expected)
+            tensors = [worker.to_torch(state[buffer], 'cpu') for buffer, *_ in o.BUFFERS[:-1]]
+            for form in (o._by_query_block, o._by_flex_attention):
+                with self.subTest(case=name, form=form.__name__), torch.no_grad():
+                    out = {**state, 'O': worker.from_torch(form(*tensors), 'bfloat16')}
+                    self.assertTrue(o.assess(state, out, expected)['ok'])
+
+    def test_only_a_request_that_times_pytorch_compiles_and_not_at_its_first_call(self):
+        import torch
+        o, buffers = self.oracle, [mock.MagicMock(is_cuda=True), *range(5)]
+        for asked, compiles in ((None, [False] * 3), ('1', [False, True, True])):
+            with self.subTest(times_pytorch=asked), mock.patch.object(o, '_by_query_block') as plain, \
+                    mock.patch.object(torch, 'compile') as compiler, mock.patch.object(o, '_calls', []), \
+                    mock.patch.object(o, '_compiled', []), mock.patch.dict(os.environ):
+                os.environ.pop(worker.TIME_BASELINE_ENV, None)
+                if asked:
+                    os.environ[worker.TIME_BASELINE_ENV] = asked
+                buffers[1] = buffers[2] = buffers[0]
+                outputs = [o.torch_reference(*buffers)['O'] for _ in compiles]
+                self.assertEqual([out is not plain.return_value for out in outputs], compiles)
+                self.assertEqual(compiler.call_count, any(compiles))
 
     def test_reference_matches_a_plain_sum(self):
         """The formula written out for single rows: both ends of query blocks, the last one, and an empty list."""

@@ -15,6 +15,8 @@ A list may be empty, and O is then 0 for its rows, or hold every block. The form
 bench_video_block_sparse.py. The float64 reference and the accepted error are attention_oracle.attend
 (TOLERANCE_RULE) over the listed tokens. Every input is bit-identical afterwards; O starts as NaN. Inputs are finite.
 """
+import os
+
 import numpy as np
 
 import attention_oracle as ao
@@ -198,11 +200,10 @@ def assess(before, after, expected):
             'inputs_unchanged': inputs_unchanged, **report}
 
 
-def torch_reference(Q, K, V, BLOCK_OFFSETS, BLOCK_INDICES, O):
-    """Torch float32 attention per query block over its gathered key blocks, BF16 output (timing baseline and
-    cross-check)."""
+def _by_query_block(Q, K, V, BLOCK_OFFSETS, BLOCK_INDICES):
+    """Torch float32 attention per query block over its gathered key blocks, BF16 output."""
     import torch
-    out = torch.zeros_like(O)
+    out = torch.zeros_like(Q)
     offsets = BLOCK_OFFSETS.tolist()
     for m in range(QN):
         blocks = BLOCK_INDICES[offsets[m]:offsets[m + 1]].long()
@@ -213,4 +214,40 @@ def torch_reference(Q, K, V, BLOCK_OFFSETS, BLOCK_INDICES, O):
         q, k, v = (x.transpose(0, 1).float() for x in (Q[m * QB:(m + 1) * QB], K[keys], V[keys]))  # [H, tokens, D]
         p = torch.softmax(q @ k.transpose(1, 2) * SCALE, dim=-1)
         out[m * QB:(m + 1) * QB] = (p @ v).transpose(0, 1).to(torch.bfloat16)
-    return {'O': out}
+    return out
+
+
+def _flex_attention(q, k, v, offsets, indices):
+    """FlexAttention over the lists as its block mask, to be compiled as a whole. q, k and v are [1, H, T, D]. It reads no
+    value back from the GPU: the timer counts such waits, and they vary with the load of the host."""
+    import torch
+    from torch.nn.attention.flex_attention import BlockMask, flex_attention
+    place = torch.arange(KN, device=q.device)
+    table = indices[(offsets[:-1, None] + place).clamp(max=CAP - 1)].clamp(min=0)  # read up to the list's length
+    mask = BlockMask.from_kv_blocks((offsets[1:] - offsets[:-1])[None, None], table[None, None], BLOCK_SIZE=(QB, KB),
+                                    seq_lengths=(T, T), compute_q_blocks=False)
+    return flex_attention(q, k, v, block_mask=mask, scale=SCALE)[0].transpose(0, 1).contiguous()
+
+
+_calls, _compiled = [], []  # torch_reference's calls on a GPU, and _flex_attention under torch.compile
+
+
+def _by_flex_attention(Q, K, V, BLOCK_OFFSETS, BLOCK_INDICES):
+    """_flex_attention on this task's buffers, compiled at the first call."""
+    import torch
+    if not _compiled:
+        os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', '/tmp/torchinductor')
+        _compiled.append(torch.compile(_flex_attention, fullgraph=True))
+    return _compiled[0](*(x.transpose(0, 1)[None] for x in (Q, K, V)), BLOCK_OFFSETS, BLOCK_INDICES)
+
+
+def torch_reference(Q, K, V, BLOCK_OFFSETS, BLOCK_INDICES, O):
+    """The timing baseline and a cross-check. Compiling holds the GPU for 14 to 24 s, so only a request that times this
+    function (task_worker.TIME_BASELINE_ENV) does it, and not at the first call, which may be the cross-check of a
+    wrong kernel: the timer's untimed calls come first and make the second."""
+    form = _by_query_block
+    if Q.is_cuda and os.environ.get('TIRX_TIME_BASELINE') == '1':
+        if _calls:
+            form = _by_flex_attention
+        _calls.append(1)
+    return {'O': form(Q, K, V, BLOCK_OFFSETS, BLOCK_INDICES)}

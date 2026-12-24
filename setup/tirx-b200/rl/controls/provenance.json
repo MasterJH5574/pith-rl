@@ -170,12 +170,12 @@
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "block_sparse_attention": {
-    "sha256": "272a27208bd8327dc427244217b1f73b034964078ad329f141dd42adea484484",
-    "source": "rl/controls/gqa_varlen_prefill.py (FlashAttention-4 port of tirx_kernels) over lists of key blocks: one CTA per (128 rows, head), two listed blocks of 64 keys per 128-key step, a per-key mask for an odd list and the partial last block",
+    "sha256": "9f6ebed895a8d1b399f98d289e77fe7cc6d789b2d177d855d1ad1d43588d2744",
+    "source": "rl/controls/gqa_varlen_prefill.py (FlashAttention-4 port of tirx_kernels) over lists of key blocks: one CTA per (128 rows, head), two listed blocks of 64 keys per 128-key step, a per-key mask for an odd list and the partial last block; the next S and the last P V run while the softmax works",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "block_sparse_attention_t16380_h4_d128": {
-    "sha256": "daf5a590582bdfa3703550eed89d4dc01d86b2f08a93988c8ccc62d61825d34e",
+    "sha256": "5a579f4705f049606916649d0bf71c14a7afe704acc739d02601b9661cce74cf",
     "source": "rl/controls/block_sparse_attention.py with this shape's constants",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }

@@ -422,24 +422,28 @@ until synccheck and racecheck run on its lists and its first 20 rollouts are in.
 - The oracle is `attention_oracle.attend` over the listed tokens, with its tolerance unchanged (n = listed tokens).
   FP32 in PyTorch uses 10 to 22% of the bound, the control 15 to 32%. Seed 0's nine references take 24 s with 2 threads.
 - The control is `gqa_varlen_prefill`'s (TMA, BF16 tcgen05) over lists: one CTA per query block and head, two listed
-  blocks per 128-key step. It passes NumSim on every case; nine changes of it (neighbouring block, last odd block
-  skipped or read twice, missing tokens unmasked, contiguous blocks, next list, fixed length, next head, maximum from 0)
-  fail the visible case. With the public lists and 4 CPUs of a GPU node, synccheck takes 112 s and racecheck 174 s; the
-  production gate took 225 s of its 600.
-- FlashInfer v0.6.18 has the operation as `bsa_attn_sm100_blk128_fwd` (key blocks of 128, a padded table per head) and
-  `bsa_attn_sm100_blk64` (query blocks of 64). The kernel library's three block-sparse kernels follow the same shapes:
-  the closest (vsa, blk64) has this layout and 64-token key blocks, but 64-row query blocks and one length for all
-  lists. None has 128 rows by 64 tokens with offsets, a partial last block and empty lists; a port has to change these.
-- Calibration (5501454.357 and .358; nine correct requests each, and the kernel that skips the odd last block rejected on
-  the GPU): control 87.6 us (spread 0.3%), PyTorch 36.6 ms (17%). The matrix products of the timed lists are 25.0 GFLOP,
-  11 us at the 2243 TFLOP/s of `tcgen05` in BF16, so the control runs at 13% of that; `gqa_causal_prefill`'s is as far.
-- PyTorch's time is no measure of the GPU: `torch_reference` loops over the query blocks in Python and waits for the
-  GPU once in each of them.
-- The second shape, `t16380_h4_d128` (`block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1`), is for evaluation:
-  no training row names a second shape. 16380 tokens, 4 heads, and timed lists of very different lengths: 8 of 64
-  blocks, 24 of 16 to 32 and 96 of 1 to 4, at random places (1317 blocks, 4% of all pairs). 8 of the 128 query
-  blocks hold 39% of the work, so how the lists are spread over the GPU can set the time. Control 120.1 us (spread
-  0.2%), PyTorch 75.8 ms (22%); 22.1 GFLOP, 10 us at that rate, and 18 us for a list of 64 blocks on one SM.
+  blocks per 128-key step; the next step's scores and the last step's P.V run while the softmax works. It passes NumSim
+  on every case; nine changes of its first version (neighbouring block, last odd block skipped or read twice, missing
+  tokens unmasked, contiguous blocks, next list, fixed length, next head, maximum from 0) fail the visible case. The
+  production gate took 233 s of its 600 with 4 CPUs, 200 s for the second shape.
+- FlashInfer's 64-token kernel up to v0.7.7 writes zeros for a list of one block when its scores are below about -90
+  (fixed in v0.7.8), which the second shape's timed case shows. FlashInfer v0.6.18 has the operation as
+  `bsa_attn_sm100_blk128_fwd` (key blocks of 128, a padded table per head) and `bsa_attn_sm100_blk64` (query blocks of
+  64). The kernel library's three block-sparse kernels follow the same shapes: the closest (vsa, blk64) has this layout
+  and 64-token key blocks, but 64-row query blocks and one length for all lists. None has 128 rows by 64 tokens with
+  offsets, a partial last block and empty lists; a port has to change these.
+- Calibration: PENDING. One request each gave 61.2 us and, for the second shape, 75.0 us. The matrix products of the
+  timed lists are 25.0 GFLOP, 11 us at the 2243 TFLOP/s of `tcgen05` in BF16; reading Q, K and V and writing O takes
+  about 29 us.
+- The PyTorch form is FlexAttention with the lists as its block mask, compiled as a whole: three kernels and no wait for
+  the GPU. It took 0.14 ms on the judge, and 0.17 ms for the second shape; the best form that is not compiled as a whole
+  took 1.9 ms, most of it between kernels. Compiling takes 14 to 24 s, so only a request that times PyTorch does it,
+  from its second call on. A cross-check loops over the query blocks in FP32.
+- The second shape, `t16380_h4_d128` (`block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1`), is for evaluation: no
+  training row names a second shape. 16380 tokens, 4 heads, and timed lists of very different lengths: 8 of 64 blocks,
+  24 of 16 to 32 and 96 of 1 to 4, at random places (1317 blocks, 4% of all pairs). 8 of the 128 query blocks hold 39%
+  of the work, so how the lists are spread over the GPU can set the time. 22.1 GFLOP, 10 us at that rate, 26 us of
+  memory traffic, and 18 us for a list of 64 blocks on one SM.
 
 ## 1. Task specifications and promotion (CPU)
 

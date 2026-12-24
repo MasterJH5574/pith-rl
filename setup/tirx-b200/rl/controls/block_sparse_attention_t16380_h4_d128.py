@@ -4,6 +4,9 @@ rl/controls/gqa_varlen_prefill.py's instruction sequence (its source is the Flas
 over lists of key blocks: one CTA per (query block, head). A step takes the next two blocks of 64 keys on the list
 into one 128-key tile, each half of a row by its own TMA load. An odd list ends with its last block twice, the second
 time masked. Keys past the last token are masked, and rows past it are not written. An empty list writes zeros.
+
+S is free again as soon as it is read, so P V of the last tile and S of the next one run while the softmax works.
+The softmax keeps PARTS partial maxima and sums, and masks only the tiles that lack keys.
 Shape t16380_h4_d128: 16380 tokens, 4 heads.
 """
 import tirx_kernels.tirx_lite as txl
@@ -15,8 +18,10 @@ CAP = 2048
 KB = 64
 QN = (T + 127) // 128
 BLOCK = 128
+PARTS = 8
 THREADS = 192
-STAGES = 2
+K_STAGES = 2
+V_STAGES = 3
 TILE_BYTES = 32768
 SCALE_LOG2 = 0.12751743074101903
 NEG_INF = -3.0e38
@@ -40,10 +45,12 @@ def wait(bar, phase):
 
 
 def issue_qk(it, tmem, q_desc, k_desc, k_tile, bars):
-    """S = Q K^T for key tile `it` (8 MMAs of K = 16), then release its K stage."""
-    k_full, k_empty, _, _, s_full, _, _ = bars
-    stage = it % STAGES
-    wait(k_full.ptr_to([stage]), (it // STAGES) & 1)
+    """S = Q K^T for key tile `it` (8 MMAs of K = 16) once S of the tile before is read, then release its K stage."""
+    k_full, k_empty, _, _, s_full, s_empty, _, _ = bars
+    stage = it % K_STAGES
+    wait(k_full.ptr_to([stage]), (it // K_STAGES) & 1)
+    with txl.if_(it > 0), txl.then_():
+        wait(s_empty.ptr_to([0]), (it - 1) & 1)
     txl.ptx.tcgen05.fence__after_thread_sync()
     k_desc.init(k_tile[stage].ptr_to(0, 0), ldo=1024, sdo=64, swizzle=3)
     for ki in range(D // 16):
@@ -56,11 +63,11 @@ def issue_qk(it, tmem, q_desc, k_desc, k_tile, bars):
 
 def issue_pv(it, tmem, v_desc, v_tile, bars):
     """O += P V for key tile `it` once its P is in tensor memory, then release its V stage."""
-    _, _, v_full, v_empty, _, p_full, o_done = bars
-    stage = it % STAGES
+    _, _, v_full, v_empty, _, _, p_full, o_done = bars
+    stage = it % V_STAGES
     wait(p_full.ptr_to([0]), it & 1)
+    wait(v_full.ptr_to([stage]), (it // V_STAGES) & 1)
     txl.ptx.tcgen05.fence__after_thread_sync()
-    wait(v_full.ptr_to([stage]), (it // STAGES) & 1)
     # MN-major V: 64-wide N halves 16 KiB apart (LBO), 8-key groups 1 KiB (SBO); a K step of 16
     # keys is 16 rows of 128 B (+128 in 16-byte units).
     v_desc.init(v_tile[stage].ptr_to(0, 0), ldo=1024, sdo=64, swizzle=3)
@@ -107,14 +114,15 @@ def block_sparse_attention(Q: txl.Tensor((T, H, D), "bfloat16"), K: txl.Tensor((
 
     smem = txl.smem_pool()
     q_tile = smem.alloc((BLOCK, D), "bfloat16", swizzle=txl.SwizzleMode.SWIZZLE_128B_ATOM, align=1024)
-    k_tile = smem.alloc((STAGES, BLOCK, D), "bfloat16", swizzle=txl.SwizzleMode.SWIZZLE_128B_ATOM, align=1024)
-    v_tile = smem.alloc((STAGES, BLOCK, D), "bfloat16", swizzle=txl.SwizzleMode.SWIZZLE_128B_ATOM, align=1024)
+    k_tile = smem.alloc((K_STAGES, BLOCK, D), "bfloat16", swizzle=txl.SwizzleMode.SWIZZLE_128B_ATOM, align=1024)
+    v_tile = smem.alloc((V_STAGES, BLOCK, D), "bfloat16", swizzle=txl.SwizzleMode.SWIZZLE_128B_ATOM, align=1024)
     q_full = smem.alloc((1,), "uint64", align=8)
-    k_full = smem.alloc((STAGES,), "uint64", align=8)
-    v_full = smem.alloc((STAGES,), "uint64", align=8)
-    k_empty = smem.alloc((STAGES,), "uint64", align=8)
-    v_empty = smem.alloc((STAGES,), "uint64", align=8)
+    k_full = smem.alloc((K_STAGES,), "uint64", align=8)
+    v_full = smem.alloc((V_STAGES,), "uint64", align=8)
+    k_empty = smem.alloc((K_STAGES,), "uint64", align=8)
+    v_empty = smem.alloc((V_STAGES,), "uint64", align=8)
     s_full = smem.alloc((1,), "uint64", align=8)
+    s_empty = smem.alloc((1,), "uint64", align=8)
     p_full = smem.alloc((1,), "uint64", align=8)
     o_done = smem.alloc((1,), "uint64", align=8)
     tmem_slot = smem.alloc((1,), "uint32", align=4)
@@ -123,14 +131,12 @@ def block_sparse_attention(Q: txl.Tensor((T, H, D), "bfloat16"), K: txl.Tensor((
     with txl.if_(warp == 1), txl.then_():
         with txl.if_(lane == 0), txl.then_():
             txl.ptx.mbarrier.init.shared.b64(q_full.ptr_to([0]), txl.uint32(1))
-            with txl.unroll(0, STAGES) as s:
-                txl.ptx.mbarrier.init.shared.b64(k_full.ptr_to([s]), txl.uint32(1))
-                txl.ptx.mbarrier.init.shared.b64(v_full.ptr_to([s]), txl.uint32(1))
-                txl.ptx.mbarrier.init.shared.b64(k_empty.ptr_to([s]), txl.uint32(1))
-                txl.ptx.mbarrier.init.shared.b64(v_empty.ptr_to([s]), txl.uint32(1))
-            txl.ptx.mbarrier.init.shared.b64(s_full.ptr_to([0]), txl.uint32(1))
+            for stages, bars in ((K_STAGES, (k_full, k_empty)), (V_STAGES, (v_full, v_empty)), (1, (s_full, o_done))):
+                for stage in range(stages):
+                    for bar in bars:
+                        txl.ptx.mbarrier.init.shared.b64(bar.ptr_to([stage]), txl.uint32(1))
+            txl.ptx.mbarrier.init.shared.b64(s_empty.ptr_to([0]), txl.uint32(128))
             txl.ptx.mbarrier.init.shared.b64(p_full.ptr_to([0]), txl.uint32(128))
-            txl.ptx.mbarrier.init.shared.b64(o_done.ptr_to([0]), txl.uint32(1))
             txl.ptx.fence.mbarrier_init.release.cluster()
         txl.ptx["tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32"](
             txl.address_of(tmem_slot[0]), txl.uint32(TMEM_COLS))
@@ -142,33 +148,26 @@ def block_sparse_attention(Q: txl.Tensor((T, H, D), "bfloat16"), K: txl.Tensor((
     txl.ptx.ld.shared.u32(tmem, tmem_slot.ptr_to([0]))
 
     with txl.if_(warp == 0), txl.then_():
-        # Producer: Q once, then K and V of each step through two-stage rings.
+        # Producer: Q once, then K and V of each step through their rings.
         with txl.if_(txl.And(lane == 0, steps > 0)), txl.then_():
             txl.ptx.mbarrier.arrive.expect_tx.shared.b64(q_full.ptr_to([0]), txl.uint32(TILE_BYTES))
             txl.ptx[TMA_LOAD](q_tile.ptr_to(0, 0), txl.address_of(q_map), txl.int32(0), txl.cast(q0, "int32"),
                               txl.cast(head * 2, "int32"), q_full.ptr_to([0]))
             with txl.serial(steps) as it:
-                stage = it % STAGES
-                phase = ((it // STAGES) & 1) ^ 1
                 rows = [txl.local_scalar("int32", init=listed(it, slot) * KB) for slot in range(2)]
-
-                def load(tile, tensor_map, full):
+                for stages, tile, tensor_map, full, empty in ((K_STAGES, k_tile, k_map, k_full, k_empty),
+                                                              (V_STAGES, v_tile, v_map, v_full, v_empty)):
+                    stage = it % stages
+                    wait(empty.ptr_to([stage]), ((it // stages) & 1) ^ 1)
+                    txl.ptx.mbarrier.arrive.expect_tx.shared.b64(full.ptr_to([stage]), txl.uint32(TILE_BYTES))
                     for slot in range(2):
                         for half in range(2):
                             txl.ptx[TMA_LOAD](tile[stage].ptr_to(slot * KB, half * 64), txl.address_of(tensor_map),
                                               txl.int32(0), rows[slot], txl.cast(head * 2 + half, "int32"),
                                               full.ptr_to([stage]))
 
-                wait(k_empty.ptr_to([stage]), phase)
-                txl.ptx.mbarrier.arrive.expect_tx.shared.b64(k_full.ptr_to([stage]), txl.uint32(TILE_BYTES))
-                load(k_tile, k_map, k_full)
-                wait(v_empty.ptr_to([stage]), phase)
-                txl.ptx.mbarrier.arrive.expect_tx.shared.b64(v_full.ptr_to([stage]), txl.uint32(TILE_BYTES))
-                load(v_tile, v_map, v_full)
-
     with txl.if_(warp == 1), txl.then_():
-        # MMA issuer: S = Q K^T for a tile once the previous tile's P is in tensor memory, and
-        # O += P V for that previous tile first.
+        # MMA issuer: S of a tile as soon as the softmax has read the one before, then O += P V of that one.
         with txl.if_(txl.And(lane == 0, steps > 0)), txl.then_():
             q_desc = txl.SmemDescriptor()
             k_desc = txl.SmemDescriptor()
@@ -179,11 +178,11 @@ def block_sparse_attention(Q: txl.Tensor((T, H, D), "bfloat16"), K: txl.Tensor((
 
             wait(q_full.ptr_to([0]), 0)
             txl.ptx.tcgen05.fence__after_thread_sync()
-            bars = (k_full, k_empty, v_full, v_empty, s_full, p_full, o_done)
+            bars = (k_full, k_empty, v_full, v_empty, s_full, s_empty, p_full, o_done)
             issue_qk(0, tmem, q_desc, k_desc, k_tile, bars)
             with txl.serial(steps - 1) as i:
-                issue_pv(i, tmem, v_desc, v_tile, bars)
                 issue_qk(i + 1, tmem, q_desc, k_desc, k_tile, bars)
+                issue_pv(i, tmem, v_desc, v_tile, bars)
             issue_pv(steps - 1, tmem, v_desc, v_tile, bars)
 
     with txl.if_(warp >= 2), txl.then_():
@@ -193,10 +192,19 @@ def block_sparse_attention(Q: txl.Tensor((T, H, D), "bfloat16"), K: txl.Tensor((
         lanes = txl.shift_left(txl.cast(quadrant * 32, "uint32"), txl.uint32(16))
         x = txl.alloc_local((BLOCK,), "float32")
         packed = txl.alloc_local((BLOCK // 2,), "uint32")
-        o = txl.alloc_local((32,), "float32")
+        o = txl.alloc_local((D,), "float32")
         ob = txl.alloc_local((16,), "uint32")
         m = txl.local_scalar("float32")
         m_new = txl.local_scalar("float32")
+        part = txl.alloc_local((PARTS,), "float32")
+
+        def join(combine):
+            """The PARTS partial results as one."""
+            parts = [part[j] for j in range(PARTS)]
+            while len(parts) > 1:
+                parts = [combine(a, b) for a, b in zip(parts[::2], parts[1::2])]
+            return parts[0]
+
         alpha = txl.local_scalar("float32")
         total = txl.local_scalar("float32")
         txl.assign(m, txl.float32(NEG_INF))
@@ -211,33 +219,40 @@ def block_sparse_attention(Q: txl.Tensor((T, H, D), "bfloat16"), K: txl.Tensor((
                 txl.ptx[LD32](*[x[c * 32 + j] for j in range(32)],
                               tmem + lanes + txl.cast(S_COL + c * 32, "uint32"))
             txl.ptx.tcgen05.wait__ld.sync.aligned()
-            txl.assign(m_new, m)
-            with txl.unroll(0, BLOCK) as j:
-                txl.assign(x[j], txl.Select(j % KB < txl.Select(j < KB, keys[0], keys[1]), x[j] * txl.float32(SCALE_LOG2),
-                                            txl.float32(NEG_INF)))
-                txl.assign(m_new, txl.max(m_new, x[j]))
+            txl.ptx.tcgen05.fence__before_thread_sync()
+            txl.ptx.mbarrier.arrive.shared.b64(s_empty.ptr_to([0]), txl.uint32(1))
+            with txl.if_(txl.min(keys[0], keys[1]) < KB), txl.then_():
+                with txl.unroll(0, BLOCK) as j:
+                    txl.assign(x[j], txl.Select(j % KB < txl.Select(j < KB, keys[0], keys[1]), x[j],
+                                                    txl.float32(NEG_INF)))
+            for j in range(BLOCK):
+                txl.assign(part[j % PARTS], x[j] if j < PARTS else txl.max(part[j % PARTS], x[j]))
+            txl.assign(m_new, txl.max(m, join(txl.max) * txl.float32(SCALE_LOG2)))
             txl.ptx.ex2.approx.ftz.f32(alpha, m - m_new)
             txl.assign(m, m_new)
-            txl.assign(total, total * alpha)
-            with txl.unroll(0, BLOCK) as j:
-                txl.ptx.ex2.approx.ftz.f32(x[j], x[j] - m_new)
-                txl.assign(total, total + x[j])
+            for j in range(BLOCK):
+                txl.ptx.fma.rn.f32(x[j], x[j], txl.float32(SCALE_LOG2), -m)
+                txl.ptx.ex2.approx.ftz.f32(x[j], x[j])
+                txl.assign(part[j % PARTS], x[j] if j < PARTS else part[j % PARTS] + x[j])
+            txl.assign(total, total * alpha + join(lambda a, b: a + b))
             with txl.unroll(0, BLOCK // 2) as j:
                 txl.ptx.cvt.rn.bf16x2.f32(packed[j], x[2 * j + 1], x[2 * j])
-            # The previous P.V must be done before P is overwritten and O rescaled.
+            # The previous P V must be done before P is overwritten and O rescaled.
             with txl.if_(it > 0), txl.then_():
                 wait(o_done.ptr_to([0]), (it - 1) & 1)
                 txl.ptx.tcgen05.fence__after_thread_sync()
-                with txl.serial(D // 32) as c:
-                    txl.ptx[LD32](*[o[j] for j in range(32)], tmem + lanes + txl.cast(O_COL + c * 32, "uint32"))
-                    txl.ptx.tcgen05.wait__ld.sync.aligned()
-                    with txl.unroll(0, 32) as j:
-                        txl.assign(o[j], o[j] * alpha)
-                    txl.ptx[ST16](tmem + lanes + txl.cast(O_COL + c * 32, "uint32"), *[o[j] for j in range(16)])
-                    txl.ptx[ST16](tmem + lanes + txl.cast(O_COL + c * 32 + 16, "uint32"),
-                                  *[o[16 + j] for j in range(16)])
+                with txl.unroll(0, D // 32) as c:
+                    txl.ptx[LD32](*[o[c * 32 + j] for j in range(32)],
+                                  tmem + lanes + txl.cast(O_COL + c * 32, "uint32"))
+                txl.ptx.tcgen05.wait__ld.sync.aligned()
+                with txl.unroll(0, D) as j:
+                    txl.assign(o[j], o[j] * alpha)
+                with txl.unroll(0, D // 16) as c:
+                    txl.ptx[ST16](tmem + lanes + txl.cast(O_COL + c * 16, "uint32"),
+                                  *[o[c * 16 + j] for j in range(16)])
             with txl.unroll(0, BLOCK // 32) as c:
-                txl.ptx[ST16](tmem + lanes + txl.cast(P_COL + c * 16, "uint32"), *[packed[c * 16 + j] for j in range(16)])
+                txl.ptx[ST16](tmem + lanes + txl.cast(P_COL + c * 16, "uint32"),
+                              *[packed[c * 16 + j] for j in range(16)])
             txl.ptx.tcgen05.wait__st.sync.aligned()
             txl.ptx.tcgen05.fence__before_thread_sync()
             txl.ptx.mbarrier.arrive.shared.b64(p_full.ptr_to([0]), txl.uint32(1))
