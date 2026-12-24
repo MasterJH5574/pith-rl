@@ -57,6 +57,15 @@ IFS=, read -r slots0 slots1 <<< "${TIRX_SANDBOX_SLOTS:-0,24}"
 [[ $slots0,$slots1 =~ ^[0-9]+,[0-9]+$ ]] && (( 10#$slots0 + 10#$slots1 > 0 )) || {
   echo "TIRX_SANDBOX_SLOTS must be <node 0 slots>,<node 1 slots>, not both 0" >&2; exit 2; }
 export TIRX_SANDBOX_SLOTS="$slots0,$slots1"
+# W&B (TIRX_WANDB_NAME, wandb_args.sh) logs in with the key it finds in the account's netrc. Node 0 checks that
+# login with the server before any GPU work rather than fail at the first log.
+if [[ -n ${TIRX_WANDB_NAME:-} && ${TIRX_WANDB_OFFLINE:-0} == 0 ]]; then
+  export NETRC=${NETRC:-$HOME/.netrc}
+  if [[ $node == 0 ]]; then
+    "$VENV/bin/python" setup/tirx-b200/rl/wandb_login_check.py "${TIRX_WANDB_HOST:-https://api.forge.coreweave.com}" || {
+      echo 'W&B login failed; fix the credentials or set TIRX_WANDB_OFFLINE=1' >&2; exit 2; }
+  fi
+fi
 
 if [[ $node != 0 ]]; then
   exec > "$TIRX_RL_OUTPUT/worker-node$node.log" 2>&1

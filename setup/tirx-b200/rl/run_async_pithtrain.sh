@@ -38,6 +38,7 @@
 # TIRX_PROMPT_DATA (default
 # setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates the active tasks), TIRX_CHECKPOINT_ROOT,
 # TIRX_RESUME (0 or 1, requires TIRX_CHECKPOINT_ROOT).
+# W&B: TIRX_WANDB_NAME / TIRX_WANDB_OFFLINE (wandb_args.sh; off without a name).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 : "${TIRX_RL_OUTPUT:?Provide a new persistent experiment directory}"
@@ -63,6 +64,7 @@ if [[ -n ${TIRX_CHECKPOINT_ROOT:-} ]]; then
 elif [[ ${TIRX_RESUME:-0} != 0 ]]; then
   echo 'TIRX_RESUME needs the durable TIRX_CHECKPOINT_ROOT' >&2; exit 2
 fi
+source setup/tirx-b200/rl/wandb_args.sh
 correction_args=(--use-tis
   --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
   --custom-config-path examples/train_infer_mismatch_helper/mis.yaml)
@@ -85,4 +87,4 @@ exec python setup/tirx-b200/rl/one_step_driver.py "${rollout_args[@]}" \
   --custom-pithtrain-before-optimizer-step-hook-path examples.tirx_agent.one_step.guard_optimizer_step_pithtrain \
   --log-probs-chunk-size 128 \
   --eval-config setup/tirx-b200/rl/weight-sync-eval.json --eval-interval "$steps" --skip-eval-before-train \
-  "$@"
+  "${wandb_args[@]}" "$@"

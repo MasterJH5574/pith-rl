@@ -91,6 +91,12 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       mounts+=(--mount "$path:$path:none:bind,ro,x-create=$kind")
     done
   fi
+  # The W&B credentials file (wandb_args.sh), read-only at the same path; its key never enters the
+  # command line or the environment.
+  if [[ -n ${NETRC:-} ]]; then
+    [[ -f $NETRC ]] || { echo "NETRC ($NETRC) is not a file" >&2; exit 1; }
+    mounts+=(--mount "$NETRC:$NETRC:none:bind,ro,x-create=file")
+  fi
   # Extra read-only directories at the same path, comma-separated: the PithTrain arm's venv runs
   # its uv-managed interpreter from the host home.
   if [[ -n ${TIRX_EXTRA_RO_MOUNTS:-} ]]; then
@@ -118,7 +124,8 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       TIRX_DIAGNOSTIC_COMPACTION_TRIGGER TIRX_DIAGNOSTIC_TOKEN_BUDGET TIRX_DIAGNOSTIC_MAX_TURNS \
       TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_RAY_TEMP TIRX_REPLAY_CP \
       TIRX_RUN_SCRIPT TIRX_ASYNC_STEPS TIRX_GROUPS_IN_FLIGHT TIRX_SAVE_EVERY TIRX_PROMPT_DATA \
-      TIRX_CHECKPOINT_ROOT TIRX_RESUME TIRX_PITHTRAIN_RECOMPUTE; do
+      TIRX_CHECKPOINT_ROOT TIRX_RESUME TIRX_PITHTRAIN_RECOMPUTE \
+      TIRX_WANDB_NAME TIRX_WANDB_OFFLINE TIRX_WANDB_HOST NETRC; do
     if [[ -v $name ]]; then environment+=(--env "$name=${!name}"); fi
   done
   if [[ -v TIRX_RUNTIME_PROBE_OUTPUT ]]; then

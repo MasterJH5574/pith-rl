@@ -60,7 +60,8 @@ def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None,
 def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, steps=None,
                       save_every=None, prompt_data=None, groups=1, sandbox_slots=None,
                       checkpoint_root=None, resume=False, rl_config=None,
-                      checkout='pith-rl/tirx-rl-pithtrain', executor=None):
+                      checkout='pith-rl/tirx-rl-pithtrain', executor=None, wandb_name=None,
+                      pithtrain_src=None):
     """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates
     with `groups` groups in flight (each step trains on all of them), checkpointing to the durable
     `checkpoint_root` and, with `resume`, continuing from its committed checkpoint. `checkout` is the
@@ -89,8 +90,12 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
             environment += f'TIRX_RL_CONFIG={shlex.quote(rl_config)} '
         if executor is not None:
             environment += f'TIRX_SOURCE_EXECUTOR={shlex.quote(executor)} '
+        if wandb_name is not None:
+            environment += f'TIRX_WANDB_NAME={shlex.quote(wandb_name)} '
     else:
         script, name, minutes, environment = 'cluster_one_step_pithtrain.sh', 'tirx-one-step-pithtrain', 480, ''
+    if pithtrain_src is not None:
+        environment += f'TIRX_PITHTRAIN_SRC={shlex.quote(pithtrain_src)} '
     # Each node's --mem of its 1,575 GB: the engine's step leaves room for the sandboxes, and the trainer's has
     # its node to itself unless sandboxes go there too, a second group's by default (cluster_one_step_pithtrain.sh).
     slots = sandbox_slots or ('24,24' if groups > 1 else '0,24')
@@ -146,6 +151,9 @@ def main():
                         '(default 0,24 with one group, 24,24 with two)')
     parser.add_argument('--checkpoint-root', help='async-pithtrain: durable checkpoint directory on shared '
                         'storage (absolute); each save commits there and then deletes the previous one')
+    parser.add_argument('--wandb-name', help='async-pithtrain: log to W&B as this run (wandb_args.sh; default: no W&B)')
+    parser.add_argument('--pithtrain-src', help='PithTrain modes: absolute path of the PithTrain source to train with '
+                        '(default: the checkout the venv was built from)')
     parser.add_argument('--resume', action='store_true', help='async-pithtrain: continue from the checkpoint '
                         'committed under --checkpoint-root (or start from --pithtrain-load if none is yet)')
     parser.add_argument('--verified-holder-step', action='append', default=[],
@@ -172,10 +180,12 @@ def main():
     if pithtrain and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
         parser.error(f'{mode} requires --pithtrain-load and --nodes trainer,engines')
     if ((args.steps, args.save_every, args.prompt_data, args.groups_in_flight, args.sandbox_slots,
-         args.checkpoint_root, args.rl_config, args.executor) != (None,) * 8 or args.resume) \
+         args.checkpoint_root, args.rl_config, args.executor, args.wandb_name) != (None,) * 9 or args.resume) \
             and mode != 'async-pithtrain':
         parser.error('--steps, --save-every, --prompt-data, --groups-in-flight, --sandbox-slots, '
-                     '--checkpoint-root, --rl-config, --executor and --resume require async-pithtrain')
+                     '--checkpoint-root, --rl-config, --executor, --wandb-name and --resume require async-pithtrain')
+    if args.pithtrain_src is not None and not (pithtrain and args.pithtrain_src.startswith('/')):
+        parser.error('--pithtrain-src is an absolute path on the cluster, for the PithTrain modes')
     if args.executor is not None and not args.executor.startswith('/'):
         parser.error('--executor must be an absolute path on the cluster')
     if args.checkout.startswith('/') or '..' in args.checkout.split('/'):
@@ -339,7 +349,7 @@ def main():
                 command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
                     args.pithtrain_load, args.steps, args.save_every, args.prompt_data,
                     args.groups_in_flight or 1, args.sandbox_slots, args.checkpoint_root, args.resume,
-                    args.rl_config, args.checkout, args.executor)
+                    args.rl_config, args.checkout, args.executor, args.wandb_name, args.pithtrain_src)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:
