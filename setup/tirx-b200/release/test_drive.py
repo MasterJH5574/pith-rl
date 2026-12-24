@@ -25,8 +25,8 @@ R = Path(json.load(open(sys.argv[3]))['results']); rows = json.load(open(R.paren
 for r in rows: r['key'] = 'k'; r['state'] = 'passed' if list((R / r['name'] / 'k').glob('try-*.json')) else 'none'
 print(json.dumps(rows))
 '''
-PART = '''echo "== $3 on node step 1.$SLURM_STEP_ID now"; n=$3; trap 'echo cleaned > "$RELEASE_SPOOL/../cleaned-$n"; exit 143' TERM
-d=$RELEASE_SPOOL/$3/k; mkdir -p $d/try-01; echo row > $d/kept; source $(dirname $1)/act $3; echo evidence > $d/try-01/log; echo '{"ok": true}' > $d/try-01.json; echo $n/k/try-01.json >> $RELEASE_SPOOL/.runs/$RELEASE_RUN
+PART = '''echo "== $3 on node step 1.$SLURM_STEP_ID now"; n=$3; W=$RELEASE_SPOOL/.runs/$RELEASE_RUN; echo "1-$SLURM_STEP_ID began" >> $W; trap 'echo "1-$SLURM_STEP_ID cut" >> $W; echo cleaned > "$RELEASE_SPOOL/../cleaned-$n"; exit 143' TERM
+d=$RELEASE_SPOOL/$3/k; mkdir -p $d/try-01; echo row > $d/kept; source $(dirname $1)/act $3; echo evidence > $d/try-01/log; echo '{"ok": true}' > $d/try-01.json; echo "1-$SLURM_STEP_ID stored $n/k/try-01.json" >> $W
 '''
 
 
@@ -39,10 +39,10 @@ class Drive(unittest.TestCase):
         (r / 'site.json').write_text(json.dumps({'results': str(r / 'results')})); (r / 'act').write_text('')
         # layer.sh as it is, but for the image, which is there already
         text = (own / 'layer.sh').read_text(); at = text.index('drop_own "$O"; make_own "$O"'); start = text.index('read -r image path'); end = text.index('if [[ ${3:-} == clean')
-        (own / 'layer.sh').write_text(text[:start] + f'O={r}/layer\n' + text[end:at].replace('/tmp/pith-rl', f'{r}/tmp/pith-rl') + 'echo made\n'); (own / 'drive.py').write_text((HERE / 'drive.py').read_text().replace("'/tmp/pith-rl-relcheck-spool-'", f"'{r}/tmp/pith-rl-relcheck-spool-'").replace('COPY, END = 5 * 60, 3 * 60', 'COPY, END = 5, 5').replace('time.sleep(5)', 'time.sleep(.2)').replace('time.sleep(30)', 'time.sleep(.1)'))
+        (own / 'layer.sh').write_text(text[:start] + f'O={r}/layer\n' + text[end:at].replace('/tmp/pith-rl', f'{r}/tmp/pith-rl').replace('sleep 5', 'sleep .1') + 'echo made\n'); (own / 'drive.py').write_text((HERE / 'drive.py').read_text().replace("'/tmp/pith-rl-relcheck-spool-'", f"'{r}/tmp/pith-rl-relcheck-spool-'").replace('COPY, END = 5 * 60, 3 * 60', 'COPY, END = 5, 5').replace('time.sleep(5)', 'time.sleep(.2)').replace('time.sleep(30)', 'time.sleep(.1)'))
         (own / 'collect.py').write_text((HERE / 'collect.py').read_text().replace('tries=8', 'tries=2, wait=.1'))
-        (r / 'site.sh').write_text(f'SITE={r}/site.json; PYTHON={sys.executable}\nmake_own() {{ mkdir "$1"; }}\ndrop_own() {{ [[ ! -d $1 ]] || rm -r "$1"; }}\n'); (r / 'bin/srun').write_text(SRUN); (r / 'bin/srun').chmod(0o755)
-        for name, text in (('scancel', SCANCEL), ('squeue', '#!/bin/bash\n')): (r / 'bin' / name).write_text(text); (r / 'bin' / name).chmod(0o755)
+        (r / 'site.sh').write_text(f'SITE={r}/site.json; PYTHON={sys.executable}\nmake_own() {{ mkdir "$1" && touch "$1/OWNER"; }}\ndrop_own() {{ [[ ! -d $1 ]] || rm -r "$1"; }}\n'); (r / 'bin/srun').write_text(SRUN); (r / 'bin/srun').chmod(0o755)
+        for name, text in (('scancel', SCANCEL), ('squeue', '#!/bin/bash\ncat $STEPS/live 2>/dev/null || true\n')): (r / 'bin' / name).write_text(text); (r / 'bin' / name).chmod(0o755)
         self.logs_mode = 0o755; self.spool = r / f'tmp/pith-rl-relcheck-spool-{self.commit}'
 
     def rows(self, *rows):
@@ -50,7 +50,7 @@ class Drive(unittest.TestCase):
         (self.root / 'rows.json').write_text(json.dumps([{**base, **r} for r in rows]))
 
     def drive(self, *more, room='4:4', during=None):
-        env = {**os.environ, 'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'TMPDIR': str(self.root / 'tmp'), 'STEPS': str(self.root / 'steps'), 'ROOT': str(self.root)}
+        env = {**os.environ, 'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'TMPDIR': str(self.root / 'tmp'), 'STEPS': str(self.root / 'steps'), 'ROOT': str(self.root), 'QUIET_TRIES': '1'}
         p = subprocess.Popen([sys.executable, str(self.tree / 'setup/tirx-b200/release/drive.py'), str(self.root / 'site.sh'), str(self.tree), '--on', f'1:node:{room}', '--logs', str(self.logs()), '--keep-going', *more], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if during: during(p)
         out = p.communicate(timeout=60)[0]; self.assertEqual(out, ''); return p.returncode, max((self.root / 'tmp').glob('pith-rl-relcheck-drive-*/drive'), key=os.path.getmtime).read_text()
@@ -73,9 +73,9 @@ class Drive(unittest.TestCase):
 
     def test_a_waived_failure_stops_nothing_and_a_real_one_does(self):
         drive = self.tree / 'setup/tirx-b200/release/drive.py'; drive.write_text(drive.read_text().replace("action='store_true')\np.add_argument('--first'", "action='store_false')\np.add_argument('--first'"))  # drive() gives --keep-going: here it means the opposite
-        self.rows({'name': 'known'}, {'name': 'later', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != known ]] || exit 5\n')
+        self.rows({'name': 'known'}, {'name': 'later', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != known ]] || { echo "1-$SLURM_STEP_ID cut" >> $W; exit 5; }\n')
         code, log = self.drive(); assert code == 0 and 'waived known' in log and self.there() == ['later'], log
-        self.rows({'name': 'real'}, {'name': 'beside'}, {'name': 'last', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != real ]] || exit 1; sleep 2\n')
+        self.rows({'name': 'real'}, {'name': 'beside'}, {'name': 'last', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != real ]] || { echo "1-$SLURM_STEP_ID cut" >> $W; exit 1; }; sleep 2\n')
         code, log = self.drive(); assert code == 1 and 'FAILED 1 real' in log and 'start  last' not in log and self.there() == ['beside', 'later'], log
 
     def test_a_deadline_ends_what_runs_and_keeps_what_was_done(self):
@@ -116,6 +116,17 @@ class Drive(unittest.TestCase):
     def test_a_spool_that_is_gone_is_not_collected(self):
         self.rows({'name': 'a'}); (self.root / 'act').write_text(''); part = self.tree / 'setup/tirx-b200/release/part.sh'; part.write_text(part.read_text() + 'rm -r "$RELEASE_SPOOL"\n')
         code, log = self.drive(); assert self.runs('started') == 1 and self.runs('collected') == 0 and self.there() == [] and 'is gone' in log and code == 1, log
+
+    def test_a_result_that_the_node_could_not_store_leaves_the_run_open(self):
+        self.rows({'name': 'a'}, {'name': 'b'}); (self.root / 'act').write_text('[[ $1 != a ]] || exit 1\n')
+        code, log = self.drive(); assert code == 1 and self.there() == ['b'] and len(self.open_runs()) == 1 and 'ended and its result was not stored' in log, log
+
+    def test_checks_of_a_killed_driver_stop_the_next_run(self):
+        self.rows({'name': 'a'}); (self.root / 'steps/live').write_text('1.7 pith-rl/relcheck-truth\n1.8 pith-rl/relcheck-layer\n')
+        code, log = self.drive(); assert code == 1 and 'still on this node' in log and self.there() == [], log
+        (self.root / 'steps/live').unlink(); other = self.root / 'tmp/pith-rl-relcheck-spool-older'; (other / '.runs').mkdir(parents=True); (other / 'OWNER').touch(); (other / 'z/k').mkdir(parents=True); (other / 'z/k/try-01.json').write_text('{}')
+        (other / '.runs/old--node').write_text('1-5 began\n1-5 stored z/k/try-01.json\n'); code, log = self.drive()
+        assert code == 0 and self.there() == ['a', 'z'] and (self.root / 'results/z/k/try-01.json').is_file() and (self.root / 'results/_runs/old--node.collected.json').is_file() and not other.exists(), log
 
     def test_a_killed_driver_copies_and_says_so(self):
         self.rows({'name': 'a'}, {'name': 'long'}); (self.root / 'act').write_text('[[ $1 == a ]] || sleep 300\n')

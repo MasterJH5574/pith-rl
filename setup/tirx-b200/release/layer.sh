@@ -11,18 +11,26 @@ read -r image path < <("$PYTHON" -c 'import json,sys; s=json.load(open(sys.argv[
 O=$(layer_folder "$image")
 if [[ ${3:-} == clean ]]; then drop_own "$O"; ls -d /tmp/pith-rl-tirx-rootfs-$UID-$SLURM_JOB_ID 2>/dev/null; exit 0; fi
 spool=/tmp/pith-rl-relcheck-spool-$(cut -c1-12 .source-commit)
-collect() { [[ ! -d $spool ]] || { "$PYTHON" setup/tirx-b200/release/collect.py "$spool" "$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["results"])' "$SITE")" && drop_own "$spool"; }; }
+into() { "$PYTHON" setup/tirx-b200/release/collect.py "$1" "$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["results"])' "$SITE")" && drop_own "$1"; }
+quiet() {  # no check of any run is on this node; a step that just ended may be listed for some seconds
+  local live n; for n in $(seq ${QUIET_TRIES:-12}); do
+    live=$(squeue -h -s -w "${SLURMD_NODENAME:-$(hostname)}" -o '%i %j') || live='squeue failed pith-rl/relcheck-'
+    live=$(grep 'pith-rl/relcheck-' <<< "$live" | grep -vE 'relcheck-(layer|collect)$') || return 0
+    sleep 5; done
+  echo "a check of a run is still on this node, so nothing is collected: ${live:0:300}"; return 1; }
+collect() { local s; quiet || return 1; for s in /tmp/pith-rl-relcheck-spool-*; do [[ $s == "$spool" && -d $s || -O $s && -f $s/OWNER ]] || continue; into "$s" || [[ $s != "$spool" ]] || return 1; done; }  # of other commits too: a result belongs to its files
 sweep() {  # what a check left that was killed before it could clean up (part.sh): its sandboxes, then its folder
   local live d s; live=$(squeue -h -s -j "$SLURM_JOB_ID" -o %i) && [[ -n $live ]] || return 0; live=" $(sed 's/.*\.//' <<< "$live" | tr '\n' ' ') "
   for d in /tmp/pith-rl-relcheck-"$SLURM_JOB_ID"-*; do
     s=${d##*-}; [[ -O $d && $d == /tmp/pith-rl-relcheck-$SLURM_JOB_ID-$s && $s =~ ^[0-9]+$ && $live != *" $s "* ]] || continue
+    [[ -e $d/out/result.json ]] || for w in /tmp/pith-rl-relcheck-spool-*/.runs/*; do ! grep -qx "$SLURM_JOB_ID-$s began" "$w" || echo "$SLURM_JOB_ID-$s cut" >> "$w"; done
     for w in "$d/state" "$d/out"; do timeout 60 python3 setup/tirx-b200/rl/cancel_sandbox_steps.py --job "$SLURM_JOB_ID" --state-root "$w" > /dev/null; done
     drop_own "$d"; echo "cleaned up after killed step $s"
   done; }
 if [[ ${3:-} == collect ]]; then sweep; [[ -d $spool ]] || { echo "the results' folder $spool is gone"; exit 1; }; collect; exit; fi
 exec 8> "$O.lock"; flock 8
 sweep
-collect; [[ -d $spool ]] || make_own "$spool" || exit 1
+quiet || exit 1; collect; [[ -d $spool ]] || make_own "$spool" || exit 1
 [[ -z ${RELEASE_RUN:-} ]] || { mkdir -p "$spool/.runs" && : >> "$spool/.runs/$RELEASE_RUN"; } || exit 1   # collect.py marks this run as collected
 [[ -f $O/path && -f $(cat "$O/path") ]] && { echo "$(hostname) has it"; exit 0; }
 drop_own "$O"; make_own "$O" || exit 1; chmod 700 "$O"; unset SLURM_IMMEDIATE SLURM_OVERLAP

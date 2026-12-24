@@ -5,12 +5,14 @@
 # SITE.sh sets SITE (core.py's JSON), PYTHON, own-folder helpers (make_own, drop_own) and, for the judge phase, JUDGE_* .
 set -uo pipefail
 tree=$(readlink -f "$2") check=$3 base=${4:-}; R=$tree/setup/tirx-b200/release; cd "$tree" || exit 1; source "$1"
-[[ -w ${RELEASE_SPOOL:-} ]] || { echo "no folder for the results: ${RELEASE_SPOOL:-}"; exit 3; }
+[[ -w ${RELEASE_SPOOL:-} && -f $RELEASE_SPOOL/.runs/${RELEASE_RUN:-} ]] || { echo "no folder for the results: ${RELEASE_SPOOL:-}"; exit 3; }
 [[ ${SLURM_STEP_ID:-} =~ ^[0-9]+$ ]] || { echo "Run it with srun, as a numbered step"; exit 2; }
 L=/tmp/pith-rl-relcheck-$SLURM_JOB_ID-$SLURM_STEP_ID; make_own "$L" || exit 1; mkdir -p "$L"/{audit,out,state}
 unset SLURM_IMMEDIATE SLURM_OVERLAP
+ended=0  # a check that was cut before it gave an answer left no result; one that ended and could not be stored did, and then the run is not collected
 cleanup() {
   set +e; trap '' TERM INT; cd /
+  (( ended )) || [[ -e $L/out/result.json ]] || echo "$SLURM_JOB_ID-$SLURM_STEP_ID cut" >> "$RELEASE_SPOOL/.runs/$RELEASE_RUN"
   for w in "$L/state" "$L/out"; do timeout 60 python3 "$tree/setup/tirx-b200/rl/cancel_sandbox_steps.py" --job "$SLURM_JOB_ID" --state-root "$w" > /dev/null; done
   drop_own "$L"; [[ ! -e $L ]] || echo "LEFT $(hostname):$L"
 }
@@ -33,8 +35,8 @@ if (( JUDGE )); then   # SITE.sh: JUDGE_ENV, what the tunnel needs. RELEASE_DRY=
 fi
 env -i HOME="$HOME" USER="${USER:-}" PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "${slurm[@]}" "${fixed[@]}" "${judge[@]}" PYTHONPATH="$R/audit" \
   RELEASE_AUDIT_TREE="$tree" RELEASE_AUDIT_OUT="$L/audit" RELEASE_AUDIT_SITE="$AUDIT_SITE" RELEASE_OUT="$L/out" RELEASE_STATE="$L/state" RELEASE_IMAGE="$IMAGE" RELEASE_IMAGE_PATH="$IMAGE_PATH" RELEASE_ROOTFS="$rootfs" RELEASE_LAYER="$layer" \
-  RELEASE_ONLY="$ONLY" RELEASE_LANES="${RELEASE_LANES:-$LANES}" RELEASE_KEEP="$KEEP" RELEASE_SITE="$SITE" ${RELEASE_GATE_GB:+RELEASE_GATE_GB="$RELEASE_GATE_GB"} "${wrap[@]}" "${RUN[@]}" > "$L/log" 2>&1 < /dev/null; code=$?
+  RELEASE_ONLY="$ONLY" RELEASE_LANES="${RELEASE_LANES:-$LANES}" RELEASE_KEEP="$KEEP" RELEASE_SITE="$SITE" ${RELEASE_GATE_GB:+RELEASE_GATE_GB="$RELEASE_GATE_GB"} "${wrap[@]}" "${RUN[@]}" > "$L/log" 2>&1 < /dev/null; code=$?; ended=1
 tail -n 40 "$L/log" | cut -c1-1500
-(( JUDGE )) && [[ ${RELEASE_DRY:-0} == 1 ]] && { echo "== DRY $check exit $code (4: every kernel was built, nothing was sent or kept)"; exit $(( code != 4 )); }
+(( JUDGE )) && [[ ${RELEASE_DRY:-0} == 1 ]] && { ended=0; rm -f "$L/out/result.json"; echo "== DRY $check exit $code (4: every kernel was built, nothing was sent or kept)"; exit $(( code != 4 )); }
 "$PYTHON" "$R/step.py" after "$tree" "$SITE" "$check" "$L" ${base:+--base "$base"} --exit "$code" --seconds $(( $(date +%s) - began )); s=$?
 echo "== $check exit $s after $(( $(date +%s) - began )) s"; exit $s
