@@ -9,5 +9,8 @@
   ],
   "heldout": [],
   "retired": {"attention": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8"},
+  "training_hold": {
+    "moe_routing": "synccheck and racecheck run on zero logits, which cannot reach a race that the logits steer; until they run on data"
+  },
   "tasks": ["gemm", "silu_and_mul", "add_rmsnorm", "mxfp8_quantize", "nvfp4_quantize", "gdn_decode", "grouped_fp8_gemm", "gqa_window_attention", "gqa_causal_prefill", "gqa_prefill_d256", "paged_gqa_decode", "gemm_mlp", "fp8_blockwise_gemm", "gemm_swiglu", "gemv_decode", "grouped_gemm", "gdn_verify", "gdn_prefill", "kda_decode", "kda_prefill", "mxfp8_gemm", "nvfp4_gemm", "gqa_varlen_prefill", "mla_decode", "moe_routing", "top_k_top_p", "grouped_mxfp8_gemm", "rope_kv_append"]
 }

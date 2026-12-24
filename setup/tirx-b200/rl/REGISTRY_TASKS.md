@@ -330,10 +330,12 @@ partial tile not masked, pages assumed consecutive, no positional channels, the 
 NumSim with 78-99% of the output wrong.
 Production gate on fs-mbz-cpu-003, 4 CPUs, one run (5494337): 143 s.
 
-MoE routing (`moe_routing`, `moe_routing_fp32_b200_32768_256_g8_4_k8_v1`, December 23, `cpu_only`): DeepSeek-V3's
+MoE routing (`moe_routing`, `moe_routing_fp32_b200_32768_256_g8_4_k8_v1`, active December 24): DeepSeek-V3's
 MoE gate, 32768 tokens x 256 experts, 4 of 8 groups by the sum of their two largest scores, then 8 experts, FP32
-sigmoid weights that sum to 2.5. Step 4 does not apply; step 5 remains. The 32 MiB of logits put the reference well
-above launch overhead. Ids and FP32 weight bits share one int32 output, since a kernel writes one buffer.
+sigmoid weights that sum to 2.5. Step 4 does not apply. Calibration: nine correct requests
+(job 5494330, stopped at its time limit), median 78.3 µs, spread 0.33%, PyTorch 1.43 ms; the kernel that keeps three
+groups was rejected in a later step (5483315.2141, whose record names both). index.json holds the task back from the
+training rows (`training_hold`) until synccheck and racecheck run on data. Ids and FP32 weight bits share one int32 output, since a kernel writes one buffer.
 - Ids are exact, so no case lets rounding decide: scores that settle a choice are exact ties or 2^-16 apart, and
   tokens that break this are drawn again. Weights: 2^-16 relative. Torch FP32 uses at most 2.5% of it, the control
   under NumSim 14% (`small_probabilities`; 3.5% elsewhere).

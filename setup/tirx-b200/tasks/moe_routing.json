@@ -1,6 +1,6 @@
 {
   "name": "moe_routing",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Mixture-of-experts routing (DeepSeek-V3's gate): FP32 LOGITS [32768, 256] and BIAS [256]; per token the 4 best of 8 expert groups, their 8 best experts and the normalized sigmoid weights, in one int32 OUT [32768, 2, 8] (ids, FP32 weight bits).",
   "entry": "moe_routing",
   "parameters": ["LOGITS", "BIAS", "OUT"],

@@ -214,6 +214,17 @@
    "calibration_ms": 254.11,
    "calibration_requests": 9
   },
+  "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {
+   "baseline_ms": 1.426,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 1.412,
+   "p90_ms": 1.4316,
+   "min_ms": 1.412,
+   "max_ms": 1.4316,
+   "calibration_ms": 1.426,
+   "calibration_requests": 9
+  },
   "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": {
    "baseline_ms": 0.96269,
    "baseline_from": "all requests",

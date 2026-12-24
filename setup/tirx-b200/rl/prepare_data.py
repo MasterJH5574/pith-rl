@@ -2,7 +2,8 @@
 
 Writes one file per active registry task, and tasks.jsonl with all of their rows in registry order
 (GEMM, then attention) for a run of several groups: slime's data source takes one row per group in
-order, a new epoch after the last. CPU-only tasks and non-default shapes get files of their own
+order, a new epoch after the last. It leaves out the tasks that index.json holds back from training
+(training_hold), whose own files stay for rollouts. CPU-only tasks and non-default shapes get files of their own
 (shape_rows) but no tasks.jsonl rows: a run refuses them until they are active and calibrated.
 With --start-kernels, it writes instead one file per start-kernel variant (examples/tirx_agent/start_kernel.py,
 <variant>.jsonl) into data/t<turns>-c<context>-start/, and no tasks.jsonl."""
@@ -13,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from examples.tirx_agent import start_kernel
-from examples.tirx_agent.task_registry import task_ids, task_prompt, tasks
+from examples.tirx_agent.task_registry import task_ids, task_prompt, tasks, training_hold
 
 
 def rows(config):
@@ -22,6 +23,12 @@ def rows(config):
                                                     config['context_tokens']),
                               'metadata': {'task': task, 'task_id': task_id}}) + '\n'
             for task, task_id in task_ids().items()}
+
+
+def training_rows(config):
+    """tasks.jsonl: rows() without the tasks held back from training."""
+    hold = training_hold()
+    return ''.join(row for task, row in rows(config).items() if task not in hold)
 
 
 def shape_rows(config):
@@ -50,7 +57,7 @@ def write(config, directory):
     output = rows(config)
     for stem, row in {**output, **shape_rows(config)}.items():
         (directory / (stem + '.jsonl')).write_text(row)
-    (directory / 'tasks.jsonl').write_text(''.join(output.values()))
+    (directory / 'tasks.jsonl').write_text(training_rows(config))
 
 
 if __name__ == '__main__':

@@ -3,7 +3,9 @@
 ``tasks/index.json`` lists the tasks in dataset order, the trusted files every judge request
 carries, ``cpu_only_pending`` (what a CPU-only task still needs) and ``heldout``: the held-out
 evaluation split, whose tasks run with their sandbox masks and are never trained on. Every other
-task is in the training split and runs unmasked (:func:`split`, :func:`task_masks`). Each
+task is in the training split and runs unmasked (:func:`split`, :func:`task_masks`). ``training_hold``
+(optional) maps tasks of that split to the reason they are left out of tasks.jsonl for now; they run
+otherwise (:func:`training_hold`). Each
 ``tasks/<name>.json`` has:
 
 - ``name``, ``status``: ``active`` (runs today) or ``cpu_only`` (oracle, cases and prompt are in
@@ -220,6 +222,9 @@ def _registry():
     heldout = index.get('heldout')
     _check(isinstance(heldout, list) and len(heldout) == len(set(heldout))
            and set(heldout) <= set(index['tasks']), 'heldout must list registered tasks once each')
+    hold = index.get('training_hold', {})
+    _check(isinstance(hold, dict) and set(hold) <= set(index['tasks']) and all(hold.values()),
+           'training_hold must map registered tasks to a reason')
     tasks = {name: _load_task(name) for name in index['tasks']}
     listed = {path.stem for path in REGISTRY.glob('*.json')} - {'index'}
     _check(listed == set(tasks), f'task files {sorted(listed)} differ from index {index["tasks"]}')
@@ -240,6 +245,11 @@ def split(name):
     """The task's split: 'heldout' (index.json heldout: run masked, never trained on) or 'train'."""
     get_task(name)
     return 'heldout' if name in _registry()[0]['heldout'] else 'train'
+
+
+def training_hold():
+    """{task: why} of the tasks whose rows prepare_data leaves out of tasks.jsonl for now."""
+    return dict(_registry()[0].get('training_hold', {}))
 
 
 def tasks(status=None):
