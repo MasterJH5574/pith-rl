@@ -3,9 +3,10 @@ and a training run (cluster_one_step_pithtrain.sh), on the node whose process ru
 
 prepare() refuses the run unless the checkpoint is the verified one, the step's eight GPUs are idle, the executor's
 code and task image are the validated ones, every start kernel the run would answer from a stored grade has one
-(check_start_kernels), and each sandbox node has the memory. It then writes $TIRX_ENROOT_CONFIG: the validated
-executor with a node-local rootfs, the run's sandbox widths and the nodes its sandboxes go to. The environment is
-launch_env.sh's. Nothing is started here: no engine, no trainer, no sandbox, no judge request.
+(check_start_kernels), and each sandbox node has the memory. A training run also refuses rows it must not train on
+(check_training_rows). It then writes $TIRX_ENROOT_CONFIG: the validated executor with a node-local rootfs, a NumSim
+layer when it names none (numsim_layer), the run's sandbox widths and the nodes its sandboxes go to. The environment is
+launch_env.sh's. No engine, trainer, sandbox or judge request starts here.
 
 usage, for a rollout-only run on this node (TIRX_SANDBOX_SLOTS sandboxes): prepare_launch.py [slime args]
 """
@@ -19,7 +20,7 @@ import subprocess
 import sys
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[3])]
-from examples.tirx_agent import start_grade, start_kernel  # noqa: E402
+from examples.tirx_agent import start_grade, start_kernel, task_registry  # noqa: E402
 from localize_rootfs import cpu_model, localize  # noqa: E402
 import sandbox_memory  # noqa: E402
 import sandbox_widths  # noqa: E402
@@ -64,15 +65,40 @@ def prompt_data(arguments, environ):
     return values[-1] if values else environ.get('TIRX_PROMPT_DATA') or PROMPT_DATA
 
 
-def start_variants(path):
-    """The start-kernel variants the rows of a --prompt-data file name, in order (slime's path@[start:end] too)."""
+def prompt_rows(path):
+    """The rows of a --prompt-data file (slime's path@[start:end] too)."""
     path, first, last = re.fullmatch(r'(.*?)(?:@\[(-?\d*):(-?\d*)\])?', path).groups()
     if not path.endswith('.jsonl'):
-        raise RuntimeError(f'Cannot read the start kernels of {path}: "start_kernel_pregraded" needs .jsonl prompt data')
+        raise RuntimeError(f'Cannot read the tasks of {path}: the launch checks need .jsonl prompt data')
     rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
-    rows = rows[int(first) if first else None:int(last) if last else None]
-    found = (start_kernel.for_row(row.get('metadata') or {}) for row in rows)
+    return rows[int(first) if first else None:int(last) if last else None]
+
+
+def start_variants(path):
+    """The start-kernel variants the rows of a --prompt-data file name, in order."""
+    found = (start_kernel.for_row(row.get('metadata') or {}) for row in prompt_rows(path))
     return list(dict.fromkeys(variant for variant in found if variant is not None))
+
+
+def check_training_rows(environ, arguments=()):
+    """Refuse to train on a held-out task, on one that tasks/index.json holds back from training, or on a prompt that
+    states another budget than the RL config's (generate() would refuse its episodes, but only once the GPUs are in
+    use). Returns the rows' tasks."""
+    config, data = json.loads(Path(environ['TIRX_RL_CONFIG']).read_text()), prompt_data(arguments, environ)
+    budget = f'Budget: {config["episode_turns"]} turns, {config["context_tokens"]} context tokens.'
+    hold, tasks, problems = task_registry.training_hold(), [], []
+    for row in prompt_rows(data):
+        task = (row.get('metadata') or {}).get('task')
+        tasks.append(task)
+        if task in hold:
+            problems.append(f'{task} is held back from training: {hold[task]}')
+        elif task_registry.split(task) != 'train':
+            problems.append(f'{task} is held out')
+        if budget not in row['prompt'].splitlines():
+            problems.append(f'the prompt of {task} does not state the config\'s "{budget}"')
+    if problems or not tasks:
+        raise RuntimeError(f'Cannot train on {data}: ' + ('; '.join(problems) or 'it has no rows'))
+    return tasks
 
 
 def check_start_kernels(environ, arguments, directory=start_grade.CORRECTNESS):
@@ -102,6 +128,23 @@ def check_start_kernels(environ, arguments, directory=start_grade.CORRECTNESS):
     return [variant.id for variant in variants]
 
 
+def numsim_layer(environ):
+    """The layer.json of the prebuilt NumSim cache for this node's CPU (prebuild_numsim_layer.sh), or None when its
+    build fails: the sandboxes then build cold. It lies on shared storage, one for each image and CPU, because a
+    training run's sandboxes are on the other node; a sandbox on another CPU builds cold too."""
+    script = Path(__file__).with_name('prebuild_numsim_layer.sh')
+    output = Path(environ['TIRX_RL_OUTPUT'], 'numsim-layer.stderr')
+    with output.open('w') as errors:
+        built = subprocess.run(['bash', str(script), environ['TIRX_SOURCE_EXECUTOR'],
+                                str(Path(environ['TIRX_RL_RUNTIME'], 'numsim-layers'))],
+                               stdout=subprocess.PIPE, stderr=errors, text=True)
+    lines = built.stdout.splitlines()
+    if built.returncode or not lines or not Path(lines[-1]).is_file():
+        print(f'WARNING: no NumSim layer (exit {built.returncode}, {output.name}); the sandboxes build cold', flush=True)
+        return None
+    return lines[-1]
+
+
 def prepare(slots, arguments=(), environ=os.environ):
     """Check the launch and write its executor.json; the GPUs' ids. slots: [(node, how many sandboxes it takes)], those
     with 0 are left out. arguments: the slime arguments the launcher adds to the run script's own."""
@@ -114,6 +157,9 @@ def prepare(slots, arguments=(), environ=os.environ):
     runtime['state_directory'] = str(Path(environ['TIRX_RL_OUTPUT']) / 'workers')
     # Sandboxes read a verified node-local extraction of the same image, at one path on every node, not the shared one.
     print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
+    if not runtime.get('numsim_layer') and (layer := numsim_layer(environ)):
+        runtime['numsim_layer'] = layer
+    print('NumSim layer:', runtime.get('numsim_layer'), flush=True)
     print('Sandbox CPUs:', sandbox_widths.apply(runtime, environ), flush=True)
     # Where sandbox steps go (environment.make_environment).
     nodes = [{'node': node, 'slots': count, 'state_directory': runtime['state_directory']}
