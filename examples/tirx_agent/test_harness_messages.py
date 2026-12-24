@@ -620,6 +620,32 @@ class If:
             for text in (*tool.NEXT_STEPS.values(), tool.PASSED_STEP):
                 self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    def test_a_misaligned_tensor_is_not_called_no_evidence_of_a_wrong_result(self):
+        old = ('NumSim does not yet support all reachable TIRx nodes: buffer:v:byte offset 128132 is not a multiple of the '
+               '8-byte element')
+        new = ("misaligned tensor: 'v', declared at /workspace/kernel.py:41:1, starts at byte offset 128132 of its storage, "
+               'which is not a multiple of the 8-byte element; a GPU access to its elements faults')
+        with self.tool() as tool:
+            for text in (old, new):
+                for result in ({'tool': 'numsim', 'failure_kind': 'checker_unsupported', 'error': text},
+                               {'tool': 'racecheck', 'failure_kind': 'checker_unsupported', 'report': {
+                                   'verdict': 'incomplete', 'findings': [{'kind': 'analysis_incomplete', 'status': 'incomplete',
+                                                                          'message': text}]}}):
+                    with self.subTest(text=text[:20], tool=result['tool']):
+                        shown = tool.with_next_steps(json.loads(json.dumps(result)))
+                        self.assertEqual(shown['next_step'], tool.MISALIGNED_TENSOR_STEP)
+                        self.assertEqual(shown['failure_kind'], 'checker_unsupported')
+                        probe = tool.with_next_steps({'tool': 'probe', 'failure_kind': 'checker_unsupported', 'report': {
+                            'steps': {'dump': {'tool': 'dump', 'status': 'passed', 'failure_kind': None},
+                                      result['tool']: {**json.loads(json.dumps(result)), 'status': 'unsupported'}}}})
+                        self.assertEqual(probe['next_step'], tool.MISALIGNED_TENSOR_STEP)
+                        self.assertEqual(probe['report']['steps'][result['tool']]['next_step'], tool.MISALIGNED_TENSOR_STEP)
+            # Any other unsupported form, and the same words in a check that ended in another way, keep their sentence.
+            for kind, text in (('checker_unsupported', 'NumSim does not yet support all reachable TIRx nodes: op#5:Call'),
+                               ('checker_execution', new)):
+                shown = tool.with_next_steps({'tool': 'numsim', 'failure_kind': kind, 'error': text})
+                self.assertEqual(shown['next_step'], tool.NEXT_STEPS[kind])
+
     def test_printed_unsupported_results_state_that_they_are_not_a_kernel_defect(self):
         with self.tool() as tool:
             summary = {'tool': 'synccheck', 'status': 'unsupported', 'failure_kind': 'checker_unsupported',
