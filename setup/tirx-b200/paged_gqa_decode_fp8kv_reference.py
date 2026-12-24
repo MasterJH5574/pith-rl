@@ -66,14 +66,23 @@ def _quantized(inputs, k_scale=None, v_scale=None):
     """A case of paged_gqa_decode with its cache in E4M3. Unless given, a scale maps the largest magnitude a sequence
     holds to E4M3's largest, as a quantizer's does; unowned positions saturate."""
     scales = {}
+    values = np.arange(1 << 16, dtype='uint16').view(ao.BF16).astype('float32')
     for name, scale in (('K', k_scale), ('V', v_scale)):
-        cache = inputs[name + '_CACHE'].astype('float32')
+        # Each BF16 number is encoded once, and the cache is translated a page at a time: a cache has 38 million elements.
+        cache = np.ascontiguousarray(inputs[name + '_CACHE'].astype(ao.BF16)).view('uint16')
+        used = np.zeros(1 << 16, dtype=bool)
+        for page in cache:
+            used[page] = True
         if scale is None:
-            magnitude = np.abs(cache)
+            magnitude = np.abs(values[used])
             scale = magnitude[magnitude != base.GARBAGE].max() / E4M3_MAX or 0.3
         scales[name] = np.array([scale], dtype='float32')
-        codes = e4m3_encode(cache / scales[name])
-        codes[cache == base.GARBAGE], codes[cache == -base.GARBAGE] = 0x7E, 0xFE
+        code = np.zeros(1 << 16, dtype='uint8')
+        code[used] = e4m3_encode(values[used] / scales[name])
+        code[values == base.GARBAGE], code[values == -base.GARBAGE] = 0x7E, 0xFE
+        codes = np.empty(cache.shape, dtype='uint8')
+        for page, out in zip(cache, codes):
+            out[...] = code[page]
         inputs[name + '_CACHE'] = codes
     return {'Q': inputs['Q'], 'K_CACHE': inputs['K_CACHE'], 'V_CACHE': inputs['V_CACHE'], 'K_SCALE': scales['K'],
             'V_SCALE': scales['V'], 'PAGE_TABLE': inputs['PAGE_TABLE'], 'KV_LEN': inputs['KV_LEN']}
