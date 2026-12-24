@@ -77,6 +77,7 @@ while it waits is withdrawn and not counted; one already on the GPU finishes and
 """
 import argparse
 import contextlib
+import functools
 import importlib.util
 import os
 from pathlib import Path
@@ -422,7 +423,7 @@ def before_launch(expressions, params, values, fill, raw):
 
 
 def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, checks=False, report=None,
-               expressions=()):
+               expressions=(), load=load):
     """Simulate one kernel on the CPU. Returns {parameter name: output array} in declared dtypes.
 
     inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
@@ -847,21 +848,30 @@ def running_line(frame, path):
     return f'{path.name}:{frame.f_lineno}' + (f' `{text}`' if text else '')
 
 
-def noted_load(path, entry=None):
-    """load(), with STAGE_NOTE lines on stderr."""
+def noted_load(path, entry=None, prefix=STAGE_NOTE):
+    """load(), with lines on stderr that start with prefix."""
     import signal
     import time
-    started, name = time.monotonic(), Path(path).name
+    started, name, large = time.monotonic(), Path(path).name, []
 
     def note(text):
         try:
-            os.write(2, f'{STAGE_NOTE}{text}\n'.encode())
+            os.write(2, f'{prefix}{text}\n'.encode())
         except OSError:
             pass
 
     def poll(signum, frame):
+        try:
+            import endless_iteration
+            found = None if large else endless_iteration.checked_expression(frame)
+            if found:
+                large.append('; ' + endless_iteration.said_expression(*found, path).rstrip('.'))
+        except ImportError:
+            pass
         note(f'loading {name}, which traces its kernels, had taken {time.monotonic() - started:.0f} s and was at '
-             f'{running_line(frame, path)}')
+             f'{running_line(frame, path)}{"".join(large)}')
+        if prefix != STAGE_NOTE:  # every line is shown, not only the last
+            large[:] = [''] * len(large)
 
     try:
         previous = signal.signal(signal.SIGALRM, poll)
@@ -874,7 +884,8 @@ def noted_load(path, entry=None):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-    note(f'{name} was loaded after {time.monotonic() - started:.0f} s and its kernel was being compiled')
+    if prefix == STAGE_NOTE:
+        note(f'{name} was loaded after {time.monotonic() - started:.0f} s and its kernel was being compiled')
     return loaded
 
 
@@ -1772,7 +1783,7 @@ def main(argv=None, stdout=None):
                     raise RunError(f'--ctas takes comma-separated CTA ids, got {options.ctas!r}') from None
             outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
                                  raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report,
-                                 expressions=options.expect)
+                                 expressions=options.expect, load=functools.partial(noted_load, prefix='run_kernel: '))
             before = report['before']
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))

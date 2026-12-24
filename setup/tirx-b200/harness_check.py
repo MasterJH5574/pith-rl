@@ -81,6 +81,8 @@ import traceback
 
 import check_record
 import endless_iteration
+from endless_iteration import (EXPRESSION_CAUSE, EXPRESSION_NODES, EXPRESSION_SECONDS, EXPRESSION_SHOWN, REBUILT_VALUE,
+                               largest_expression, location_lines)
 from check_record import Kernel, called_from, clip, outcome, say, statement
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
@@ -518,6 +520,9 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
                              f'`{entry}` used more than {memory / 1024**3:g} GiB of memory.')
         if PROGRESS and elapsed >= noted[0] + LOADING_SECONDS:
             noted[0] = elapsed
+            large = endless_iteration.checked_expression(frame) if PROGRESS.expression is None else None
+            if large:
+                PROGRESS.large_expression(*large)
             PROGRESS.line(LOADING.format(tool=PROGRESS.mode, seconds=elapsed, place=running_line(frame, path)))
 
     previous = signal.signal(signal.SIGALRM, poll)
@@ -544,68 +549,8 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
         raise TraceLimitExceeded(str(stop)).with_traceback(stop.__traceback__) from None
 
 
-# Code generation writes a shared subexpression out at every use, so an expression's size there is that
-# of its tree, which can be exponential in the IR's nodes: a Python value rebuilt from itself several
-# times per step (m = Select(m > x, m, x)) doubles it each step. Over 2,032 rollout kernels
-# (2026-12-22, diskcheck/why) the largest tree of a kernel whose checks finished has 2,992 nodes and the
-# p99 is 529; the four with a tree above EXPRESSION_NODES never finished compiling, after up to
-# 70 min of checks and a build killed at 600 s of CPU time.
-EXPRESSION_NODES = 2_000_000
-# The walk stops here and lets the kernel through: such a kernel is large because it has many nodes,
-# while the exponential ones have few (under 25,000).
-EXPRESSION_SECONDS = 5
-_CHILDREN = ('a', 'b', 'value', 'cond', 'condition', 'true_value', 'false_value', 'base', 'index', 'source',
-             'dest', 'buffer', 'begin', 'end', 'step', 'extent', 'min')
-_CHILD_LISTS = ('args', 'indices')
-
-
 class ExpressionTooLarge(RuntimeError):
     """An expression of the kernel, written out, has more than EXPRESSION_NODES operations."""
-
-
-def _handle(value):
-    try:
-        return value.__chandle__()
-    except AttributeError:
-        return None
-
-
-def largest_expression(nodes, *, limit, seconds, clock=time.monotonic, found=None):
-    """The tree size of the largest expression among ``nodes`` (children before their users), or the first
-    size above ``limit``; None when the walk takes more than ``seconds``. An operand under a name not
-    listed in _CHILDREN counts as nothing, so a size is never overstated. ``found``, a list, receives that expression."""
-    started, sizes, largest = clock(), {}, 0
-    for number, node in enumerate(nodes):
-        if number % 1024 == 0 and clock() - started > seconds:
-            return None
-        size = 1
-        for name in _CHILDREN:
-            child = getattr(node, name, None)
-            if child is not None and not isinstance(child, (int, float, str, bool)):
-                size += sizes.get(_handle(child), 0)
-        for name in _CHILD_LISTS:
-            children = getattr(node, name, None)
-            if children is not None and not callable(children):
-                size += sum(sizes.get(_handle(child), 0) for child in children)
-        if size > largest and found is not None:
-            found[:] = [node]
-        if size > limit:
-            return size
-        sizes[_handle(node)] = size
-        largest = max(largest, size)
-    return largest
-
-
-# The general cause, as the final grading gives it for a build that did not finish (kcoral_evaluator.BUILD_UNFINISHED).
-REBUILT_VALUE = ('A common cause is a Python value rebuilt from itself several times per step: each use repeats the whole '
-                 'earlier expression, so its size grows exponentially. A value stored in a TIR variable is not repeated.')
-# The model's own check names the kernel's largest expression from this size on, as it starts and in the result of a check
-# that was stopped: an MXFP8 episode spent about 70 of its 90 minutes on compiles that said only "running dump".
-# Below EXPRESSION_CAUSE, the size from which no compile finishes, it states the line and the size only: something else may
-# be what takes the time.
-EXPRESSION_SHOWN = 10_000
-EXPRESSION_CAUSE = EXPRESSION_NODES
-LARGE_EXPRESSION = 'the largest expression of the kernel{where} has {size:,} operations once written out.'
 
 
 def check_expression_size(func):
@@ -669,14 +614,6 @@ def ranges(numbers):
         else:
             runs.append([number, number])
     return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
-
-
-def location_lines(location, target):
-    """The lines of the file `target` in an IR location, the statement's first, then the calls that lead to it."""
-    if getattr(location, 'callee', None) is not None:
-        return location_lines(location.callee, target) + location_lines(location.caller, target)
-    name, line = getattr(getattr(location, 'source_name', None), 'name', None), getattr(location, 'start_line', None)
-    return [int(line)] if name and line and os.path.realpath(str(name)) == target else []
 
 
 def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monotonic):
@@ -2367,11 +2304,7 @@ class Progress:
     def large_expression(self, size, location):
         """Name the kernel's largest expression, once, on stream and in the report file (ended reads it there)."""
         if self.expression is None:
-            line = next(iter(location_lines(location, os.path.realpath(str(self.path)))), None)
-            where = f' ({Path(self.path).name}:{line})' if line else ''
-            self.expression = LARGE_EXPRESSION.format(where=where, size=size)
-            if size >= EXPRESSION_CAUSE:
-                self.expression += ' ' + REBUILT_VALUE
+            self.expression = endless_iteration.said_expression(size, location, self.path, EXPRESSION_CAUSE)
             self.line(f'{self.mode}: {self.expression}')
             self.save()
 

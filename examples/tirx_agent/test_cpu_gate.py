@@ -222,12 +222,36 @@ class TraceLimitTests(unittest.TestCase):
 
     def test_the_models_command_says_which_line_a_slow_load_has_reached(self):
         lines = []
-        progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None)
+        progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None, expression=None)
         body = 'def gemm(A, B, C):\n    pass\ndef spin():\n    while True:\n        sum(range(1000))\nspin()\n'
         self.load(body, progress, seconds=2.8)
         self.assertEqual(len(lines), 2, lines)
         self.assertRegex(lines[0], r'^dump: loading the kernel, which traces it, has taken 1 s so far; it is at kernel\.py:[45] '
                                    r'`(while True:|sum\(range\(1000\)\))`$')
+
+    def test_a_load_that_checks_the_finished_kernel_names_its_largest_expression(self):
+        # top_k_top_p 5486805.3178: @txl.kernel() visits an expression of a finished kernel again at every use.
+        for uses, size in ((16, '131,071'), (40, 'more than 2,000,000'), (3, None)):
+            lines, named = [], []
+            progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None, expression=None)
+
+            def large(size, location):
+                progress.expression = tool.endless_iteration.said_expression(size, location, 'kernel.py')
+                named.append(progress.expression)
+            progress.large_expression = large
+            body = ('class Node:\n    loc = None\n    def __init__(self, **of):\n        self.__dict__.update(of)\n'
+                    '    def __chandle__(self):\n        return id(self)\n'
+                    f'nodes = [Node()]\nfor _ in range({uses}):\n    nodes.append(Node(a=nodes[-1], b=nodes[-1]))\n'
+                    'def gemm(A, B, C):\n    pass\ndef check_low_level_ir(value):\n    while True:\n        sum(range(1000))\n'
+                    'check_low_level_ir(Node(body=nodes))\n')
+            frontend = types.SimpleNamespace(post_order_nodes=lambda body: body)
+            with patch.dict(sys.modules, {'tirx_harness.numsim.transpiler.native_frontend': frontend}):
+                tool = load_tool(None)
+                self.load(body, progress, seconds=2.8)
+            self.assertEqual(len(lines), 2)  # each slow load is still reported, the expression once
+            self.assertEqual([text.split('.')[0] for text in named],
+                             [f'the largest expression of the kernel has {size} operations once written out'] if size else [])
+            self.assertEqual(['A common cause is a Python value rebuilt' in text for text in named], [uses == 40] if size else [])
 
     def test_a_load_whose_memory_keeps_growing_ends_at_the_memory_limit(self):
         body = 'def gemm(A, B, C):\n    pass\nkept = []\nwhile True:\n    kept.append(bytearray(1 << 20))\n'
@@ -245,7 +269,10 @@ def load_tool(check):
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
     # Beside harness_check.py in /opt.
     stubs['check_record'] = check_record
-    stubs['endless_iteration'] = types.SimpleNamespace(install=lambda: None)
+    spec = importlib.util.spec_from_file_location('endless_iteration', TOOL.with_name('endless_iteration.py'))
+    stubs['endless_iteration'] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stubs['endless_iteration'])
+    stubs['endless_iteration'].install = lambda: None
     stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
     for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'representative_check'):
         setattr(stubs['checker_compat'], name, None)

@@ -1363,6 +1363,34 @@ print(r.noted_load({path!r}))
                                 r'slow\.py:[45] `(while|pass)')
         self.assertRegex(last, r'^run_kernel: compile: slow\.py was loaded after 1 s and its kernel was being compiled$')
 
+    def test_a_slow_load_names_the_kernels_largest_expression(self):
+        # On the GPU machine there is no harness_check.py; --cpu shows each line, and so has it in one of them only.
+        code = """
+import sys
+sys.path.insert(0, {directory!r})
+import run_kernel as r, endless_iteration as e
+r.LOADING_SECONDS = 0.3
+e.checked_expression = lambda frame: (e.EXPRESSION_NODES + 1, None)
+def load(path, entry=None):
+    exec(compile(open(path).read(), path, 'exec'), {{}})
+    return 'k', None
+r.load = load
+r.noted_load({path!r}, prefix={prefix!r})
+"""
+        fact = '; the largest expression of the kernel has more than 2,000,000 operations once written out. A common cause is'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'slow.py'
+            path.write_text('import time\nend = time.monotonic() + 1\nwhile time.monotonic() < end:\n    pass\n')
+            for prefix in ('run_kernel: compile: ', 'run_kernel: '):
+                done = subprocess.run([sys.executable, '-c', code.format(
+                    directory=str(Path(_module('run_kernel').__file__).parent), path=str(path), prefix=prefix)],
+                    capture_output=True, text=True, timeout=60)
+                loading = [line for line in done.stderr.splitlines() if 'loading slow.py' in line]
+                self.assertGreater(len(loading), 1, done.stderr)
+                self.assertEqual([fact in line for line in loading],
+                                 [prefix == 'run_kernel: compile: ' or not i for i in range(len(loading))])
+                self.assertFalse(loading[0].endswith('.'))
+
     def test_output_before_the_cpu_limit_arrives(self):
         """The launcher's script under the sandbox's own prlimit, its environment from _tool_env."""
         import resource
