@@ -205,7 +205,8 @@ def load_tool(check):
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
     stubs['check_record'] = check_record  # beside harness_check.py in /opt
     stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
-    for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'representative_check'):
+    for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'data_independent',
+                 'representative_check'):
         setattr(stubs['checker_compat'], name, None)
     with patch.dict(sys.modules, stubs):
         spec = importlib.util.spec_from_file_location('harness_check_under_test', TOOL)

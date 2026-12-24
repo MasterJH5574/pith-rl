@@ -104,10 +104,17 @@ DEPENDENT = {
         '            txl.assign(word, unset)\n        ' + UNDER.replace('\n', '\n    ') + 'txl.assign(unset, txl.uint16(1))',
     'an unset register read under a branch': UNDER + 'txl.assign(word, unset)',
 }
+EXCHANGE = ('txl.ptx.ld.shared.b16(unset, s.ptr_to([(tid + 1) % 64]))\n'
+            'txl.ptx.st.shared.b16(s.ptr_to([tid]), unset)')
 # {defect: (step, the check that finds it, the kind of its finding)}: nothing wrong on zero inputs.
 DEFECTS = {
     'threads store to one row': (f'txl.ptx.st.global_.b16(C.ptr_to([(cta * 8 + {INDEX} % 2 * 8 + 1) % 128, tid]), word)',
                                  'racecheck', 'data_race'),
+    # A search whose body only data starts reads the shared array and writes it again without a barrier between.
+    'a write after a read in a branch on data': (UNDER + EXCHANGE.replace('\n', '\n        '), 'racecheck', 'data_race'),
+    'a write after a read in a loop on data': (
+        'txl.assign(row, 0)\n    with txl.while_(row < txl.cast(word % txl.uint16(4), "int32")):\n        '
+        + EXCHANGE.replace('\n', '\n        ') + '\n        txl.assign(row, row + 1)', 'racecheck', 'data_race'),
     'a barrier some threads skip': (UNDER.replace('5', '0x8000') + 'txl.cuda.cta_sync()', 'synccheck',
                                     'warp_collective_divergence')}
 
@@ -170,6 +177,30 @@ class DataDependenceTests(unittest.TestCase):
                 self.assertIn(kind, {finding['kind'] for finding in after['report']['findings']})
                 self.assertEqual(after['report']['inputs'], "Checked with the public numsim case's values in A, B, C. "
                                  'With zeros in place of A, B, C the check found no defect.')
+
+    def test_the_second_run_has_the_lengths_the_first_passed_with(self):
+        import tirx_harness
+        from test_control_inputs import kernel
+        # The second kernel holds the sequence lengths of the public case as constants: on the short ones the
+        # sequences overlap in the output, and the check goes on to the public case's.
+        fixed = {'SOURCE': 'Q.ptr_to([i, cta, tid])', 'BOUNDS': (
+            'txl.ptx.ld.global_.s32(first, CU_SEQLENS.ptr_to([cta]))\n'
+            '    txl.assign(last, first + txl.Select(cta == 0, 1000, txl.Select(cta == 1, 2048, 1048)))')}
+        short, own = (0, 104, 104, 384), (0, 1000, 3048, 4096)
+        for changes, lengths, said in (({}, [short, short], 'CU_SEQLENS = [0, 104, 104, 384]'),
+                                       (fixed, [own, own], "the numsim case's CU_SEQLENS")):
+            ran, real = [], tirx_harness.racecheck
+
+            def racecheck(func, inputs):
+                ran.append(tuple(inputs['CU_SEQLENS'].tolist()))
+                return real(func, inputs)
+            self.path.write_text(kernel('gdn_prefill', **changes))
+            with (self.subTest(said), mock.patch.dict(os.environ, {'TIRX_TASK': 'gdn_prefill'}),
+                  mock.patch.object(harness_check, 'data_independent', lambda func, given: (False, 'data')),
+                  mock.patch.object(tirx_harness, 'racecheck', racecheck)):
+                result = harness_check.check(self.path, 'racecheck')
+                self.assertEqual((result['status'], ran[0], ran[-2:]), ('passed', short, lengths), result)
+                self.assertIn(f' and {said}', result['report']['inputs'])
 
     def test_an_independent_kernel_is_checked_as_before(self):
         with mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}):

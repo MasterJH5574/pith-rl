@@ -8,6 +8,7 @@ launch's, and each seeded bug must stay visible.
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -93,6 +94,10 @@ class ZeroLoadTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'kernel.py'
+        # On zeros alone: any other data in the index tensor sends most of these kernels out of bounds.
+        zeros = mock.patch('harness_check.data_independent', lambda func, given: (True, None))
+        zeros.start()
+        self.addCleanup(zeros.stop)
 
     def normalized(self, source):
         self.path.write_text(source)

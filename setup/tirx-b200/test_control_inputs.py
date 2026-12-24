@@ -160,7 +160,8 @@ class ControlInputTests(unittest.TestCase):
         self.path.write_text(source)
         with mock.patch.dict(os.environ, {'TIRX_TASK': task}):
             if zeros:
-                with mock.patch.object(harness_check, 'control_input_runs', lambda func, spec, zeros: [(zeros, None)]):
+                with (mock.patch.object(harness_check, 'control_input_runs', lambda func, spec, zeros: [(zeros, None)]),
+                      mock.patch.object(harness_check, 'data_independent', lambda func, given: (True, None))):
                     return harness_check.check(self.path, mode, entry)
             return harness_check.check(self.path, mode, entry)
 
@@ -225,10 +226,10 @@ class ControlInputTests(unittest.TestCase):
         broken = kernel('grouped_gemm', entry='part', BARRIER='pass')
         result = self.check('grouped_gemm', broken, 'racecheck', entry='part')
         self.assertEqual(result['failure_kind'], 'checker_findings', result)
-        # Under another name an integer parameter is not the task's buffer: zeros, as before.
+        # Under another name an integer parameter is not the task's buffer: zeros, and the report says so.
         result = self.check('grouped_gemm', broken.replace('M_INDPTR', 'BOUND'), 'racecheck', entry='part')
         self.assertEqual(result['report']['verdict'], 'clean', result)
-        self.assertNotIn('inputs', result['report'])
+        self.assertIn('; BOUND: zeros.', result['report']['inputs'])
         # The task's own entry takes its buffers by position, whatever their names.
         result = self.check('grouped_gemm', kernel('grouped_gemm', BARRIER='pass').replace('M_INDPTR', 'BOUND'), 'racecheck')
         self.assertEqual(result['failure_kind'], 'checker_findings', result)

@@ -103,6 +103,9 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         self.checked = []  # the inputs of each synccheck and racecheck run
         self.verdicts = []  # the verdicts of the next runs, or (verdict, findings), or an exception to raise; then clean
         self.analyzed_arch = None
+        self.independent = True  # what the analysis of the kernel's dependence on its data says
+        self.given = []  # the parameters it was told hold the task's values
+        self.representative_check = lambda mode, func, inputs, normalization: None  # check the full launch
 
     @contextlib.contextmanager
     def tool(self, task, engine):
@@ -116,7 +119,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         compat.CheckerUnsupportedError = type('CheckerUnsupportedError', (Exception,), {})
         compat.checked_loop_form = lambda path, source, func, entry, parameters: (func, [])
         compat.normalize_for_checks = lambda func: (func, {})
-        compat.representative_check = lambda mode, func, inputs, normalization: None  # check the full launch
+        compat.representative_check = self.representative_check
+        compat.data_independent = lambda func, given: (self.given.append(list(given)), (self.independent, None))[1]
         harness = types.ModuleType('tirx_harness')
 
         def checker(mode):
@@ -221,6 +225,9 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                     steered[task] = control
                     for name in control:
                         self.assertIn(name, report['inputs'])
+                # The analysis of a kernel's data takes them, and nothing else, for no data.
+                self.assertEqual({tuple(given) for given in self.given}, {tuple(control)})
+                self.given.clear()
         self.assertEqual(steered, {'gdn_prefill': ['CU_SEQLENS'], 'kda_prefill': ['CU_SEQLENS'],
                                    'grouped_gemm': ['M_INDPTR'], 'grouped_fp8_gemm': ['M_INDICES'],
                                    'paged_gqa_decode': ['PAGE_TABLE', 'KV_LEN'],
@@ -259,6 +266,61 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                     self.assertEqual([tuple(inputs['CU_SEQLENS']) for inputs in self.checked], runs)
                     self.assertEqual(report['verdict'], verdict)
                     self.assertEqual("the numsim case's" in report['inputs'], len(runs) == 2)
+
+    def test_a_kernel_its_data_may_steer_needs_both_runs(self):
+        def reduced(*_):
+            raise AssertionError('a reduced launch')
+        unproven = 'review', [{'kind': 'uninitialized_read', 'status': 'review'}]
+        for task in REGISTRY_TASKS:
+            oracle = importlib.import_module(task_registry.get_task(task).oracle['module'].removesuffix('.py'))
+            control = [name for name, _, dtype, role in oracle.BUFFERS if role != 'output' and dtype == 'int32']
+            data = [name for name, *_ in oracle.BUFFERS if name not in control]
+            case = oracle.numsim_case()
+            filled = importlib.import_module('public_case').registry_case(
+                json.loads((task_registry.REGISTRY / f'{task}.json').read_text()))
+            for verdicts, runs, kind in (
+                    (['clean', 'clean'], 2, None), (['error'], 1, 'checker_execution'),
+                    ([unproven, 'clean'], 2, None), (['clean', unproven], 2, None),
+                    ([('error', [{'kind': 'data_race'}])], 1, 'checker_findings'),
+                    (['clean', ('error', [{'kind': 'data_race'}])], 2, 'checker_findings'),
+                    (['incomplete'], 1, 'checker_unsupported'), (['clean', 'incomplete'], 2, 'checker_unsupported'),
+                    ([RuntimeError('engine')], 1, 'checker_execution'),
+                    (['clean', RuntimeError('engine')], 2, 'checker_execution')):
+                with (self.subTest(task=task, verdicts=verdicts), tempfile.TemporaryDirectory() as directory,
+                      mock.patch.object(oracle, 'CHECK_INPUTS', None, create=True),
+                      mock.patch.object(oracle, 'numsim_case', lambda: case),
+                      mock.patch('public_case.registry_case', lambda task: filled),
+                      self.tool(task, self.untouched) as tool):
+                    self.independent, self.representative_check = False, reduced
+                    tool.representative_check = reduced
+                    kernel = Path(directory) / 'kernel.py'
+                    kernel.write_text('kernel source')
+                    self.verdicts[:] = verdicts
+                    self.checked.clear()
+                    self.given.clear()
+                    result = tool.check(kernel, 'racecheck')
+                    self.assertEqual((len(self.checked), result['failure_kind']), (runs, kind), result)
+                    self.assertEqual(self.given, [control])
+                    for name in control:  # the task's own values, the same in each run
+                        for inputs in self.checked:
+                            np.testing.assert_array_equal(inputs[name], case[1][name])
+                    self.assertFalse(any(self.checked[0][name].any() for name in data))
+                    if runs == 2:
+                        self.assertTrue(all(self.checked[1][name].any() for name in data))
+                        said = result['report']['inputs'] if 'report' in result else result['error']
+                        self.assertIn(f"the public numsim case's values in {', '.join(data)}", said)
+                    if (verdicts[0] == unproven) or (verdicts[-1] == unproven):
+                        self.assertEqual(result['report']['verdict'], 'review')
+
+    def test_a_prefill_kernel_its_data_may_steer_gets_the_same_lengths_twice(self):
+        short = importlib.import_module('gdn_prefill_reference').CHECK_INPUTS['CU_SEQLENS']
+        with tempfile.TemporaryDirectory() as directory, self.tool('gdn_prefill', self.untouched) as tool:
+            self.independent = False
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text('kernel source')
+            self.assertEqual(tool.check(kernel, 'racecheck')['status'], 'passed')
+            self.assertEqual([tuple(inputs['CU_SEQLENS']) for inputs in self.checked], [short, short])
+            self.assertEqual([bool(inputs['Q'].any()) for inputs in self.checked], [False, True])
 
     def test_unknown_or_malformed_task_is_an_error(self):
         with self.tool('silu_and_mul', self.correct) as tool:
