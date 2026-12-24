@@ -285,6 +285,14 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
             return {**state, 'O': out.astype(BF16)}
         return run
 
+    def test_a_read_past_the_last_row_of_the_page_table_leaves_the_buffer(self):
+        # As in mla_decode (5498018.522 episode 13): with a short sequence last, such a read stayed inside the buffer.
+        o = self.oracle
+        for name, inputs in (o.numsim_case(), *((n, i) for n, i in o.cases(0)
+                                                if n in ('length_extremes', 'uniform_mean', 'page_edge_peaks'))):
+            with self.subTest(case=name):
+                self.assertEqual(inputs['KV_LEN'][-1], o.MAX_LEN)
+
     def test_reference_semantics_on_known_cases(self):
         o = self.oracle
         cases = dict(o.cases(0))

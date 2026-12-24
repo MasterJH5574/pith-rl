@@ -138,9 +138,10 @@ def cases(seed):
     yield 'empty_sequences', _case(rng, new, rng.integers(0, 640, size=B))
     # One new token in all, for a sequence in the middle.
     yield 'one_new_token', _case(rng, (np.arange(B) == 13).astype('int64'), rng.integers(0, 640, size=B))
-    # Two sequences fill their caches from the first position to the last.
-    yield 'full_sequences', _case(rng, np.where(np.isin(np.arange(B), (4, 27)), MAXL, 0),
-                                  np.where(np.isin(np.arange(B), (4, 27)), 0, rng.integers(0, 640, size=B)))
+    # Two sequences fill their caches from the first position to the last. One is the last sequence, which gets only its
+    # first pages in every other case: past its row of PAGE_TABLE the buffer ends.
+    yield 'full_sequences', _case(rng, np.where(np.isin(np.arange(B), (4, B - 1)), MAXL, 0),
+                                  np.where(np.isin(np.arange(B), (4, B - 1)), 0, rng.integers(0, 640, size=B)))
     # Magnitudes from 2^-20 to 2^20 and pairs whose rotation nearly cancels.
     exponents = rng.integers(-20, 21, size=(T, HKV, D)).astype('float32')
     k = _normal(rng, (T, HKV, D)).astype('float32') * np.exp2(exponents)
