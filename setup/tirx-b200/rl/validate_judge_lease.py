@@ -6,8 +6,9 @@
   the kernel as after a normal end. A crashed or hung launch does not use the quick end; it is here for what follows it.
 - quick_exit, helpers_later: the same run_kernel request with the switch off and on: the same text, and the lease of each.
 - launch limit: scripts with many short launches, a launch that never ends, and timings with and without the limit.
-- evaluations, only with --evaluate (it needs the build sandbox): a correct and a wrong kernel, with quick_exit and
-  parallel_check off and on: the same verdict, and the lease of each.
+- evaluations, only with --evaluate (it needs the build sandbox): correct and wrong kernels of three tasks, the two with
+  the most to check among them, with quick_exit and parallel_check off and on: the same verdict, and the lease of each.
+  90 evaluations.
 
 usage: TIRX_KCORAL_URL=... TIRX_RL_RUNTIME=... validate_judge_lease.py [--evaluate] OUTPUT_DIR [REQUESTS]
 REQUESTS: default 10. OUTPUT_DIR/ends-N.json is written per request, and one that is there is not sent again.
@@ -263,34 +264,71 @@ async def limits(gpu_run, url, output):
     return {**found, 'timed': times}, problems
 
 
+def evaluated():
+    """{name: (task, kernel source, the case it fails or None)} of the evaluations. The last kernel of the two tasks with
+    large buffers (162 and 144 MiB for a case, all kept at once by parallel_check) is wrong in one case and never ends in
+    a later one, which it tells by its inputs: the verdict must be that of the wrong case."""
+    controls = Path(__file__).parent / 'controls'
+
+    def changed(task, *changes):
+        source = (controls / f'{task}.py').read_text()
+        for old, new in changes:
+            if source.count(old) != 1:
+                raise ValueError(f'{task}: the control kernel has changed: {old}')
+            source = source.replace(old, new)
+        return source
+    end = '    txl.ptx.ld.global_.s32(end, OFFSETS.ptr_to([B]))\n'
+    length = '    txl.ptx.ld.global_.s32(n, KV_LEN.ptr_to([b]))\n'
+    return {
+        'silu_and_mul, correct': ('silu_and_mul', changed('silu_and_mul'), None),
+        'silu_and_mul, wrong': ('silu_and_mul', changed('silu_and_mul', ('txl.float32(1.0)', 'txl.float32(1.5)')), 'random_0.125'),
+        'rope_kv_append, correct': ('rope_kv_append', changed('rope_kv_append'), None),
+        # B new tokens in all: one row too far. One: loops as long as the input says so.
+        'rope_kv_append, wrong then hung': ('rope_kv_append', changed(
+            'rope_kv_append', (end, end + '    with txl.while_(end == 1):\n    ' + end),
+            ('row = position % PAGE', 'row = (position + txl.Select(end == B, 1, 0)) % PAGE')), 'decode_step'),
+        'paged_gqa_decode, correct': ('paged_gqa_decode', changed('paged_gqa_decode'), None),
+        # A first sequence of 256 positions: twice the value, and with a zero query it loops.
+        'paged_gqa_decode, wrong then hung': ('paged_gqa_decode', changed(
+            'paged_gqa_decode', (length, length + '''    first = txl.local_scalar("int32")
+    query = txl.local_scalar("uint32")
+    txl.ptx.ld.global_.s32(first, KV_LEN.ptr_to([0]))
+    txl.ptx.ld.global_.b32(query, Q.ptr_to([0, 0, 0]))
+    with txl.if_(query == 0), txl.then_():
+        with txl.while_(first == 256):
+            txl.ptx.ld.global_.s32(first, KV_LEN.ptr_to([0]))
+'''), ('out[0] / denom)', 'txl.Select(first == 256, 2.0, 1.0) * out[0] / denom)')), 'length_extremes')}
+
+
 async def evaluations(url, output):
-    """A correct and a wrong control kernel, evaluated with each switch off and on: the same report but for its times."""
+    """Each kernel, evaluated with each switch off and on: the same report but for its times."""
     from examples.tirx_agent.kcoral_evaluator import KcoralEvaluator
-    correct = (Path(__file__).parent / 'controls/silu_and_mul.py').read_text()
-    kernels = {'correct': correct, 'wrong': correct.replace('txl.float32(1.0)', 'txl.float32(1.5)')}
     sides = {'off': {}, 'quick_exit': {'quick_exit': True}, 'parallel_check': {'parallel_check': True}}
     found, problems = {}, []
-    for name, source in kernels.items():
+    for name, (task, source, fails) in evaluated().items():
         found[name] = {side: [] for side in sides}
         for number in range(5):
             for side, options in sides.items():
-                directory = output / 'requests' / f'evaluation-{name}-{side}-{number}'
-                evaluator = KcoralEvaluator(directory, url=url, task='silu_and_mul', **options)
+                directory = output / 'requests' / f'evaluation-{name.replace(", ", "-").replace(" ", "-")}-{side}-{number}'
+                evaluator = KcoralEvaluator(directory, url=url, task=task, **options)
                 report = await evaluator(source, {'task_id': evaluator.task_id})
                 service = [json.loads(one.read_text()) for one in sorted(directory.rglob('*.service.json'))]
                 same = {key: report.get(key) for key in ('correct', 'failure_kind', 'case')}
                 same['cases'] = [(one.get('case'), one.get('ok')) for one in report.get('correctness_cases') or []]
-                found[name][side].append({'report': same, 'latency_ms': report.get('latency_ms'),
-                                          'lease_ms': service and (service[-1].get('result') or {}).get('lease_held_ms')})
+                found[name][side].append({
+                    'report': same, 'latency_ms': report.get('latency_ms'),
+                    'lease_ms': service and (service[-1].get('result') or {}).get('lease_held_ms'),
+                    'memory_pressure': ((report.get('worker_steps') or {}).get('measure') or {}).get('memory_pressure')})
         reports = [one['report'] for side in sides for one in found[name][side]]
-        if any(one != reports[0] for one in reports) or (reports[0]['correct'] is True) != (name == 'correct'):
+        expected = (True, None, None) if fails is None else (False, 'correctness', fails)
+        if any(one != reports[0] for one in reports) or tuple(reports[0][key] for key in ('correct', 'failure_kind', 'case')) != expected:
             problems.append(f'evaluations, {name}: the reports differ or are not as expected: {found[name]}')
-        elif name == 'correct':
+        elif fails is None:
             times = {side: median(one['latency_ms'] for one in found[name][side]) for side in sides}
-            problems += [f'evaluations: {side} times the kernel {times[side] / times["off"] - 1:+.2%}' for side in sides
+            problems += [f'evaluations, {name}: {side} times the kernel {times[side] / times["off"] - 1:+.2%}' for side in sides
                          if abs(times[side] / times['off'] - 1) > TIMING]
-    return {name: {side: {key: [one[key] for one in tries] for key in ('lease_ms', 'latency_ms')} for side, tries in by.items()}
-            for name, by in found.items()}, problems
+    return {name: {side: {key: [one[key] for one in tries] for key in ('lease_ms', 'latency_ms', 'memory_pressure')}
+                   for side, tries in by.items()} for name, by in found.items()}, problems
 
 
 async def send(output, requests, evaluate):

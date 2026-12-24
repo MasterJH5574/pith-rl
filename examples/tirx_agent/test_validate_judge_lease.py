@@ -155,5 +155,62 @@ class SendTests(unittest.TestCase):
         self.assertEqual(summary['launch_limit']['hung'], {'exit_code': 124, 'lease_ms': 5})
 
 
+
+class EvaluationTests(unittest.TestCase):
+    def evaluations(self, wrong=lambda name, side: False):
+        """evaluations() with a judge that gives the expected reports; wrong(name, side): but for these."""
+        try:
+            from examples.tirx_agent import kcoral_evaluator
+        except ImportError as error:
+            self.skipTest(str(error))
+        import asyncio
+        from unittest import mock
+        module, asked = script(), []
+        kernels = module.evaluated()
+
+        class Evaluator:
+            def __init__(self, directory, *, url, task, quick_exit=False, parallel_check=False):
+                self.side = 'quick_exit' if quick_exit else 'parallel_check' if parallel_check else 'off'
+                self.task = self.task_id = task
+
+            async def __call__(self, source, metadata):
+                [(name, fails)] = [(name, fails) for name, (task, kernel, fails) in kernels.items() if kernel == source]
+                asked.append((name, self.side, self.task))
+                if wrong(name, self.side):
+                    fails = 'another case'
+                if fails is None:
+                    return {'correct': True, 'failure_kind': None, 'latency_ms': 1.0}
+                return {'correct': False, 'failure_kind': 'correctness', 'case': fails}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(kcoral_evaluator, 'KcoralEvaluator', Evaluator):
+            return asked, *asyncio.run(module.evaluations('u', Path(directory)))
+
+    def test_every_kernel_is_evaluated_each_way(self):
+        asked, found, problems = self.evaluations()
+        self.assertEqual((len(asked), len(set(asked)), problems), (90, 18, []))
+        self.assertEqual({task for *_, task in asked}, {'silu_and_mul', 'rope_kv_append', 'paged_gqa_decode'})
+        self.assertEqual(found['rope_kv_append, correct']['parallel_check']['latency_ms'], [1.0] * 5)
+
+    def test_another_verdict_is_a_problem(self):
+        for name in script().evaluated():
+            for sides in (('parallel_check',), ('off', 'quick_exit', 'parallel_check')):
+                problems = self.evaluations(lambda one, side: (one, side in sides) == (name, True))[2]
+                self.assertEqual([problem.startswith(f'evaluations, {name}: the reports differ') for problem in problems], [True])
+
+    def test_the_kernels_hang_after_the_case_they_fail(self):
+        sys.path.insert(0, str(SCRIPT.parents[1]))
+        self.addCleanup(sys.path.remove, str(SCRIPT.parents[1]))
+        kernels = script().evaluated()
+        for task, wrong, hung in (('rope_kv_append', lambda c: c['OFFSETS'][-1] == 32, lambda c: c['OFFSETS'][-1] == 1),
+                                  ('paged_gqa_decode', lambda c: c['KV_LEN'][0] == 256,
+                                   lambda c: c['KV_LEN'][0] == 256 and not c['Q'][0, 0, :2].any())):
+            names, wrongs, hangs = [], [], []
+            for name, inputs in importlib.import_module(task + '_reference').cases(1):
+                names.append(name)
+                wrongs += [name] if wrong(inputs) else []
+                hangs += [name] if hung(inputs) else []
+            self.assertEqual(kernels[task + ', wrong then hung'][2], wrongs[0])
+            self.assertGreater(names.index(hangs[0]), names.index(wrongs[0]))
+
+
 if __name__ == '__main__':
     unittest.main()
