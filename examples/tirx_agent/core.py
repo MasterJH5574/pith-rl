@@ -55,8 +55,10 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
 # less left. Every version names the per-command time limit and its value when the sandbox stops a
 # command (v11 alone did until 2026-12-11), and says that a longer timeout inside the command does not
 # extend it. v12 is v11 with the generated tokens first everywhere, since they usually run out first, and an
-# episode_progress that gives each budget as "LEFT left of TOTAL" (shown_progress): "turns_remaining": 176 was read
-# as turn 176 of 180. The event of a v12 turn keeps the numbers under the old names (event['episode_progress']).
+# episode_progress with one number for each budget, what is left of it (shown_progress): "turns_remaining": 176 was read
+# as turn 176 of 180, and "163698 left of 163840" as 142 left, on which a GQA episode submitted in its second turn. The
+# totals are in the system text and the prompt. The event of a v12 turn keeps the numbers under the old names
+# (event['episode_progress']).
 EPISODE_MESSAGES = ('v10', 'v11', 'v12')
 GENERATED_STATED = ('v11', 'v12')  # the versions that state and always report the generated-token budget
 BUDGET_PARAGRAPH = ('Budget\n- Turns and context tokens are limited, and every tool result reports what remains. The\n'
@@ -261,18 +263,14 @@ def budget_instructions(instructions, turns, context, generated, version='v11'):
     return instructions.replace(BUDGET_PARAGRAPH, paragraph.format(turns=turns, context=context, generated=generated))
 
 
-BUDGET_LEFT = '{left} left of {total}'
-
-
-def shown_progress(progress, version, turns, context, generated=None):
-    """The episode_progress the model sees, of the numbers left and the episode's totals: `progress` itself before
-    v12; in v12 the generated tokens first, each budget as BUDGET_LEFT, then the other fields unchanged."""
+def shown_progress(progress, version):
+    """The episode_progress the model sees, of the numbers left: `progress` itself before v12; in v12 the generated
+    tokens first, each budget as NAME_left, then the other fields unchanged."""
     if version != 'v12':
         return progress
-    budgets = (('generated_tokens', 'generated_tokens_remaining', generated),
-               ('context_tokens', 'context_tokens_remaining', context), ('turns', 'turns_remaining', turns))
-    shown = {name: BUDGET_LEFT.format(left=progress[key], total=total) for name, key, total in budgets if key in progress}
-    return {**shown, **{k: v for k, v in progress.items() if k not in {key for _, key, _ in budgets}}}
+    names = {f'{name}_remaining': f'{name}_left' for name in ('generated_tokens', 'context_tokens', 'turns')}
+    shown = {name: progress[key] for key, name in names.items() if key in progress}
+    return {**shown, **{key: value for key, value in progress.items() if key not in names}}
 
 
 # "turn_cap_note": true (generate.py; off by default) states the per-turn generation cap: a bullet at the
@@ -673,6 +671,27 @@ CPU_CHECK_TIME = '{seconds} s of {limit} s limit'
 CPU_CHECK_RERUN = '; a check that takes longer is run again with a {rerun} s limit'
 
 
+# Which of the CPU checks a stopped gate did not finish (checked_evaluator._stopped_checks), after why.
+CHECKS_UNFINISHED = ' {names} did not finish.'
+CHECKS_NOT_STARTED = ' {names} was not started.'
+
+
+def unfinished_reason(report, messages, message=None):
+    """Why the CPU checks reached no verdict on a candidate, and which check did not finish: the sentence of a result
+    of theirs alone (message, else tool_result's of their report), without what follows from it for the grade."""
+    if message is None:
+        message = tool_result({'evaluated_by': 'cpu_gate', **report}, None, None, messages=messages)['message']
+    for ending in (NOT_GRADED, CPU_NO_VERDICT, COMPILE_FAILED):
+        message = message.removesuffix(ending)
+    stopped = report.get('cpu_checks_stopped') or {'unfinished': [
+        name for name, check in (report.get('cpu_checks') or {}).items()
+        if isinstance(check, dict) and check.get('failure_kind') in ('checker_execution', 'checker_unsupported')]}
+    if stopped['unfinished'] and message == UNGRADED['checker_execution']:
+        message = ''  # which one says it
+    return (message + ''.join(text.format(names=' and '.join(stopped[key])) for key, text in (
+        ('unfinished', CHECKS_UNFINISHED), ('not_started', CHECKS_NOT_STARTED)) if stopped.get(key))).strip()
+
+
 def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False,
                 findings=frozenset(), source=None, report_files=None, start_ms=None, same_as=None):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
@@ -696,7 +715,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     unchecked = record['unscored_pass']
     # What kept the CPU checks from a verdict, in the words of the model's own check: those of a GPU outcome are
     # beside it (checked_evaluator._evaluate_unfinished).
-    unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
+    gate_stop = report.get('cpu_gate_unfinished') or {}
+    unfinished = gate_stop.get('cpu_checks')
     if record['outcome'] == 'passed':
         shown.update(status='passed', **_timing(report, start_ms))
     else:
@@ -757,14 +777,11 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             # On a result without a GPU verdict an engine error's message is for the logs only.
             stop = feedback.no_verdict_stop(unfinished or report.get('cpu_checks'), source, engine=bool(unchecked))
             if unchecked:
-                reason = shown['message']
-                for ending in (NOT_GRADED, CPU_NO_VERDICT, COMPILE_FAILED):
-                    reason = reason.removesuffix(ending)
-                shown['message'] = UNCHECKED_PASS.format(reason=stop or reason)
+                shown['message'] = UNCHECKED_PASS.format(reason=stop or unfinished_reason(report, messages, shown['message']))
                 if stop:
                     details.pop('error', None)
-            elif stop:
-                details['cpu_check'] = stop
+            elif stop or gate_stop.get('failure_kind'):
+                details['cpu_check'] = stop or unfinished_reason(gate_stop, messages)
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:
@@ -812,8 +829,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if frames:
                 details['where'] = frames
             stop = feedback.no_verdict_stop(unfinished, source)
-            if stop:
-                details['cpu_check'] = stop
+            if stop or gate_stop.get('failure_kind'):
+                details['cpu_check'] = stop or unfinished_reason(gate_stop, messages)
         if details:
             shown['details'] = details
     reused = (report.get('evaluation_reused_from') or {}).get('candidate')
@@ -1438,9 +1455,6 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     entry = kernel_entry(task_metadata) if export_check else None
     started = time.monotonic()
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
-    # The whole episode's (turns, context, generated tokens), also in the segment after a first correct candidate.
-    episode_budget = (len(sample.metadata['tirx_events']) + max_turns, max_context,
-                      None if max_generated_tokens is None else generated_before + max_generated_tokens)
 
     def expired():
         if deadline is None:
@@ -2054,7 +2068,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
             def framed():
                 """The observation under the progress as it stands."""
-                shown = shown_progress(progress, episode_messages, *episode_budget)
+                shown = shown_progress(progress, episode_messages)
                 if isinstance(plain, list):
                     # The progress rides on the first of several tool responses.
                     return [{'episode_progress': shown, 'tool_result': plain[0]},

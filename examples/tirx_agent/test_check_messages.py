@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -18,6 +19,8 @@ from .test_harness_messages import BASE, HarnessTool, load
 
 class Tensor:
     """A stand-in for a TIRx value: it has items, but no length and no iterator."""
+    ty = types.SimpleNamespace(shape=[4])
+
     def __getitem__(self, index):
         return index
 
@@ -81,10 +84,28 @@ def k(A: txl.Tensor((64, 64), "uint32")):
                 at = self.line(source, statement.splitlines()[0])
                 self.assertTrue(text.startswith(f'line {at}: `{statement.splitlines()[0]}`: `r` is a TIRx value'), text)
                 self.assertIn('r[0], r[1], ...', text)
+        # The value is on a later line of the call that runs (gemm_swiglu episode 4 read only of its memory).
+        source, text = self.explain('print(\n    1,\n    *r)\n', stop=True)
+        self.assertTrue(text.startswith(f'line {self.line(source, "*r)")}: `*r)`: `r` is a TIRx value'), text)
         for statement in ('while True:\n    x = [0] * 9', 'q = [1]\nfor x in q:\n    q.append(x)'):
             text = self.explain(statement + '\n', stop=True)[1]
             self.assertIn('did not finish', text)
             self.assertNotIn('TIRx value', text)
+
+    def test_the_part_of_the_line_that_python_marks_is_quoted(self):
+        def library(*values):
+            raise TypeError('no such operand')
+        for body, code, part in (
+                # The mxfp8_gemm episode 2 changed d[...] four times; vals[c] was the error.
+                ('fail(d[c * 128], vals[c])\n', 'fail(d[c * 128], vals[c])', 'vals[c]'),
+                ('x = "é", vals[c]\n', 'x = "é", vals[c]', 'vals[c]'),
+                ('fail(d,\n     vals[\n         c])\n', 'vals[', 'vals[ c]')):
+            source, text = self.explain('vals, d, c = [1, 2], r, 1.5\n' + body, library)
+            self.assertEqual(text, f'line {self.line(source, code)}: `{code}`: in `{part}`: '
+                                   'list indices must be integers or slices, not float')
+        # The mark is the whole statement, or the error comes from a library: as before.
+        self.assertRegex(self.explain('[1][1.5]\n')[1], r'^line \d+: `\[1\]\[1\.5\]`: list indices')
+        self.assertRegex(self.explain('x = fail(r)\n', library)[1], r'^line \d+: `x = fail\(r\)`: no such operand$')
 
     def test_a_positional_reinterpret_type_is_named(self):
         def fail(value):
@@ -150,7 +171,7 @@ import json, sys, time, types
 from pathlib import Path
 sys.path.insert(0, {base!r})
 sys.modules['checker_compat'] = types.SimpleNamespace(CheckerUnsupportedError=ValueError, normalize_for_checks=None,
-                                                      checked_loop_form=None, representative_check=None)
+                                                      checked_loop_form=None, data_independent=None, representative_check=None)
 import harness_check as h
 h.load_kernel = lambda path, entry, parameters: None
 def step(path, mode, spec):
@@ -263,7 +284,7 @@ class StoppedCheckTests(unittest.TestCase):
             self.assertEqual(source.count(main), 1)
             (work / 'tool.py').write_text(source.replace(main, STAND_IN.format(at=at, end=end) + main))
             (work / 'checker_compat.py').write_text('CheckerUnsupportedError = ValueError\nnormalize_for_checks = '
-                                                    'checked_loop_form = representative_check = None\n')
+                                                    'checked_loop_form = data_independent = representative_check = None\n')
             if kernel is not None:
                 (work / 'kernel.py').write_text(kernel)
             tool = f'{sys.executable} {work}/tool.py {mode} {work}/kernel.py'
@@ -309,6 +330,28 @@ class StoppedCheckTests(unittest.TestCase):
         printed = self.assert_stopped(out, saved, 'was stopped by SIGTERM', None)
         self.assertEqual(printed['report'], {'verdict': None, 'findings': [],
                                              'summary': 'racecheck produced no report (see reason).'})
+
+    def test_a_large_expression_is_named_as_the_check_runs_and_in_a_stopped_result(self):
+        place = 'type("L", (), dict(source_name=type("N", (), dict(name=str(path))), start_line=7))'
+        text = 'he largest expression of the kernel (kernel.py:7) has 229,374 operations once written out.'
+        for end in ('os.kill(os.getpid(), 9)', 'time.sleep(50)'):
+            status, out, saved = self.command('dump', 'dump', f'PROGRESS.large_expression(229374, {place}); {end}',
+                                              'timeout 3 {tool}')
+            printed = self.assert_stopped(out, saved, 'was', None, running='dump')
+            self.assertIn(' started. T' + text, printed['reason'])
+            self.assertNotIn('common cause', printed['reason'] + self.err)  # only the facts below EXPRESSION_CAUSE
+            self.assertEqual(self.err.count('\ndump: t' + text), 1)
+        end = f'globals().update(EXPRESSION_CAUSE=229374); PROGRESS.large_expression(229374, {place}); time.sleep(50)'
+        status, out, saved = self.command('dump', 'dump', end, 'timeout 3 {tool}')
+        self.assertIn(text + ' A common cause is a Python value rebuilt from itself', json.loads(out)['reason'])
+        # Killed together with its supervisor, as at the time limit of a command: the line and the file still say it
+        status, out, saved = self.command('dump', 'dump', f'PROGRESS.large_expression(229374, {place}); time.sleep(50)',
+                                          'timeout -s KILL 2 {tool}; sleep .3')
+        self.assertEqual(out, '')
+        self.assertIn('\ndump: t' + text, self.err)
+        self.assertIn(text, saved['large_expression'])
+        status, out, saved = self.command('dump', 'dump', f'PROGRESS.large_expression(229374, {place})')
+        self.assertNotIn('large', out + json.dumps(saved))
 
     def test_a_killed_process(self):
         for end, code, how in (('os.kill(os.getpid(), signal.SIGKILL)', 137, r'was killed \(SIGKILL\), as the sandbox '

@@ -1,7 +1,9 @@
+import argparse
 import asyncio
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -241,7 +243,41 @@ class GpuRunTest(unittest.TestCase):
                                   '/workspace/a'),
                          ['/workspace/a/k.py', '--fill', '-1', '--inputs', '/workspace/a/x.npz',
                           '--save=/workspace/a/o.npz', '--set', 'X=1'])
-        self.assertEqual(absolute(['k.py'], '/workspace'), ['k.py'])
+        self.assertEqual(absolute(['k.py'], '/workspace'), ['/workspace/k.py'])
+        self.assertEqual(absolute(['--ben', '--inp=x.npz', '--', 'k.py'], '/workspace/a'),
+                         ['--bench', '--inputs=/workspace/a/x.npz', '/workspace/a/k.py'])
+        self.assertEqual(absolute(['--s', 'k.py', '--entry'], '/workspace'), ['--s', '/workspace/k.py', '--entry'])
+
+    def test_every_run_kernel_option_before_and_after_file(self):
+        gpu_run, shim = self.gpu_run, self.gpu_run._shim()
+        run_kernel = _module('run_kernel')
+        given = {'--inputs': 'x.npz', '--save': 'o.npz', '--atol': '-1', '--rtol': '1e-3', '--reps': '5', '--fill': '-1',
+                 '--stage': 'run'}
+        actions = [action for action in run_kernel.command_line()._actions
+                   if action.option_strings and action.option_strings[-1] != '--help']
+        self.assertEqual(shim.RUN_KERNEL_VALUED, {action.option_strings[0] for action in actions
+                                                  if action.nargs != 0 and action.help != argparse.SUPPRESS
+                                                  or action.dest == 'reps'})
+        for action in actions:
+            option = action.option_strings[0]
+            value = given.get(option, 'word')
+            for words in ([option],) if action.nargs == 0 else ([option, value], [f'{option}={value}']):
+                read = []
+                for argv in ([*words, 'k.py'], ['k.py', *words]):
+                    with self.subTest(argv=argv):
+                        full = gpu_run.absolute_arguments(argv, '/workspace/a')
+                        read.append(vars(gpu_run._options(full)))
+                        self.assertEqual(read[-1]['file'], '/workspace/a/k.py')
+                        self.assertEqual(vars(run_kernel.command_line().parse_args(full)), read[-1])
+                        path = '/workspace/a/' + value if option in ('--inputs', '--save') else None
+                        if path:
+                            self.assertEqual(read[-1][action.dest], path)
+                self.assertEqual(read[0], read[1])
+        for option in ('--save', '--inputs'):  # without its value
+            with self.assertRaisesRegex(ValueError, f'argument {option}: expected one argument'):
+                gpu_run._options(gpu_run.absolute_arguments(['k.py', option, '--bench'], '/workspace'))
+        with self.assertRaisesRegex(ValueError, 'the following arguments are required: file'):
+            gpu_run._options(['--entry', 'k'])
 
     def test_commands_before_the_tool_run_in_the_sandbox_first(self):
         gpu_run = self.gpu_run
@@ -720,6 +756,17 @@ class ChannelTest(unittest.TestCase):
         self.gpu_run.WORKSPACE = self.saved_workspace
         self.scratch.cleanup()
 
+    def test_file_after_the_options_of_a_run(self):
+        (self.root / 'a').mkdir()
+        (self.root / 'a/k.py').write_text('kernel = 1\n')
+        runner = self.runner()
+        for words in (['--entry', 'k', '--sho', '1 + 1', '--save', 'o.npz', 'k.py'],
+                      ['--profile', '--save=o.npz', 'k.py']):
+            result = self.run_command('cd a && python3 ../.tirx/run_kernel.py ' + shlex.join(words), runner)
+            self.assertIn('ran k once', result['output'])
+            self.assertEqual(self.requests[-1]['files'], ['a/k.py'])
+        self.assertEqual(runner.used, 1 + 2)
+
     def runner(self, limit=40, delay=0.0):
         gpu_run = self.gpu_run
         test = self
@@ -809,6 +856,37 @@ class ChannelTest(unittest.TestCase):
         self.assertIn('ran k once', result['output'])
         self.assertEqual(self.requests[-1]['files'], ['k/helper.py', 'k/kernel.py'])
         self.assertEqual(self.requests[-1]['args'][0], '/work/k/kernel.py')
+
+    def test_only_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
+        output, previous = self.root / 'run-output.npz', self.root / 'run-output.previous.npz'
+        tool = self.root / '.tirx/run_kernel.py'
+        tool.chmod(0o644)
+        tool.write_text(tool.read_text().replace("DEFAULT_SAVE = '/workspace/", f"DEFAULT_SAVE = '{self.root}/"))
+        (self.root / 'kernel.py').write_text('k = 1')
+        runner, completed = self.runner(limit=4), {'status': 'COMPLETED'}
+        ran = {'stdout': 'ran k once\n', 'stderr': '', 'exit_code': 0, 'step': 'run'}
+        failed = {'stdout': '', 'stderr': 'no such name\n', 'exit_code': 3, 'step': 'compile'}
+
+        def answered(*answer):
+            def request(files, args, stem):
+                if answer[0] is None:
+                    raise OSError('refused')
+                return dict(answer[0]), completed
+            return mock.patch.object(runner, 'request', request)
+        with mock.patch.object(self.gpu_run.RUN_KERNEL, 'DEFAULT_SAVE', str(output)):
+            for name, answer, flags, limit, files in (
+                    ('saves', {**ran, 'arrays': base64.b64encode(b'new').decode()}, '', 4, (b'new', b'last')),
+                    ('saves nothing', ran, '', 4, (None, b'last')), ('does not compile', failed, '', 4, (None, b'last')),
+                    ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (b'last', b'before')),
+                    ('unreachable', None, '', 4, (b'last', b'before')), ('no runs left', ran, '', 0, (b'last', b'before')),
+                    ('mistyped', ran, '--fil 1 --typo', 4, (b'last', b'before'))):
+                output.write_bytes(b'last')
+                previous.write_bytes(b'before')
+                runner.limit = limit
+                with self.subTest(name), answered(answer):
+                    result = self.run_command(f'python3 .tirx/run_kernel.py kernel.py {flags}', runner)
+                    self.assertEqual(tuple(path.read_bytes() if path.exists() else None for path in (output, previous)), files,
+                                     result['output'])
 
     def test_a_loop_stops_at_the_episode_cap(self):
         runner = self.runner(limit=3)
@@ -1001,7 +1079,7 @@ HARNESS = r'''
 extern const CUlaunchConfig *seen_config; extern CUlaunchConfig seen; extern CUlaunchAttribute seen_attrs[8];
 extern int set_calls, set_value, set_attribute, set_result; extern CUfunction seen_function; extern void **seen_params;
 int main(int argc, char **argv) {
-  CUlaunchAttribute attrs[8]; unsigned n = 0;
+  CUlaunchAttribute attrs[8] = {{0}}; unsigned n = 0;  /* all of a value is printed, also what its kind leaves unset */
   set_result = atoi(argv[1]);
   for (int i = 2; i < argc && n < 8; ++i, ++n) {
     if (argv[i][0] == 'c') {
@@ -1260,12 +1338,18 @@ class LimitTest(unittest.TestCase):
     def test_a_stopped_compile_does_not_read_as_a_hung_kernel(self):
         import types
         from .gpu_run import GpuRunner
-        text = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
-                'kernel was not launched. Time in the queue is not counted.')
+        start = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
+                 'kernel was not launched. This says nothing about whether the kernel is correct. ')
+        text = (start + "evaluate compiles the task's kernel, once its CPU checks have passed, with a longer limit: at "
+                'least 600 s of CPU time. Time in the queue is not counted.')
         for end in ({'exit_code': 152}, {'exit_code': None, 'timed_out': True}):
             shown, code = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
                                              {'status': 'COMPLETED'}, 1)
             self.assertEqual((shown.split('\n', 1)[1], code), ('run_kernel: ' + text, 1))
+            for entry in (['--entry', 'probe'], ['--entry=probe']):  # a test kernel, which evaluate does not compile
+                shown, _ = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
+                                              {'status': 'COMPLETED'}, 1, ['probe.py', *entry])
+                self.assertEqual(shown.split('\n', 1)[1], 'run_kernel: ' + start + 'Time in the queue is not counted.')
         self.assertIn('kcoral_compute_sanitizer: ' + text, self.tool(
             {'step': 'compile', 'stdout': '', 'returncode': 152, 'timed_out': False}, 'kcoral_compute_sanitizer')[1])
 
@@ -1356,6 +1440,96 @@ print(r.noted_load({path!r}))
         self.assertRegex(first, r'^run_kernel: compile: loading slow\.py, which traces its kernels, had taken 0 s and was at '
                                 r'slow\.py:[45] `(while|pass)')
         self.assertRegex(last, r'^run_kernel: compile: slow\.py was loaded after 1 s and its kernel was being compiled$')
+
+    def test_a_kernel_and_its_helpers_run_from_their_text_not_from_cached_bytecode(self):
+        # Python takes cached bytecode for a source of the same size and whole-second mtime.
+        code = """
+import importlib.util, json, os, sys, traceback, types
+sys.path.insert(0, {directory!r})
+sys.modules['tvm_tirx'] = types.ModuleType('tvm_tirx')
+import run_kernel as r
+from pathlib import Path
+path = Path({path!r})
+if {loader!r} == 'run_kernel':
+    entry, func = r.load(path)
+    r.BESIDE = path.parent
+    print(r.evaluate('mine.VALUE', {{}}, '--show'))
+else:
+    spec = importlib.util.spec_from_file_location('precompile', {precompile!r})
+    p = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(p)
+    p.TOOLS = r.shared()
+    func = p.kernels(p.load(str(path)))[0]
+    print(sys.modules['mine'].VALUE)
+print(func.params, func.body, func.where)
+try:
+    func.fail()
+except ZeroDivisionError as error:
+    print([[f.filename, f.lineno, f.line] for f in traceback.extract_tb(error.__traceback__)][1:])
+"""
+        kernel = ('import mine\nfrom part.inner import SMALL\nimport sys\nclass K:\n    params, body, attrs = {0}, (mine.VALUE, SMALL), 0\n'
+                  '    where = [sys._getframe().f_code.co_filename, sys._getframe().f_lineno]\n    def fail():\n        mine.fail({0})\n'
+                  'k = K\ndel K\n')
+        helper = 'VALUE = {0}\ndef fail(x):\n    return x / 0  # {0}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(os.path.realpath(directory))
+            (root / 'part').mkdir()
+            files = {root / 'kernel.py': kernel, root / 'mine.py': helper, root / 'part/__init__.py': '# {0}\n',
+                     root / 'part/inner.py': 'SMALL = {0}\n'}
+            for value in (2, 8):
+                for path, text in files.items():
+                    path.write_text(text.format(value))
+                    os.utime(path, (1_000_000_000, 1_000_000_000))
+                    if value == 2:
+                        import py_compile
+                        py_compile.compile(str(path), doraise=True)
+            stale = subprocess.run([sys.executable, '-c', 'import mine; print(mine.VALUE)'], cwd=root, capture_output=True, text=True)
+            self.assertEqual(stale.stdout, '2\n')  # what plain Python does
+            source = Path(_module('run_kernel').__file__)
+            for loader in ('run_kernel', 'precompile'):
+                with self.subTest(loader=loader):
+                    done = subprocess.run([sys.executable, '-c', code.format(
+                        directory=str(source.parent), path=str(root / 'kernel.py'), loader=loader,
+                        precompile=str(source.with_name('precompile.py')))], cwd=root, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(done.stdout.splitlines(), [
+                        '8', f"8 (8, 8) ['{root}/kernel.py', 6]",
+                        str([[f'{root}/kernel.py', 8, 'mine.fail(8)'], [f'{root}/mine.py', 3, 'return x / 0  # 8']])], done.stderr)
+
+    def test_a_slow_load_names_the_kernels_largest_expression(self):
+        # On the GPU machine there is no harness_check.py, and in the sandbox the shared file is sitecustomize.py. --cpu shows
+        # each line, and so has it in one of them only.
+        code = """
+import sys
+sys.path.insert(0, {directory!r})
+import run_kernel as r
+e = r.shared()
+assert e.__name__ == {module!r}, e
+r.LOADING_SECONDS = 0.3
+e.checked_expression = lambda frame: (e.EXPRESSION_NODES + 1, None)
+def load(path, entry=None):
+    exec(compile(open(path).read(), path, 'exec'), {{}})
+    return 'k', None
+r.load = load
+r.noted_load({path!r}, prefix={prefix!r})
+"""
+        fact = '; the largest expression of the kernel has more than 2,000,000 operations once written out. A common cause is'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'slow.py'
+            path.write_text('import time\nend = time.monotonic() + 1\nwhile time.monotonic() < end:\n    pass\n')
+            files, sandbox = run_tool.tool_files(), Path(directory) / 'sandbox'
+            (sandbox / 'python').mkdir(parents=True)
+            for name in ('run_kernel.py', 'python/sitecustomize.py'):
+                (sandbox / name).write_bytes(files[name].read_bytes())
+            for prefix, module, where in (('run_kernel: compile: ', 'endless_iteration', files['run_kernel.py'].parent),
+                                          ('run_kernel: ', 'sitecustomize', sandbox)):
+                done = subprocess.run([sys.executable, '-c', code.format(
+                    directory=str(where), path=str(path), prefix=prefix, module=module)], capture_output=True, text=True,
+                    timeout=60, env={**os.environ, 'PYTHONPATH': str(sandbox / 'python')} if where == sandbox else None)
+                loading = [line for line in done.stderr.splitlines() if 'loading slow.py' in line]
+                self.assertGreater(len(loading), 1, done.stderr)
+                self.assertEqual([fact in line for line in loading],
+                                 [prefix == 'run_kernel: compile: ' or not i for i in range(len(loading))])
+                self.assertFalse(loading[0].endswith('.'))
 
     def test_output_before_the_cpu_limit_arrives(self):
         """The launcher's script under the sandbox's own prlimit, its environment from _tool_env."""
@@ -1452,6 +1626,50 @@ class DeviceInitTest(unittest.TestCase):
         self.assertEqual(runner.device_failure(88, b'tirx-device-check ok\n' + failed), (None, failed))
         self.assertEqual(runner.device_failure(1, failed)[0], None)
         self.assertEqual(runner.device_failure(88, b'no check line\n'), (None, b'no check line\n'))
+
+    def started(self, code, seconds=20, tool='run_kernel'):
+        """remote_runner._start of a process that runs `code`, with wait_for_go of the real launcher at hand."""
+        import subprocess
+        import sys
+        from unittest import mock
+        runner = _module('remote_runner')
+        prepared = runner._Prepared()
+        self.addCleanup(prepared.close)
+        head = f'import sys, time; sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / 'setup/tirx-b200')!r}); from tool_launcher import wait_for_go\n'
+        prepared.proc = subprocess.Popen([sys.executable, '-B', '-c', head + code], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with mock.patch.object(runner, 'READY_SECONDS', seconds):
+            runner._start(prepared, time.monotonic(), tool, 'the kernel was launched')
+        return prepared
+
+    def test_what_an_expression_prints_does_not_hide_that_the_run_is_ready(self):
+        launcher, runner = _module('tool_launcher'), _module('remote_runner')
+        self.assertEqual((launcher.READY, launcher.PREPARING), (runner.READY, runner.PREPARING))
+        go = 'sys.exit(wait_for_go(()))'
+        for printed, kept in (('', b''), ('print("a"); print("ready {}")\n', b'a\nready {}\n'),
+                              ('print("no newline", end="")\n', b'no newline\n'),
+                              ('print("tirx-ready {x}")\n', b'tirx-ready {x}\n'),
+                              ('print("x" * 300000)\n', b'x' * 300000 + b'\n')):
+            with self.subTest(printed=printed):
+                prepared = self.started(printed + go)
+                self.assertIsNone(prepared.result)
+                self.assertEqual(prepared.ready['failed'], {})
+                self.assertEqual(prepared.stdout, kept)
+                prepared.proc.communicate()  # the request ended: no go
+                self.assertEqual(prepared.proc.returncode, launcher.NOT_READY)
+
+    def test_a_run_that_was_never_ready_does_not_end_as_a_success(self):
+        note = 'run_kernel: the run ended before the kernel was launched\n'
+        result = self.started('print("mine", end=""); sys.exit(0)').result
+        self.assertEqual((result['exit_code'], result['stdout'], result['timed_out']), (1, 'mine\n' + note, False))
+        result = self.started('print("run_kernel: refused"); sys.exit(2)').result
+        self.assertEqual((result['exit_code'], result['stdout']), (2, 'run_kernel: refused\n'))
+        # Out of time in the model's expression, and in our own imports, which is no run of the model's.
+        result = self.started('print("mine", flush=True); time.sleep(60)', seconds=2).result
+        self.assertEqual((result['exit_code'], result['stdout']),
+                         (1, 'mine\nrun_kernel: stopped at its time limit before the kernel was launched\n'))
+        result = self.started('print("tirx-preparing", flush=True); time.sleep(60)', seconds=2).result
+        self.assertEqual((result['step'], result['error']), ('unavailable', 'the run was not ready in time'))
 
     def test_run_user_ends_a_device_failure_before_any_gpu_work(self):
         from unittest import mock
@@ -1719,8 +1937,9 @@ class ExpressionTest(unittest.TestCase):
             kernel.BESIDE = Path(directory)
             for text in ('refcalc.ref(X)', '[refcalc.ref(x) for x in X]', '__import__("refcalc").ref(X)'):
                 self.assertEqual(list(kernel.evaluate(text, values, '--expect')), [0, 2, 4])
-                with self.assertRaises(kernel._Undecided):  # it may read files: the GPU run decides
-                    kernel._check_expression(text, values, '--expect')
+            self.assertEqual(list(kernel._check_expression('refcalc.ref(X)', values, '--expect')), [0, 2, 4])
+            with self.assertRaises(kernel._Undecided):  # it may read files: the GPU run decides
+                kernel._check_expression('__import__("refcalc").ref(X)', values, '--expect')
             with self.assertRaisesRegex(kernel.RunError, "name 'other' is not defined"):
                 kernel._check_expression('other.ref(X)', values, '--expect')
             self.assertEqual(sys.path, path)

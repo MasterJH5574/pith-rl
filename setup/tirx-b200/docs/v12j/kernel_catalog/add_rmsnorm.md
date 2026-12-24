@@ -10,7 +10,7 @@ kernels (`inline`: a decorated module-level function, `factory`: a kernel traced
 
 | path | lines | instructions | arch | kernels | description |
 |---|---|---|---|---|---|
-| tirx_kernels/attention/flash_attention2.py | 932 | mma.sync, ldmatrix, cp.async, shfl | sm_120a | factory | FlashAttention-2-style tensor-core GQA prefill attention over packed variable-length |
+| tirx_kernels/attention/flash_attention2.py | 1240 | mma.sync, ldmatrix, cp.async, shfl | sm_120a | factory | FlashAttention-2-style tensor-core GQA prefill attention over packed variable-length |
 | tirx_kernels/dense_attention/rubin_dense_prefill.py | 2298 | tcgen05.mma, tcgen05.ld/st, TMA, bulk copy, mbarrier | sm_107a | factory | Dense BF16 prefill with tiled online softmax and split-work reduction. |
 | tirx_kernels/dense_attention/rubin_paged_decode.py | 4576 | mma.sync, ldmatrix, TMA, mbarrier, shfl | sm_107a | factory | Paged GQA decode with split-KV partial-result reduction. |
 | tirx_kernels/dsa_indexer/rubin_dsa_indexer.py | 2034 | mma.sync, tcgen05.mma, tcgen05.ld/st, ldmatrix, TMA, bulk copy, mbarrier, shfl | sm_107a | factory | Signed DSA scoring with stable top-k selection. |
@@ -25,7 +25,7 @@ kernels (`inline`: a decorated module-level function, `factory`: a kernel traced
 | tirx_kernels/gemm/allgather_gemm.py | 1422 | tcgen05.mma, tcgen05.ld/st, TMA, bulk copy, mbarrier, shfl | sm_100a | factory | Tensor-parallel AllGather + FP16 GEMM for SM100. |
 | tirx_kernels/gemm/fp16_bf16_gemm.py | 1008 | tcgen05.mma, tcgen05.ld/st, TMA, bulk copy, mbarrier | sm_100a, sm_103a, sm_107a, sm_110a, sm_120a | factory | KERNEL_META name: fp16_bf16_gemm, category: gemm |
 | tirx_kernels/gemm/gemm_reduce_scatter.py | 1523 | tcgen05.mma, tcgen05.ld/st, TMA, bulk copy, mbarrier | sm_100a | factory | Direct TP1/TP4 port of the fused persistent dynamic-multimem GemmRS kernel. |
-| tirx_kernels/gemm/nvfp4_gemm.py | 1278 | tcgen05.mma, tcgen05.ld/st, tcgen05.cp, stmatrix, TMA, bulk copy, mbarrier | sm_100a, sm_103a, sm_107a | factory | KERNEL_META name: nvfp4_gemm, category: gemm |
+| tirx_kernels/gemm/nvfp4_gemm.py | 1281 | tcgen05.mma, tcgen05.ld/st, tcgen05.cp, stmatrix, TMA, bulk copy, mbarrier | sm_100a, sm_103a, sm_107a | factory | KERNEL_META name: nvfp4_gemm, category: gemm |
 | tirx_kernels/kda/kda_backward_packed.py | 13186 | tcgen05.mma, tcgen05.ld/st, ldmatrix, stmatrix, TMA, bulk copy, mbarrier, shfl | sm_100a | factory | Native TIRx SM100a KDA backward for the packed Kimi K3 workload portfolio. |
 | tirx_kernels/kda/kda_decode_multishape.py | 6483 | bulk copy, mbarrier, shfl | sm_100a | factory | Native TIRx SM100a recurrent Kimi Delta Attention (KDA) decode, every official shape. |
 | tirx_kernels/kda/kda_forward_portfolio_multishape.py | 4398 | mma.sync, tcgen05.mma, tcgen05.ld/st, ldmatrix, stmatrix, TMA, bulk copy, mbarrier, shfl | sm_100a | factory | KDA forward: fixed split kernels and a packed-varlen fused kernel. |
@@ -90,7 +90,7 @@ kernels (`inline`: a decorated module-level function, `factory`: a kernel traced
 | tirx_kernels/ported/flashattention/flash_attention4_fp4.py | 2176 | tcgen05.mma, tcgen05.ld/st, tcgen05.cp, TMA, bulk copy, mbarrier | sm_103a | factory | Block-scaled FP4/MXFP8 FlashAttention-4 forward (SM103) with K-owned launch, roles, |
 | tirx_kernels/ported/flashattention/flash_attention4_tileop.py | 1728 | tcgen05.mma, tcgen05.ld/st, TMA, bulk copy, mbarrier | sm_100a | inline, factory | FlashAttention-4 in native TIRx TVMScript and CUDA tile operations. |
 | tirx_kernels/ported/flashattention/flash_attention_backward.py | 1755 | tcgen05.mma, tcgen05.ld/st, TMA, bulk copy, mbarrier, shfl | sm_100a, sm_103a, sm_107a, sm_110a | factory | SM100 two-CTA FlashAttention backward in the ``tirx_kernels.tirx_lite`` DSL. |
-| tirx_kernels/ported/flashinfer/activation/act_and_mul.py | 445 | - | sm_100a, sm_103a, sm_107a, sm_110a, sm_120a | factory | FlashInfer ``act_and_mul_kernel`` port. |
+| tirx_kernels/ported/flashinfer/activation/act_and_mul.py | 450 | - | sm_100a, sm_103a, sm_107a, sm_110a, sm_120a | factory | FlashInfer ``act_and_mul_kernel`` port. |
 | tirx_kernels/ported/flashinfer/activation/silu_and_mul_nvfp4_experts_quantize.py | 693 | - | sm_100a, sm_103a, sm_107a | factory | FlashInfer ``cvt_fp16_to_fp4_expert`` port. |
 | tirx_kernels/ported/flashinfer/cascade/merge_state.py | 460 | - | sm_100a, sm_103a, sm_107a, sm_110a | factory | FlashInfer ``MergeStateKernel`` port. |
 | tirx_kernels/ported/flashinfer/fused_moe/blockscaled_contiguous_gather_grouped_gemm_swiglu_fusion_rubin.py | 1520 | tcgen05.mma, tcgen05.ld/st, tcgen05.cp, cp.async, TMA, bulk copy, mbarrier | sm_107a | factory | SM107 gathered grouped block-scaled GEMM with fused SwiGLU and FP4 output. |

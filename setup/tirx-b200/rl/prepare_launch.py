@@ -2,7 +2,7 @@
 and a training run (cluster_one_step_pithtrain.sh), on the node whose process runs the episodes.
 
 prepare() refuses the run unless the checkpoint is the verified one, the step's eight GPUs are idle, the executor's
-code and task image are the validated ones, every start kernel the run would answer from a stored grade has one
+code and task image are the validated ones and the image is this checkout's, every start kernel the run would answer from a stored grade has one
 (check_start_kernels), and each sandbox node has the memory. A training run also refuses rows it must not train on
 (check_training_rows). It then writes $TIRX_ENROOT_CONFIG: the validated executor with a node-local rootfs, a NumSim
 layer when it names none (numsim_layer), the run's sandbox widths and the nodes its sandboxes go to. The environment is
@@ -21,7 +21,7 @@ import sys
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[3])]
 from examples.tirx_agent import start_grade, start_kernel, task_registry  # noqa: E402
-from localize_rootfs import cpu_model, localize  # noqa: E402
+from localize_rootfs import check_image, cpu_model, localize  # noqa: E402
 from prepare_data import EVALUATION_TASKS  # noqa: E402
 import sandbox_memory  # noqa: E402
 import sandbox_widths  # noqa: E402
@@ -159,6 +159,7 @@ def prepare(slots, arguments=(), environ=os.environ):
     check_checkpoint(environ)
     devices = idle_gpus()
     runtime = validated_executor(environ)
+    check_image(runtime)
     print('Start kernels with a stored check:', json.dumps(check_start_kernels(environ, arguments)), flush=True)
     for task in runtime['tasks'].values():
         task['node'] = socket.gethostname()

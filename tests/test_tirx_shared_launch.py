@@ -31,7 +31,7 @@ from examples.tirx_agent import start_grade, start_kernel, task_registry  # noqa
 from examples.tirx_agent.async_steps import require_training_context, training_context  # noqa: E402
 import prepare_launch  # noqa: E402
 
-DIGEST = 'ab' * 32
+DIGEST = json.loads((REPO / 'setup/tirx-b200/runtime.json').read_text())['images']['gemm'].removeprefix('sha256:')  # check_image
 CONFIG = {'context_tokens': 131072, 'episode_turns': 180}
 BUDGET = 'Budget: 180 turns, 131072 context tokens.'
 # The stand-in python of the containers: it runs -c, answers the Ray readiness check, and records a driver's launch.

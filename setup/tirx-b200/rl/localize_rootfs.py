@@ -39,6 +39,16 @@ def verify_extraction(root, image):
             raise RuntimeError(f'Task provenance mismatch in the local extraction: {path}')
 
 
+def check_image(runtime, manifest=HERE.parent / 'runtime.json'):
+    """This checkout's code runs only on the image that runtime.json names. The CPU gate and the checkers in the image change
+    together: the racecheck of the images from December 24 on lists the unordered writes of equal bytes instead of
+    refusing them, and a gate that does not read the list would call such a kernel clean."""
+    images = {task['source_image'] for task in runtime['tasks'].values()}
+    want = json.loads(Path(manifest).read_text())['images']['gemm']
+    if images != {want}:
+        raise RuntimeError(f'The executor runs image {sorted(images)}, this checkout belongs to {want} (setup/tirx-b200/runtime.json)')
+
+
 def localize(runtime):
     images = {task['source_image'] for task in runtime['tasks'].values()}
     if len(images) != 1:

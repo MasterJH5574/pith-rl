@@ -44,7 +44,7 @@ class TimeKernelsTests(unittest.TestCase):
         digest = self.record.digest
         return {'correct': True, 'latency_ms': latency, 'baseline_ms': .2, 'task_id': task_id, 'sha256': digest(job.source),
                 'timer_id': HARNESS_CALIBRATION['timer_id'], 'reference_sha256': digest(files[reference]),
-                'trusted_source_hashes': {**HARNESS_CALIBRATION['timing_sha256'], worker: digest(files[worker])},
+                'trusted_source_hashes': {**{name: digest(text) for name, text in files.items()}, **HARNESS_CALIBRATION['timing_sha256']},
                 'timing_backends': ['cupti'] * 6, 'device_uuid': DEVICE, 'service_instance_id': 'i', 'service_request_id': latency,
                 **changed}
 

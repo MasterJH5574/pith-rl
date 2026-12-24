@@ -44,7 +44,7 @@ with archive.open('wb') as stream:
 subprocess.run(['tar', 'xf', str(archive), '-C', str(repository)], check=True)
 archive.unlink()
 for name in ('Dockerfile.exploration', 'requirements-development.lock',
-             'exploration_contract.py', 'harness_check.py', 'check_record.py', 'public_case.py', 'cpu_gate.py',
+             'exploration_contract.py', 'harness_check.py', 'check_record.py', 'endless_iteration.py', 'public_case.py', 'cpu_gate.py',
              'factory_contract.py', 'zoo_reference.py', 'checker_compat.py'):
     shutil.copy2(base / name, context / name)
 shutil.copy2(base / 'docs/GEMM.md', context / 'EXPLORATION.md')

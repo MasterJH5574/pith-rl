@@ -1281,7 +1281,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), include_progress=True, max_turns=5, episode_messages='v11')
         self.assertNotIn('generated_tokens_remaining', result.metadata['tirx_events'][0]['observation']['episode_progress'])
 
-    async def test_v12_reports_each_budget_as_left_of_its_total(self):
+    async def test_v12_reports_what_is_left_of_each_budget_as_one_number(self):
         actions = ['{"name":"run_command","arguments":{"command":"write kernel"}}',
                    '{"name":"run_command","arguments":{"command":"write again"}}', '{"name":"submit","arguments":{}}']
         options = dict(include_progress=True, max_turns=5, max_context=3000, max_generated_tokens=100000,
@@ -1292,9 +1292,9 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             used += len(action)
             shown = event['observation']['episode_progress']
             self.assertEqual(list(shown.items()), [
-                ('generated_tokens', f'{100000 - used} left of 100000'),
-                ('context_tokens', f'{3000 - len(request)} left of 3000'),
-                ('turns', f'{4 - turn} left of 5'), ('tokens_per_turn', 500)])
+                ('generated_tokens_left', 100000 - used),
+                ('context_tokens_left', 3000 - len(request)),
+                ('turns_left', 4 - turn), ('tokens_per_turn', 500)])
             self.assertIn(json.dumps(shown), bytes(request).decode())
             # The numbers stay readable under the old names, outside what the model sees.
             self.assertEqual(event['episode_progress'], {
@@ -1335,8 +1335,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                           max_generated_tokens=1000 - used, include_progress=True, episode_messages='v12',
                           continuation_observation={'tool_result': {'status': 'passed'}})
         shown = sample.metadata['tirx_events'][2]['observation']['episode_progress']
-        self.assertEqual(shown['turns'], '2 left of 5')
-        self.assertEqual(shown['generated_tokens'], f'{1000 - used - len(action)} left of 1000')
+        self.assertEqual(shown['turns_left'], 2)
+        self.assertEqual(shown['generated_tokens_left'], 1000 - used - len(action))
 
     async def test_v11_warns_on_the_generated_budget_when_it_is_lower(self):
         action = '{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 200)
@@ -1375,12 +1375,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result = {'candidate': 2, 'status': 'passed', 'latency_ms': 1., 'best': {'candidate': 2, 'latency_ms': 1.}}
         for several in (False, True):
             observation = continuation_observation([result, result] if several else result, 64, 20000, length,
-                                                   generated_left=5000, turn_tokens=6144, version='v12',
-                                                   budget=(180, 131066, 163840))
+                                                   generated_left=5000, turn_tokens=6144, version='v12')
             first = observation[0] if several else observation
             self.assertEqual(first, {'episode_progress': {
-                'generated_tokens': '5000 left of 163840',
-                'context_tokens': f'{20000 - length(observation)} left of 131066', 'turns': '64 left of 180',
+                'generated_tokens_left': 5000,
+                'context_tokens_left': 20000 - length(observation), 'turns_left': 64,
                 'tokens_per_turn': 6144}, 'tool_result': result})
 
     def test_continuation_is_the_first_pass_with_the_usual_progress(self):
@@ -4434,7 +4433,7 @@ class CurrentProgressTests(unittest.IsolatedAsyncioTestCase):
     def test_strip_progress_removes_only_the_tool_results_progress(self):
         from .compaction import strip_progress
         for progress in ({'turns_remaining': 3, 'context_tokens_remaining': 1200, 'budget_warning': 'Context is low: act.'},
-                         {'generated_tokens': '9 left of 50', 'context_tokens': '1200 left of 9000', 'turns': '3 left of 5'}):
+                         {'generated_tokens_left': 9, 'context_tokens_left': 1200, 'turns_left': 3}):
             with self.subTest(progress=progress):
                 self.strips(strip_progress, progress)
 

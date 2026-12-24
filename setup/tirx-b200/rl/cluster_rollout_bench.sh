@@ -2,7 +2,9 @@
 # Rollout-only step on one node: one group of twenty siblings of one task with real sandboxes and
 # judge, SGLang engines on this step's eight GPUs, no trainer, no weight sync, no checkpoint. Runs in
 # the cluster checkout that holds the PithTrain venv. Launch as one srun step with --nodes=1
-# --gres=gpu:8 --cpus-per-task=32 --mem=300G, the memory of the training layout's engine node
+# --gres=gpu:8 --cpus-per-task=24 --mem=300G (it uses 8.3 CPUs on average and at most 9.5 in one second, measured
+# 2026-12-24). Of the node's 128 CPUs, 104 are left for the sandbox steps: twenty tool sandboxes of 4 and six CPU checks or judge builds of 4
+# at once; no other limit but Slurm's holds a check back. The memory is that of the training layout's engine node
 # (cluster_one_step_pithtrain.sh, which has the budget of the sandbox steps that run beside it). A step that
 # leaves less than the tool sandboxes and two CPU gates is refused (sandbox_memory.py): --mem above 806G needs
 # a smaller "sandbox_memory" in the config.

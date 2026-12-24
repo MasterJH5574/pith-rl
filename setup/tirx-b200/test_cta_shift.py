@@ -328,8 +328,8 @@ class ShiftTests(unittest.TestCase):
             self.assertEqual(*out)
 
     def test_seeded_bugs_keep_their_full_launch_verdict(self):
-        import tirx_harness
         from harness_check import check, diagnostic
+        from test_cta_classes import full_report
         shapes = {'A': (64, 4, 16), 'B': (64, 2, 16), 'C': (64, 4, 16)}
         cases = {
             'clean': (window(), 8),
@@ -341,12 +341,14 @@ class ShiftTests(unittest.TestCase):
             'two positions write a row': (window(ROW='pos // 2'), None),
         }
         for name, (source, checked) in cases.items():
-            with self.subTest(name), patch('harness_check.static_shape', lambda p, *_: shapes[str(p.name)]):
+            # Its buffers are not the task's: check_declared, which refuses them, is off here.
+            with self.subTest(name), patch('harness_check.static_shape', lambda p, *_: shapes[str(p.name)]), \
+                    patch('harness_check.check_declared', lambda *_: None):
                 func = self.normalized(source)
                 inputs = {n: np.zeros(s, dtype='uint16') for n, s in shapes.items()}
                 for mode in ('racecheck', 'synccheck'):
                     gate = check(self.path, mode)
-                    full = getattr(tirx_harness, mode)(func, inputs).to_dict()
+                    full = full_report(mode, func, inputs)
                     self.assertEqual(gate['report']['verdict'], full['verdict'], mode)
                     self.assertEqual(gate['failure_kind'], diagnostic({'tool': mode, 'report': full})['failure_kind'])
                     if mode == 'racecheck':

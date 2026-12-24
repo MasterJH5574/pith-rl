@@ -28,6 +28,8 @@ MODULES = ('gdn_prefill_reference', 'gdn_verify_reference', 'kda_prefill_referen
 # Oracle modules whose timed case changed on purpose since: the commit whose cases reference_ms was
 # calibrated on. All their cases are compared with that commit.
 RETIMED = {'paged_gqa_decode_reference': 'bd88bff0'}
+# Cases, never the timed one, that changed on purpose after the commit they would be compared with.
+CHANGED = {'paged_gqa_decode_reference': {'length_extremes', 'uniform_mean', 'page_edge_peaks'}}
 
 # Run in a fresh interpreter per tree, so modules of different trees never share sys.modules.
 DIGEST = r'''
@@ -91,8 +93,13 @@ class TimedCaseTests(unittest.TestCase):
         for module in MODULES:
             with self.subTest(module=module):
                 if module in RETIMED:
-                    self.assertEqual(case_digests(self.trees['current'], module),
-                                     case_digests(self.trees[RETIMED[module]], module))
+                    now, then = (case_digests(self.trees[t], module) for t in ('current', RETIMED[module]))
+                    for seed in SEEDS:
+                        self.assertEqual([name for name, _ in now[seed]], [name for name, _ in then[seed]])
+                        self.assertNotIn(now[seed][-1][0], CHANGED[module])
+                        for case, before in zip(now[seed], then[seed]):
+                            if case[0] not in CHANGED[module]:
+                                self.assertEqual(case, before, (module, seed))
                     continue
                 old, added, now = (case_digests(self.trees[t], module) for t in (CALIBRATED, CASES_ADDED, 'current'))
                 for seed in SEEDS:

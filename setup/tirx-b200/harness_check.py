@@ -69,6 +69,7 @@ if __name__ == '__main__':
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -80,9 +81,12 @@ import time
 import traceback
 
 import check_record
+import endless_iteration
+from endless_iteration import (EXPRESSION_CAUSE, EXPRESSION_NODES, EXPRESSION_SECONDS, EXPRESSION_SHOWN, REBUILT_VALUE,
+                               largest_expression, location_lines)
 from check_record import Kernel, called_from, clip, outcome, say, statement
 from factory_contract import load_kernel, validate
-from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
+from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, data_independent, representative_check
 
 # The task files (setup/tirx-b200/tasks/<TIRX_TASK>.json, mounted into the task's sandboxes): the only
 # place a check reads anything about the task from.
@@ -377,6 +381,12 @@ NEXT_STEPS = {
                           'many of them have the same value as before the launch. numsim is a test you can use, on one '
                           'case; evaluate runs other cases on the GPU.',
 }
+# A tensor at a byte offset that its element size does not divide is reported as unsupported, although an access to it
+# faults on the GPU, so the sentence for checker_unsupported does not fit. By the text, in both wordings: the exception
+# is gone by then, and an image without MisalignedViewError has only the second one.
+MISALIGNED_TENSOR = re.compile(r'\bmisaligned tensor: |\bbyte offset \d+ is not a multiple of the \d+-byte element\b')
+MISALIGNED_TENSOR_STEP = ('The check did not run the kernel: a tensor starts at a byte offset that is not a multiple of '
+                          'its element size. An access to such an element faults on the GPU.')
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.
@@ -411,6 +421,18 @@ def stop_record(result, source=''):
     return check_record.check_record(result, checked_kernel(source), finding_class)
 
 
+def misaligned_tensor(result):
+    """Whether a check stopped at a misaligned tensor: numsim says so in its error, the other checkers in a finding, and
+    a probe's reason is about its last step that did not pass."""
+    report = result.get('report') if isinstance(result.get('report'), dict) else {}
+    if isinstance(report.get('steps'), dict):
+        return misaligned_tensor(last_not_passed(report) or {})
+    findings = report.get('findings') or []
+    texts = [result.get('error'), *(f.get('message') for f in findings if isinstance(f, dict))]
+    return result.get('failure_kind') == 'checker_unsupported' and any(
+        isinstance(text, str) and MISALIGNED_TENSOR.search(text) for text in texts)
+
+
 def with_next_steps(result, entry=None, source=''):
     """The result with next_step on it and on each probe step (from its failure_kind, or what kept it from a
     verdict: stop_record), and reason on a step that the latter explains; entry: main's --entry."""
@@ -421,10 +443,11 @@ def with_next_steps(result, entry=None, source=''):
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
         stop = stop_record(result, source)
-        result['next_step'] = say(stop, 'stop') or race_next_step(result, source) or NEXT_STEPS.get(
-            result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
+        result['next_step'] = (
+            say(stop, 'stop') or race_next_step(result, source) or (MISALIGNED_TENSOR_STEP if misaligned_tensor(result) else None)
+            or NEXT_STEPS.get(result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP))
         if say(stop, 'stop_reason') and result.get('tool') != 'probe' and 'error' not in result:
-            result['reason'] = clip(' '.join(say(stop, 'stop_reason').split()), REASON_CHARS)
+            result['reason'] = check_record.clip_sentences(' '.join(say(stop, 'stop_reason').split()), EXPLAINED_CHARS)
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
             result['next_step'] += TEST_KERNEL_STEP
@@ -500,22 +523,24 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     every later poll. Outside the main thread (no signals) it is load_kernel."""
     seconds = TRACE_SECONDS if seconds is None else seconds
     memory = TRACE_BYTES if memory is None else memory
+    endless_iteration.install()
     if threading.current_thread() is not threading.main_thread():
         return load_kernel(path, entry=entry, parameters=parameters)
-    started, base, active, noted = time.monotonic(), resident_bytes(), [True], [0]
+    started, base, active, noted, stops = time.monotonic(), resident_bytes(), [True], [0], []
 
     def poll(signum, frame):
         if not active[0]:
             return
         elapsed, grown = time.monotonic() - started, resident_bytes() - base
-        if elapsed > seconds:
-            raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
-                             f'`{entry}` took more than {seconds} s.')
-        if grown > memory:
-            raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
-                             f'`{entry}` used more than {memory / 1024**3:g} GiB of memory.')
+        if (elapsed > seconds or grown > memory) and endless_iteration.checking_frame(frame) is None:
+            stops.append(_TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing `{entry}` ' + (
+                f'took more than {seconds} s.' if elapsed > seconds else f'used more than {memory / 1024**3:g} GiB of memory.')))
+            raise stops[-1]
         if PROGRESS and elapsed >= noted[0] + LOADING_SECONDS:
             noted[0] = elapsed
+            large = endless_iteration.checked_expression(frame) if PROGRESS.expression is None else None
+            if large:
+                PROGRESS.large_expression(*large)
             PROGRESS.line(LOADING.format(tool=PROGRESS.mode, seconds=elapsed, place=running_line(frame, path)))
 
     previous = signal.signal(signal.SIGALRM, poll)
@@ -530,82 +555,68 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     signal.setitimer(signal.ITIMER_REAL, TRACE_POLL_SECONDS, TRACE_POLL_SECONDS)
     try:
         try:
-            func = load_kernel(path, entry=entry, parameters=parameters)
+            with large_expressions_refused():
+                func = load_kernel(path, entry=entry, parameters=parameters)
         finally:
             stop_polling()
         if PROGRESS:
             PROGRESS.loaded()
         return func
-    except _TraceStop as stop:
+    except (_TraceStop, Exception) as error:
         stop_polling()  # again, in case the poll fired before the first stop_polling took effect
-        # The kernel's frames stay on the traceback: explain_trace names the line that was running.
-        raise TraceLimitExceeded(str(stop)).with_traceback(stop.__traceback__) from None
-
-
-# Code generation writes a shared subexpression out at every use, so an expression's size there is that
-# of its tree, which can be exponential in the IR's nodes: a Python value rebuilt from itself several
-# times per step (m = Select(m > x, m, x)) doubles it each step. Over 2,032 rollout kernels
-# (2026-12-22, diskcheck/why) the largest tree of a kernel whose checks finished has 2,992 nodes and the
-# p99 is 529; the four with a tree above EXPRESSION_NODES never finished compiling, after up to
-# 70 min of checks and a build killed at 600 s of CPU time.
-EXPRESSION_NODES = 2_000_000
-# The walk stops here and lets the kernel through: such a kernel is large because it has many nodes,
-# while the exponential ones have few (under 25,000).
-EXPRESSION_SECONDS = 5
-_CHILDREN = ('a', 'b', 'value', 'cond', 'condition', 'true_value', 'false_value', 'base', 'index', 'source',
-             'dest', 'buffer', 'begin', 'end', 'step', 'extent', 'min')
-_CHILD_LISTS = ('args', 'indices')
+        # The kernel's frames stay on the traceback: explain_trace names the line that was running. A stop raised in a
+        # callback of a native call comes out of that call as a RuntimeError.
+        if stops:
+            raise TraceLimitExceeded(str(stops[0])).with_traceback(error.__traceback__) from None
+        if isinstance(error, ExpressionTooLarge):  # as check_expression_size raises it after the load: no line of the load
+            raise error.with_traceback(None) from None
+        raise
 
 
 class ExpressionTooLarge(RuntimeError):
     """An expression of the kernel, written out, has more than EXPRESSION_NODES operations."""
 
 
-def _handle(value):
+@contextlib.contextmanager
+def large_expressions_refused():
+    """While a kernel loads, check_expression_size runs before tirx_lite's own check of the finished kernel
+    (@txl.kernel()'s last step), which visits a shared expression again at every use: a kernel that is refused after the
+    load may never get there (top_k_top_p 5486805.3178). bounded_load does not stop that step: an exception in one of its
+    callbacks makes tvm_ffi search every path from the root for the failing node, which takes 8 times as long for each
+    doubling of the expression (11 s for 1,023 operations). With this limit the step ends by itself."""
     try:
-        return value.__chandle__()
-    except AttributeError:
-        return None
+        from tirx_kernels.tirx_lite import low_level_ir
+        check = low_level_ir.check_low_level_ir
+    except (ImportError, AttributeError):
+        yield
+        return
 
-
-def largest_expression(nodes, *, limit, seconds, clock=time.monotonic):
-    """The tree size of the largest expression among ``nodes`` (children before their users), or the first
-    size above ``limit``; None when the walk takes more than ``seconds``. An operand under a name not
-    listed in _CHILDREN counts as nothing, so a size is never overstated."""
-    started, sizes, largest = clock(), {}, 0
-    for number, node in enumerate(nodes):
-        if number % 1024 == 0 and clock() - started > seconds:
-            return None
-        size = 1
-        for name in _CHILDREN:
-            child = getattr(node, name, None)
-            if child is not None and not isinstance(child, (int, float, str, bool)):
-                size += sizes.get(_handle(child), 0)
-        for name in _CHILD_LISTS:
-            children = getattr(node, name, None)
-            if children is not None and not callable(children):
-                size += sum(sizes.get(_handle(child), 0) for child in children)
-        if size > limit:
-            return size
-        sizes[_handle(node)] = size
-        largest = max(largest, size)
-    return largest
+    def checked(value, **options):
+        check_expression_size(value)
+        return check(value, **options)
+    low_level_ir.check_low_level_ir = checked
+    try:
+        yield
+    finally:
+        low_level_ir.check_low_level_ir = check
 
 
 def check_expression_size(func):
     """Raise ExpressionTooLarge for a kernel no compiler run can finish. Any trouble of the walk itself
-    lets the kernel through."""
+    lets the kernel through. The model's own check names an expression above EXPRESSION_SHOWN (PROGRESS)."""
+    found = []
     try:
         from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
-        size = largest_expression(post_order_nodes(func.body), limit=EXPRESSION_NODES, seconds=EXPRESSION_SECONDS)
+        size = largest_expression(post_order_nodes(func.body), limit=EXPRESSION_NODES, seconds=EXPRESSION_SECONDS,
+                                  found=found)
+        if PROGRESS and size is not None and EXPRESSION_SHOWN < size <= EXPRESSION_NODES:
+            PROGRESS.large_expression(size, getattr(found[0], 'loc', None))
     except Exception:
         return
     if size is not None and size > EXPRESSION_NODES:
         raise ExpressionTooLarge(
             f'The kernel cannot be compiled: one expression has more than {EXPRESSION_NODES:,} operations once written '
-            'out. A common cause is a Python value rebuilt from itself several times per step: each use repeats '
-            'the whole earlier expression, so its size grows exponentially. A value stored in a TIR variable is '
-            'not repeated.')
+            'out. ' + REBUILT_VALUE)
 
 
 # A warp shuffle whose constant operand c leaves lanes without a partner runs and is accepted, but those lanes get
@@ -651,14 +662,6 @@ def ranges(numbers):
         else:
             runs.append([number, number])
     return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
-
-
-def location_lines(location, target):
-    """The lines of the file `target` in an IR location, the statement's first, then the calls that lead to it."""
-    if getattr(location, 'callee', None) is not None:
-        return location_lines(location.callee, target) + location_lines(location.caller, target)
-    name, line = getattr(getattr(location, 'source_name', None), 'name', None), getattr(location, 'start_line', None)
-    return [int(line)] if name and line and os.path.realpath(str(name)) == target else []
 
 
 def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monotonic):
@@ -1305,35 +1308,34 @@ def syntax_place(exc):
 
 def explain_syntax(source, exc):
     """A parse failure caused by a Python keyword written as an attribute name (`txl.ptx.and.b32`):
-    the line, the keyword and how the PTX namespaces spell such names. None for other syntax errors."""
+    the line, the keyword and how the PTX namespaces spell such names. None for other syntax errors. Only the
+    statement that Python names counts: a prefill episode was told of `cp.async` in its docstring (line 8) when a `with`
+    without a body was the error (line 109)."""
     import io
     import keyword
     import tokenize
     lines = source.splitlines()
 
-    def keyword_attribute(text):
-        try:
-            tokens = [t for t in tokenize.generate_tokens(io.StringIO(text + '\n').readline)
-                      if t.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT)]
-        except (tokenize.TokenError, SyntaxError):
-            return None
-        for before, token in zip(tokens, tokens[1:]):
-            if before.type == tokenize.OP and before.string == '.' and keyword.iskeyword(token.string):
-                return token.string
+    if not exc.lineno or not str(exc.msg).startswith('invalid syntax'):
         return None
-
-    order = list(range(len(lines)))
-    if exc.lineno and 0 < exc.lineno <= len(lines):
-        order.remove(exc.lineno - 1)
-        order.insert(0, exc.lineno - 1)
-    for index in order:
-        word = keyword_attribute(lines[index])
-        if word:
-            return (f'line {index + 1}: `{lines[index].strip()[:160]}`: `{word}` is a Python keyword, so `.{word}` '
-                    'cannot be an attribute name and the file does not parse. In txl.ptx and T.ptx, a part of a '
-                    f'PTX name that is a Python keyword is written with a trailing underscore (`.{word}_`); the '
-                    'subscript form txl.ptx["<family>.<modifiers>"] takes the parts as one dotted string, '
-                    'keywords as written.')
+    before, named = None, max(exc.lineno, exc.end_lineno or 0)
+    try:  # the tokens up to the end of the statement, which may continue on later lines, or up to where they break off
+        for token in tokenize.generate_tokens(io.StringIO('\n'.join(lines[exc.lineno - 1:]) + '\n').readline):
+            number = exc.lineno - 1 + token.start[0]
+            if token.type == tokenize.NEWLINE and number >= named:
+                break
+            if token.type in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT):
+                continue
+            word = token.string
+            if before == '.' and keyword.iskeyword(word):
+                return (f'line {number}: `{lines[number - 1].strip()[:160]}`: `{word}` is a Python keyword, so `.{word}` '
+                        'cannot be an attribute name and the file does not parse. In txl.ptx and T.ptx, a part of a '
+                        f'PTX name that is a Python keyword is written with a trailing underscore (`.{word}_`); the '
+                        'subscript form txl.ptx["<family>.<modifiers>"] takes the parts as one dotted string, '
+                        'keywords as written.')
+            before = word
+    except (tokenize.TokenError, SyntaxError):
+        pass
     return None
 
 
@@ -1543,9 +1545,6 @@ FUTURE_ANNOTATIONS = ('line {line}: `from __future__ import annotations`: remove
                       '{where}) as the name of a dtype.')
 POSITIONAL_TYPE = ('line {line}: `{code}`: the type is a keyword argument here: {call}(value, ty={type}). Passed by '
                    'position it is not read as the type, so the result has no dtype and cannot be used as an operand.')
-ENDLESS = ('line {line}: `{code}`: `{name}` is a TIRx value, which Python cannot iterate over or unpack{how}: it has '
-           'no length that Python can see, so the iteration never ends. Name its elements by index: {name}[0], '
-           '{name}[1], ...')
 UNTYPED = re.compile(r"\), got Call\b|ir\.MissingType|(?:'Call' and '|and 'Call')")
 STOPPED = 'Loading the kernel did not finish: '
 
@@ -1597,14 +1596,33 @@ def trace_cause(source, exc, path):
                 uses.append((node, node.value))
             elif isinstance(node, ast.Call) and ast.unparse(node.func) in ('list', 'tuple', 'enumerate', 'zip', 'map'):
                 uses.extend((node, arg) for arg in node.args)
+        # A call of several lines runs as if at its first one, so all lines of a statement without a body count.
+        whole = next((n for n in ast.walk(tree) if isinstance(n, ast.stmt) and not hasattr(n, 'body') and frame
+                      and n.lineno <= at <= n.end_lineno), None)
         for node, value in uses:
             node = value if isinstance(node, ast.comprehension) else node
-            if frame and isinstance(value, ast.Name) and node.lineno <= at <= node.end_lineno and endless(
-                    frame.f_locals.get(value.id, frame.f_globals.get(value.id))):
+            here = node.lineno <= at <= node.end_lineno or whole and whole.lineno <= node.lineno <= whole.end_lineno
+            held = frame.f_locals.get(value.id, frame.f_globals.get(value.id)) if frame and isinstance(value, ast.Name) else None
+            if here and endless(held):
                 how = f' (`*{value.id}`)' if isinstance(node, ast.Starred) else ''
-                text = ENDLESS.format(line=node.lineno, code=code(node), name=value.id, how=how)
+                text = endless_iteration.said(held, node.lineno, code(node), value.id, how)
                 return f'{text}\n{message}'
     return None
+
+
+def failing_part(exc, path, source):
+    """The part of its line that Python's traceback marks with ^^^, for an error that the kernel's own code raised (`list
+    indices must be integers or slices, not Var` does not say which index); None where a library raised it or the mark is
+    the whole statement."""
+    last = traceback.extract_tb(exc.__traceback__)[-1]
+    if os.path.realpath(last.filename) != os.path.realpath(str(path)) or None in (last.colno, last.end_colno, last.end_lineno):
+        return None
+    lines = [line.encode() for line in source.splitlines()[last.lineno - 1:last.end_lineno]]  # columns count bytes
+    whole = b' '.join(line.strip() for line in lines).decode()
+    lines[-1] = lines[-1][:last.end_colno]
+    lines[0] = lines[0][last.colno:]
+    part = b' '.join(line.strip() for line in lines).decode()
+    return None if part == whole else part[:160]
 
 
 def explain_trace(source, exc, path):
@@ -1648,7 +1666,8 @@ def explain_trace(source, exc, path):
             more = f' and {len(found) - OUTSIDE_SHOWN} more' if len(found) > OUTSIDE_SHOWN else ''
             rule += OUTSIDE_BRANCHES.format(where=', '.join(
                 f'line {other}: `{code(other)}`' for other in found[:OUTSIDE_SHOWN]) + more)
-    return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
+    part = None if rule else failing_part(exc, path, source)
+    return f'line {line}: `{code(line)}`: ' + (f'in `{part}`: ' if part else '') + message + (f'\nRule: {rule}' if rule else '')
 
 
 def low_level_ir_lines(exc, path):
@@ -1974,9 +1993,18 @@ CONTROL_DTYPES = ('int32', 'uint32', 'int64', 'uint64')
 INPUTS_CHECKED = 'Checked with {values}; every other buffer holds zeros.'
 
 
+def takers(func, spec, zeros, position, buffer, array):
+    """The parameters that take a buffer of the task (control_input_runs)."""
+    names = [str(param.name) for param in func.params]
+    return [name for i, (name, param) in enumerate(zip(names, func.params))
+            if (i == position if spec['parameters'] else name == buffer)
+            and str(param.dtype) == str(array.dtype) and zeros[name].size == array.size]
+
+
 def control_input_runs(func, spec, zeros):
-    """[(inputs, note)]: the inputs synccheck and racecheck run the kernel on, in order, and what the report says of
-    them. `zeros` for a kernel without an integer parameter, whose check ends there: what it was.
+    """[(inputs, their values)]: the inputs synccheck and racecheck run the kernel on, in order, and what the report
+    calls the values of its integer inputs. `zeros` and None for a kernel without an integer parameter, whose check
+    ends there: what it was.
 
     Which code a kernel runs depends on the task's control inputs (public_case.control_inputs): with lengths of 0
     its loops over them never run, and a race inside them was called clean. Its last inputs have the public case's
@@ -1992,33 +2020,212 @@ def control_input_runs(func, spec, zeros):
     for short in (True, False):
         inputs, given = dict(zeros), []
         for position, buffer, array in control_inputs(task, CONTROL_DTYPES, short):
-            for i, param in enumerate(func.params):
-                name = str(param.name)
-                if ((i == position if spec['parameters'] else name == buffer)
-                        and str(param.dtype) == str(array.dtype) and zeros[name].size == array.size):
-                    inputs[name] = array.reshape(zeros[name].shape).copy()
-                    given.append(f'{name} = {array.tolist()}' if short else name)
+            for name in takers(func, spec, zeros, position, buffer, array):
+                inputs[name] = array.reshape(zeros[name].shape).copy()
+                given.append(f'{name} = {array.tolist()}' if short else name)
         if given:
             values = ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
-            runs.append((inputs, INPUTS_CHECKED.format(values=values)))
+            runs.append((inputs, values))
     return runs or [(zeros, None)]
 
 
-def checked_on(runs, check):
-    """(report, note) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
+def checked_on(runs, check, accepted=False):
+    """(report, its run) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
     unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last. A
     review report with a finding that kept the check from finishing (finding_class) is an unfinished check too. A
-    run killed for its memory ends the check here: the next inputs are larger and would need more."""
-    for inputs, note in runs[:-1]:
+    run killed for its memory ends the check here: the next inputs are larger and would need more.
+
+    accepted: the kernel passed on these integer inputs with zeros in its other buffers, so it accepts them, and a
+    proven defect on any of them settles it."""
+    for run in runs[:-1]:
         try:
-            report = check(inputs)
+            report = check(run[0])
         except Exception:
             continue
         if report.get('verdict') in ('clean', 'review') and not any(
                 finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings', [])):
-            return report, note
-    inputs, note = runs[-1]
-    return check(inputs), note
+            return report, run
+        if accepted and any(proven_defect(f) for f in report.get('findings', [])):
+            return report, run
+    return check(runs[-1][0]), runs[-1]
+
+
+# What a report says of the inputs of a kernel whose control flow or addresses may depend on its data (settle).
+DATA_CASE = "the public numsim case's values"
+DATA_RANDOM = 'random values'
+ZEROS_ONLY = 'Checked with zeros in every buffer.'
+DATA_RUN = 'Checked with {data} in {names}{given}{rest}.'
+GIVEN = ' and {values}'
+ZEROS_GIVEN = ', and with {values},'
+ZEROS_TOO = ' With zeros in place of {names}{given} the check found no defect.'
+NO_DATA = ('The check did not finish. It found no defect with zeros in every buffer{given}, but which code the kernel runs, or '
+           'which addresses it uses, may depend on its data, and the check has no other data for its parameters.')
+
+
+def data_inputs(func, spec, zeros, given):
+    """({parameter: array}, what they are): values for the parameters that hold data, for a check's second run.
+
+    A buffer of the task has the values its public case gives it before the launch, an output its fill. A floating
+    point parameter of no such buffer (a test kernel) has normal random values, the same each
+    time. An integer input never gets random values: it keeps the task's (given) or its zeros."""
+    import numpy as np
+    task, values = registry_task(), {}
+    if task is not None:
+        from public_case import registry_case
+        case = registry_case(task)
+        for position, (buffer, *_) in enumerate(case.buffers):
+            array = case.before[buffer]
+            for name in takers(func, spec, zeros, position, buffer, array):
+                if name not in given:
+                    host = array.view('uint16') if str(array.dtype) == 'bfloat16' else array
+                    values[name] = host.reshape(zeros[name].shape)
+    rng, public = np.random.default_rng(0), bool(values)
+    for param in func.params:
+        name, dtype = str(param.name), str(param.dtype)
+        if name not in values and name not in given and dtype in ('bfloat16', 'float32'):
+            array = rng.standard_normal(zeros[name].shape, dtype='float32')
+            # BF16 is the upper half of FP32.
+            values[name] = (array.view('uint32') >> 16).astype('uint16') if dtype == 'bfloat16' else array
+            public = False
+    return values, DATA_CASE if public else DATA_RANDOM
+
+
+# racecheck lets unordered writes of equal bytes pass and lists them (native.same_value_writes). On zeros, values that
+# differ on the task's data are equal too, so such writes pass only when a second run proves them (settle).
+SAME_VALUE_KEPT = ('{first} There, unordered writes stored equal values. {why}')
+NO_TELLING_DATA = 'No other data could show whether the values are always equal.'
+NOT_PROVEN = 'With {data} in {names} the check did not show that they are always equal.'
+
+
+def unproven_writes(mode, report):
+    """The same-value writes of a report that say nothing about other data: all but stores of literals."""
+    writes = (report.get('native') or {}).get('same_value_writes') if mode == 'racecheck' else None
+    return [write for write in writes or () if not write.get('constant')]
+
+
+def write_site(write):
+    """What racecheck groups same-value writes by: memory space, the two source instructions in either order, and
+    whether one warp ran both. Lanes and addresses are examples, which change with the schedule."""
+    sides = [write['prior'], write['current']]
+    operations = [side['operation'] for side in sides]
+    return (sides[1]['space'], *sorted((op['kernel_index'], op['source_op_id']) for op in operations),
+            operations[0]['global_warp_id'] == operations[1]['global_warp_id'])
+
+
+def with_races(report, writes, first, why):
+    """The report with these same-value writes as the races they are unless their values are always equal."""
+    races = [{'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': {
+        **write, 'status': 'error', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
+    findings = [*races, *(report.get('findings') or [])]
+    counts, total = {}, len(findings)
+    if isinstance(report.get('findings_total'), int):
+        counts['findings_total'] = total = report['findings_total'] + len(races)
+    # The summary in the checker's own words (checker_report.to_dict): the first run's said that it was clean.
+    return {**report, 'verdict': 'error', 'findings': findings, **counts,
+            'summary': f"racecheck ERROR ({total} findings, native execution)",
+            'inputs': SAME_VALUE_KEPT.format(first=first, why=why)}
+
+
+def settle(mode, func, spec, normalized, zeros, normalization):
+    """The report of synccheck or racecheck on a kernel, with the inputs it speaks for in `inputs`.
+
+    The checks run a kernel on zeros and the task's integer inputs (control_input_runs). That settles a kernel in
+    which no data value can steer the check (checker_compat.data_independent), unless racecheck let unordered writes
+    pass because they stored the same value (unproven_writes): zeros are equal whatever the kernel computes. Any other
+    kernel that passes is checked once more, on every CTA, on random data beside the integer inputs it passed with
+    (and the ones that follow, after an error there that proves no defect, or after any error there if the first run
+    left same-value writes unproven). It passes only if both runs do. A run that does not finish leaves the
+    kernel without a verdict, whatever the other found, and so does a kernel there is no data for.
+
+    The second run proves a same-value write only if it ends clean or for review, holds data in every input, and made
+    the same pair of writes, as it does when no data steers the kernel. Any other stays the race it is by the rules."""
+    import tirx_harness
+
+    def full(inputs):  # on copies: the simulator writes into the arrays it is given
+        copies = {name: array.copy() for name, array in inputs.items()}
+        return getattr(tirx_harness, mode)(normalized, copies).to_dict()
+
+    def first(inputs):
+        return (independent and representative_check(mode, normalized, inputs, normalization)) or full(inputs)
+
+    passes = lambda report: diagnostic({'tool': mode, 'report': report})['failure_kind'] is None
+    checked = lambda run: INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY
+    runs = control_input_runs(func, spec, zeros)
+    given = [name for name in zeros if runs[-1][0][name] is not zeros[name]]
+    independent, _ = data_independent(normalized, given)
+    report, run = checked_on(runs, first)
+    writes = unproven_writes(mode, report)
+    if independent and not (writes and passes(report)):
+        return {**report, **({'inputs': checked(run)} if run[1] else {})}
+    if not passes(report):
+        return {**report, 'inputs': checked(run)}
+    values, data = data_inputs(func, spec, zeros, given)
+    names = ', '.join(name for name in zeros if name in values)
+    rest = [name for name in zeros if name not in values and name not in given]
+    if writes and (rest or not values):  # an input left at zeros says nothing of its values
+        return with_races(report, writes, checked(run), NO_TELLING_DATA)
+    if not values:
+        raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
+
+    def said(on):  # the zeros ran on `run`'s integer inputs, which are not this run's if the kernel left those since
+        beside = lambda text, values: text.format(values=values) if values else ''
+        return (DATA_RUN.format(data=data, names=names, given=beside(GIVEN, on[1]), rest=f"; {', '.join(rest)}: zeros" if rest else '')
+                + ZEROS_TOO.format(names=names, given='' if on is run else beside(ZEROS_GIVEN, run[1])))
+    onward = runs[-1:] if run is runs[-1] else runs  # at most two runs: short values, then the case's
+    # Equal writes on the short values may be a race that zeros hide, as when a kernel holds the case's own values as
+    # constants. It has not accepted the short ones then, and a race there says as little as it does on zeros.
+    try:
+        second, settled = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=not writes)
+    except Exception as exc:  # from the last run: checked_on goes on after any other
+        exc.checked_inputs = said(runs[-1])
+        raise
+    if writes and settled is not run:  # the second run left the short values, where the writes were
+        report, run = first(settled[0]), settled
+        writes = unproven_writes(mode, report)
+        if not passes(report):
+            return {**report, 'inputs': checked(run)}
+    said = said(settled)
+    # An error of which no finding proves a defect: the check stopped, so its equal writes prove nothing either.
+    stopped = second.get('verdict') == 'error' and second.get('findings') and all(
+        finding_class(finding) == 'unproven' for finding in second['findings'])
+    if not passes(second) and not (writes and stopped):
+        return {**second, 'inputs': said}
+    if second.get('verdict') not in ('clean', 'review'):
+        left = writes
+    elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
+        left = []
+    else:
+        made = {write_site(write) for write in unproven_writes(mode, second)}
+        left = [write for write in writes if write_site(write) not in made]
+    if left:
+        return with_races(report, left, checked(run), NOT_PROVEN.format(data=data, names=names))
+    # Both passed: the report with findings (review level) says more. Its same-value writes are the second run's.
+    if report.get('findings') and passes(second):
+        native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}
+        if 'same_value_writes' in (second.get('native') or {}):
+            native['same_value_writes'] = second['native']['same_value_writes']
+        return {**report, 'native': native, 'inputs': said}
+    return {**second, 'inputs': said}
+
+
+def with_checked_inputs(result, exc):
+    """A failed check's result, with the inputs it stopped on (settle) after its error."""
+    note = getattr(exc, 'checked_inputs', None)
+    return {**result, 'error': f"{result['error']}\n{note}"} if note else result
+
+
+def check_declared(func, spec):
+    """ValueError when the task's kernel does not declare the task's buffers, as evaluate refuses it when it compiles the
+    kernel (task_worker.check_parameters). A probe passed with uint32 OFFSETS that evaluate then refused."""
+    for i, param in enumerate(func.params):
+        static_shape(param, spec, i)
+    try:
+        import importlib
+        import task_worker
+        oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
+    except (ImportError, KeyError):  # not in a task's sandbox
+        return
+    task_worker.check_parameters(oracle, func.params)
 
 
 def check_registry_task(path, mode, spec):
@@ -2032,6 +2239,8 @@ def check_registry_task(path, mode, spec):
         validate(source, entry=entry, parameters=parameters)
         stage = 'trace_error'
         func = bounded_load(path, entry=entry, parameters=parameters)
+        if parameters:
+            check_declared(func, spec)
         check_expression_size(func)
         note_warnings(func, path)
         note_mbarriers(func, path, source)
@@ -2046,13 +2255,9 @@ def check_registry_task(path, mode, spec):
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report, note = checked_on(control_input_runs(func, spec, inputs), lambda inputs: (
-                representative_check(mode, normalized, inputs, normalization)
-                or getattr(tirx_harness, mode)(normalized, inputs).to_dict()))
+            report = settle(mode, func, spec, normalized, inputs, normalization)
             report['analysis_normalization'] = normalization
             note_tensor_maps(report, func, path, source)
-            if note:
-                report['inputs'] = note
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
@@ -2063,7 +2268,7 @@ def check_registry_task(path, mode, spec):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
+        return with_checked_inputs(failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path)), exc)
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
@@ -2289,6 +2494,7 @@ class Progress:
     def __init__(self, mode, path, artifact, stream, saved):
         self.mode, self.artifact, self.stream, self.saved = mode, artifact, stream, saved
         self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
+        self.path, self.expression = path, None
         self.running, self.steps, self.seen_load = mode, {}, False
         if mode != 'probe':
             self.line(f'{mode}: loading the kernel')
@@ -2303,6 +2509,8 @@ class Progress:
 
     def save(self):
         result = {'status': 'unfinished', 'tool': self.mode, 'running': self.running, 'source_sha256': self.sha256}
+        if self.expression:
+            result['large_expression'] = self.expression
         if self.steps:
             result['report'] = {'steps': self.steps}
         temporary = self.artifact.with_name(self.artifact.name + '.tmp')
@@ -2326,6 +2534,13 @@ class Progress:
         if not self.seen_load:
             self.seen_load = True
             self.line(f'{self.mode}: the kernel is loaded' + ('' if self.mode == 'probe' else f'; running {self.mode}'))
+
+    def large_expression(self, size, location):
+        """Name the kernel's largest expression, once, on stream and in the report file (ended reads it there)."""
+        if self.expression is None:
+            self.expression = endless_iteration.said_expression(size, location, self.path, EXPRESSION_CAUSE)
+            self.line(f'{self.mode}: {self.expression}')
+            self.save()
 
 
 # The sandbox shows the progress lines after the command's stdout, so the last one stood below the printed result and
@@ -2375,7 +2590,7 @@ KEYS_KEPT = 200
 FALLBACK_FINDINGS = 5
 # proven_findings_total (diagnostic) is the CPU gate's count of a failed check's proven findings, which the
 # evaluate result shows; it survives every bound, as the failure kind does.
-PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool', 'proven_findings_total')
+PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool', 'proven_findings_total', 'inputs')
 
 
 def _string(text, keep):
@@ -2672,7 +2887,9 @@ def reason_of(result):
     for name, step in reversed((report.get('steps') or {}).items()):  # the last that did not pass (check)
         reason = reason_of(step) if isinstance(step, dict) else None
         if reason:
-            return clip(f'{name}: {reason}', REASON_CHARS if len(reason) <= REASON_CHARS else len(name) + 2 + len(reason))
+            # What stopped the check (check_record: stop_reason) stays whole, as in the step.
+            whole = len(reason) > REASON_CHARS or reason.startswith('no verdict: ')
+            return clip(f'{name}: {reason}', len(name) + 2 + len(reason) if whole else REASON_CHARS)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         reason = result['error'].strip()
@@ -2936,6 +3153,9 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     reason = ENDED_REASON.format(tool=options.mode, how=how, running=running, seconds=end['seconds'])
     if steps:
         reason += ENDED_STEPS.format(steps=', '.join(steps))
+    large = kept.get('large_expression')
+    if isinstance(large, str):
+        reason += ' ' + large[:1].upper() + large[1:]
     try:
         sha256 = kept.get('source_sha256') or hashlib.sha256(Path(options.path).read_bytes()).hexdigest()
     except OSError:

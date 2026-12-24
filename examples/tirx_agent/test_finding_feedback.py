@@ -871,9 +871,9 @@ class EngineStopTests(unittest.TestCase):
                 shown = tool_result(report, 2, None, messages='v10', next_steps='v2', findings=parts, source=SOURCE)
                 self.assertEqual((shown['status'], shown['stage']), ('failed', 'gpu_run'))
                 self.assertEqual(shown['details']['cpu_check'], self.stop(message))
-        # A CPU gate without an engine stop or a barrier finding (test_barrier_messages) adds nothing.
+        # A CPU gate without an engine stop or a barrier finding (test_barrier_messages) names the check only.
         cpu['cpu_checks']['racecheck']['report']['findings'][0]['kind'] = 'register_oversubscription'
-        self.assertNotIn('cpu_check', tool_result(report, 2, None, source=SOURCE).get('details', {}))
+        self.assertEqual(tool_result(report, 2, None, source=SOURCE)['details'], {'cpu_check': 'racecheck did not finish.'})
 
     def test_an_unfinished_check_shown_on_its_own_keeps_the_engine_message_out(self):
         # The evaluate message of an ungraded CPU result keeps engine messages for the logs only

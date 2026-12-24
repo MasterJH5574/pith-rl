@@ -1,4 +1,4 @@
-"""Patch the installed TIRx-lite (image build; tirx-kernels 14c672d only), one named entry per fix.
+"""Patch the installed TIRx-lite (image build; tirx-kernels 813beeb; tirx_lite as in 14c672d), one named entry per fix.
 
 Each entry of PATCHES is a list of (file under tirx_kernels/tirx_lite, unique old text, new text),
 applied in ENABLED order; the files must be the pinned commit's bytes before (SOURCE_SHA256) and the

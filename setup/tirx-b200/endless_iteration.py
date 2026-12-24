@@ -1,0 +1,330 @@
+"""Ends a Python iteration over a TIRx value, which would never end by itself.
+
+A TIRx value has items (`regs[0]`) but no length and no iterator, so Python's `for r in regs` and `f(*regs)` ask for
+item 0, 1, 2, ... without end. harness_check.py stops such a load by its memory limit and names the line; run_kernel.py
+and a plain import of the kernel ran to their time limit (run 5486805.1457, episode 19: three commands of 900 s). Here the
+iteration itself ends, with the text that harness_check.py gives (said).
+
+run_kernel.py and harness_check.py's load, which the CPU gate shares, call install(). In an episode's sandbox this file is
+also seeded as sitecustomize.py (run_tool.py), so every Python a command starts has it. The build of a candidate never loads
+it. Only an iteration ends: an index that the source writes (`x[70000]`) is never refused, nor is an iteration that something
+else stops before last_item.
+
+Also here, because run_kernel.py on the GPU machine has this file and not harness_check.py: how large the expressions of a
+kernel are, the other reason why a load does not end (checked_expression). It only says so; harness_check.py refuses.
+"""
+import os
+import sys
+import time
+
+LIMIT = 65536
+PAST_EXTENT = 1024  # items past a buffer's own first extent, which no working kernel reads
+MODULE = 'tvm_tirx.ir.expr'
+ENDLESS = ('line {line}: `{code}`: `{name}` is a TIRx value, which Python cannot iterate over or unpack{how}: it has '
+           'no length that Python can see, so the iteration never ends.')
+ELEMENTS = ' An index names one element: {name}[0], {name}[1], ...'
+ELEMENTS_ND = ' One index for each of its {count} dimensions names one element: {name}[{zeros}], ...'
+UNNAMED = ('line {line}: `{code}`: Python iterates over a TIRx value here: it has no length that Python can see, so the '
+           'iteration never ends.')
+
+
+def subscript(frame):
+    """Whether the frame is at an index its source writes, x[i], and not at an iteration."""
+    import dis
+    code, at = frame.f_code.co_code, frame.f_lasti
+    while at > 0 and dis.opname[code[at]] == 'CACHE':  # Python 3.12 stops in the instruction's cache entries
+        at -= 2
+    return dis.opname[code[at]] in ('BINARY_SUBSCR', 'BINARY_OP')
+
+
+def said(value, line, code, name, how=''):
+    """ENDLESS for value, and how an element of it is named where its number of dimensions is known (not for a slice)."""
+    text = ENDLESS.format(line=line, code=code, name=name, how=how)
+    try:
+        count = len(value.ty.shape)
+    except (AttributeError, TypeError):
+        return text
+    if count < 2:
+        return text + (ELEMENTS.format(name=name) if count else '')
+    return text + ELEMENTS_ND.format(name=name, count=count, zeros=', '.join('0' * count))
+
+
+def message(value, frame):
+    """ENDLESS for the iteration over value that frame, or a library it called, runs."""
+    import ast
+    inner = frame
+    while frame.f_back is not None and 'site-packages' in frame.f_code.co_filename:
+        frame = frame.f_back
+    if 'site-packages' in frame.f_code.co_filename:
+        frame = inner
+    line, text, lines = frame.f_lineno, '', []
+    try:
+        with open(frame.f_code.co_filename, encoding='utf-8') as file:
+            source = file.read()
+        lines = source.splitlines()
+        text = lines[line - 1].strip()[:160]
+        at = [node for node in ast.walk(ast.parse(source)) if getattr(node, 'lineno', line + 1) <= line <= node.end_lineno]
+        # Then the whole statement: the script builder runs a call of several lines as if at its first.
+        whole = max((node for node in at if isinstance(node, ast.stmt)), key=lambda node: (node.lineno, -node.end_lineno))
+        nodes = at + [node for node in ast.walk(whole) if node not in at]
+    except (OSError, ValueError, SyntaxError, IndexError):
+        nodes = []
+    variables = {**frame.f_globals, **frame.f_locals}
+    starred = {id(node.value) for node in nodes if isinstance(node, ast.Starred)}
+    named = [node for node in nodes if isinstance(node, ast.Name) and variables.get(node.id) is value]
+    # `for r in acc[0:4]`: the value has no name of its own.
+    uses = [node.iter for node in nodes if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.iter, ast.Subscript)]
+    uses += [node.value for node in nodes if isinstance(node, ast.Starred) and isinstance(node.value, ast.Subscript)]
+    found = named[0] if named else uses[0] if frame is inner and len(uses) == 1 else None
+    if found is None:
+        return UNNAMED.format(line=line, code=text)
+    name, line = ast.unparse(found), found.lineno
+    text = lines[line - 1].strip()[:160]
+    return said(value, line, text, name, f' (`*{name}`)' if id(found) in starred else '')
+
+
+def last_item(value, limit=LIMIT):
+    """The item at which an iteration over value ends: soon after the end of a buffer of known size, so that a loop whose
+    body is slow or large ends at once too."""
+    try:
+        return min(limit, int(value.ty.shape[0]) + PAST_EXTENT)
+    except (AttributeError, TypeError, ValueError, IndexError):  # a slice, or a size known only when the kernel runs
+        return limit
+
+
+def guard(kind, limit=LIMIT):
+    """Give the class kind a __getitem__ that ends an iteration at last_item."""
+    original, following = kind.__getitem__, {}
+
+    def __getitem__(self, index):
+        if type(index) is int:
+            if index == 0:
+                if len(following) >= 64:
+                    following.clear()  # an iteration forgotten here only goes on as before
+                following[id(self)] = 1
+            elif following.get(id(self)) == index:
+                following[id(self)] = index + 1
+                if index >= PAST_EXTENT and index >= last_item(self, limit) and not subscript(sys._getframe(1)):
+                    del following[id(self)]
+                    raise TypeError(message(self, sys._getframe(1)))
+        return original(self, index)
+    __getitem__.__doc__, __getitem__.guarded = original.__doc__, True
+    kind.__getitem__ = __getitem__
+
+
+def guard_module(module):
+    kind = getattr(module, 'Expr', None)
+    if kind is not None and not getattr(kind.__getitem__, 'guarded', False):
+        guard(kind)
+
+
+class Finder:
+    """Guards MODULE as it is imported, and changes no other import."""
+    endless_iteration = True
+
+    def find_spec(self, name, path=None, target=None):
+        if name != MODULE:
+            return None
+        sys.meta_path.remove(self)
+        for finder in list(sys.meta_path):
+            spec = finder.find_spec(name, path, target) if hasattr(finder, 'find_spec') else None
+            if spec is not None:
+                break
+        else:
+            return None
+        execute = spec.loader.exec_module
+
+        def exec_module(module):
+            execute(module)
+            guard_module(module)
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+def install():
+    """Guard TIRx values, now or when tvm_tirx is imported."""
+    if MODULE in sys.modules:
+        guard_module(sys.modules[MODULE])
+    elif not any(getattr(finder, 'endless_iteration', False) for finder in sys.meta_path):
+        sys.meta_path.insert(0, Finder())
+
+
+# Code generation writes a shared subexpression out at every use, so an expression's size there is that
+# of its tree, which can be exponential in the IR's nodes: a Python value rebuilt from itself several
+# times per step (m = Select(m > x, m, x)) doubles it each step. Over 2,032 rollout kernels
+# (2026-12-22, diskcheck/why) the largest tree of a kernel whose checks finished has 2,992 nodes and the
+# p99 is 529; the four with a tree above EXPRESSION_NODES never finished compiling, after up to
+# 70 min of checks and a build killed at 600 s of CPU time.
+EXPRESSION_NODES = 2_000_000
+# The walk stops here and lets the kernel through: such a kernel is large because it has many nodes,
+# while the exponential ones have few (under 25,000).
+EXPRESSION_SECONDS = 5
+_CHILDREN = ('a', 'b', 'value', 'cond', 'condition', 'true_value', 'false_value', 'base', 'index', 'source',
+             'dest', 'buffer', 'begin', 'end', 'step', 'extent', 'min')
+_CHILD_LISTS = ('args', 'indices')
+
+
+def _handle(value):
+    try:
+        return value.__chandle__()
+    except AttributeError:
+        return None
+
+
+def largest_expression(nodes, *, limit, seconds, clock=time.monotonic, found=None):
+    """The tree size of the largest expression among ``nodes`` (children before their users), or the first
+    size above ``limit``; None when the walk takes more than ``seconds``. An operand under a name not
+    listed in _CHILDREN counts as nothing, so a size is never overstated. ``found``, a list, receives that expression."""
+    started, sizes, largest = clock(), {}, 0
+    for number, node in enumerate(nodes):
+        if number % 1024 == 0 and clock() - started > seconds:
+            return None
+        size = 1
+        for name in _CHILDREN:
+            child = getattr(node, name, None)
+            if child is not None and not isinstance(child, (int, float, str, bool)):
+                size += sizes.get(_handle(child), 0)
+        for name in _CHILD_LISTS:
+            children = getattr(node, name, None)
+            if children is not None and not callable(children):
+                size += sum(sizes.get(_handle(child), 0) for child in children)
+        if size > largest and found is not None:
+            found[:] = [node]
+        if size > limit:
+            return size
+        sizes[_handle(node)] = size
+        largest = max(largest, size)
+    return largest
+
+
+# The general cause, as the final grading gives it for a build that did not finish (kcoral_evaluator.BUILD_UNFINISHED).
+REBUILT_VALUE = ('A common cause is a Python value rebuilt from itself several times per step: each use repeats the whole '
+                 'earlier expression, so its size grows exponentially. A value stored in a TIR variable is not repeated.')
+# The model's own check names the kernel's largest expression from this size on, as it starts and in the result of a check
+# that was stopped: an MXFP8 episode spent about 70 of its 90 minutes on compiles that said only "running dump".
+# Below EXPRESSION_CAUSE, the size from which no compile finishes, it states the line and the size only: something else may
+# be what takes the time.
+EXPRESSION_SHOWN = 10_000
+EXPRESSION_CAUSE = EXPRESSION_NODES
+LARGE_EXPRESSION = 'the largest expression of the kernel{where} has {size} operations once written out.'
+
+
+def location_lines(location, target):
+    """The lines of the file `target` in an IR location, the statement's first, then the calls that lead to it."""
+    if getattr(location, 'callee', None) is not None:
+        return location_lines(location.callee, target) + location_lines(location.caller, target)
+    name, line = getattr(getattr(location, 'source_name', None), 'name', None), getattr(location, 'start_line', None)
+    return [int(line)] if name and line and os.path.realpath(str(name)) == target else []
+
+
+def said_expression(size, location, path, cause=EXPRESSION_CAUSE):
+    """LARGE_EXPRESSION for the expression at location, with the general cause from the size `cause` on."""
+    line = next(iter(location_lines(location, os.path.realpath(str(path)))), None)
+    text = LARGE_EXPRESSION.format(where=f' ({os.path.basename(path)}:{line})' if line else '',
+                                   size=f'more than {EXPRESSION_NODES:,}' if size > EXPRESSION_NODES else f'{size:,}')
+    return text + (' ' + REBUILT_VALUE if size >= cause else '')
+
+
+def nodes_below(root, seconds=EXPRESSION_SECONDS):
+    """Every IR object below root once, children before their users: harness_check.py's post_order_nodes where there is no
+    tirx_harness. Raises TimeoutError."""
+    from tvm_ffi import Array, Map, Object
+    fields, seen, stack, started = {}, set(), [(root, False)], time.monotonic()
+    while stack:
+        node, done = stack.pop()
+        if done:
+            yield node
+            continue
+        if _handle(node) in seen:
+            continue
+        seen.add(_handle(node))
+        if len(seen) % 1024 == 0 and time.monotonic() - started > seconds:
+            raise TimeoutError
+        if isinstance(node, Array):
+            children = list(node)
+        elif isinstance(node, Map):
+            children = list(node.values())
+        else:
+            stack.append((node, True))
+            kind = type(node)
+            if kind not in fields:
+                infos, info = [], kind.__tvm_ffi_type_info__
+                while info is not None:
+                    infos.append(info)
+                    info = info.parent_type_info
+                fields[kind] = [field.name for info in infos for field in info.fields if field.name not in ('loc', 'ty')]
+            children = [getattr(node, name, None) for name in fields[kind]]
+        stack += [(child, False) for child in children if isinstance(child, Object)]
+
+
+def checking_frame(frame):
+    """The frame of tirx_lite's check of the finished kernel among frame and its callers, or None."""
+    while frame is not None and frame.f_code.co_name != 'check_low_level_ir':
+        frame = frame.f_back
+    return frame
+
+
+def checked_expression(frame):
+    """(size, location) of the largest expression of the kernel whose load frame is in, when its body has run and the load is
+    at tirx_lite's check of the finished kernel, which visits an expression again at every use; None below EXPRESSION_SHOWN,
+    elsewhere in the load, and on any trouble. top_k_top_p 5486805.3178: four episodes waited up to 850 s for each such load."""
+    try:
+        body, found = checking_frame(frame).f_locals['value'].body, []
+        try:
+            from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes as nodes
+        except ImportError:
+            nodes = nodes_below
+        size = largest_expression(nodes(body), limit=EXPRESSION_NODES, seconds=EXPRESSION_SECONDS, found=found)
+        return (size, getattr(found[0], 'loc', None)) if size is not None and size > EXPRESSION_SHOWN else None
+    except Exception:
+        return None
+
+
+def source_loader():
+    """A loader of Python files that runs their text, never __pycache__'s bytecode, as factory_contract.load_kernel does.
+    Python takes the bytecode for the file's while the size and the whole second of its time match, so a kernel changed within
+    a second at the same length, or restored with its old time, would run as it was before."""
+    from importlib.machinery import SourceFileLoader
+
+    class TextLoader(SourceFileLoader):
+        def get_code(self, fullname):
+            return self.source_to_code(self.get_data(self.path), self.path)
+    return TextLoader
+
+
+def load_text(name, path):
+    """(spec, module) of the Python file path, not yet run: spec.loader.exec_module(module) runs its text."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path, loader=source_loader()(name, str(path)))
+    return spec, importlib.util.module_from_spec(spec)
+
+
+IMPORTED_AS_TEXT = set()
+
+
+def import_text(directory):
+    """From now on, imports of Python files in or below directory run their text (source_loader)."""
+    root = os.path.join(os.path.realpath(directory), '')
+    if root in IMPORTED_AS_TEXT:
+        return
+    from importlib.machinery import EXTENSION_SUFFIXES, SOURCE_SUFFIXES, ExtensionFileLoader, FileFinder
+    finder = FileFinder.path_hook((ExtensionFileLoader, EXTENSION_SUFFIXES), (source_loader(), SOURCE_SUFFIXES))
+
+    def below(entry):
+        return os.path.join(os.path.realpath(entry), '').startswith(root)
+
+    def hook(entry):
+        if not below(entry):
+            raise ImportError('another directory', path=entry)
+        return finder(entry)
+    sys.path_hooks.insert(0, hook)
+    for entry in [entry for entry in sys.path_importer_cache if below(entry)]:
+        del sys.path_importer_cache[entry]
+    IMPORTED_AS_TEXT.add(root)
+
+
+if __name__ == 'sitecustomize':
+    try:
+        install()
+    except Exception:  # a command's Python starts whatever happens here
+        pass

@@ -135,12 +135,13 @@ class HarnessTool(unittest.TestCase):
         contract = load(BASE / 'factory_contract.py', 'factory_contract')
         shapes = lambda: self.shapes or [[2048, 4096], [8650752]]  # noqa: E731
         contract.load_kernel = lambda path, entry='gemm', parameters=('A', 'B', 'C'): FakeFunc(
-            [FakeParam(name, shape, 'uint8') for name, shape in zip(parameters, shapes())])
+            [FakeParam(name, shape, dtype) for name, shape, dtype in zip(parameters, shapes(), ('bfloat16', 'uint8'))])
         compat = types.ModuleType('checker_compat')
         compat.CheckerUnsupportedError = type('CheckerUnsupportedError', (ValueError,), {})
         compat.checked_loop_form = lambda path, source, func, entry, parameters: (func, 0)
         compat.normalize_for_checks = lambda func: (func, {})
         compat.representative_check = lambda mode, func, inputs, normalization: None  # check the full launch
+        compat.data_independent = lambda func, given: (True, None)
         harness = types.ModuleType('tirx_harness')
         clean = types.SimpleNamespace(to_dict=lambda: {'verdict': 'clean', 'findings': []})
         harness.synccheck = harness.racecheck = lambda func, inputs: clean
@@ -208,6 +209,26 @@ class MessageTests(HarnessTool):
         self.assertTrue(error.endswith('keywords as written.'), error)
         self.assertGreater(len(error), 400)
         self.assertEqual(line, KERNEL_PROBE_FAILED.format(stage='source_contract', error=error))
+
+    def test_a_syntax_error_elsewhere_is_not_blamed_on_a_dotted_keyword(self):
+        # A prefill episode read "line 8: `async` is a Python keyword" about its docstring; the error was in line 109.
+        source = '"""ldmatrix + cp.async, .global"""\n' + GOOD.replace(BODY, '    with a:\n    b = 1\n' + BODY)
+        error = self.run_check(source)[0]['error']
+        self.assertRegex(error, r"^expected an indented block after 'with' statement on line \d+ \(<unknown>, line \d+\)\n    b = 1")
+        self.assertNotIn('Python keyword', error)
+        for body, code, word in (
+                ('    x = f(a,\n        txl.ptx.and.b32(a))\n', 'txl.ptx.and.b32(a))', 'and'),
+                # The call continues on the next line.
+                ('    txl.ptx.ld.global.b32(a,\n        b)\n', 'txl.ptx.ld.global.b32(a,', 'global'),
+                ('    txl.ptx.cp.async.cg.shared.global(\n        a,\n        b)\n', 'txl.ptx.cp.async.cg.shared.global(', 'async'),
+                ('    x = f(a\n        txl.ptx.st.global.b32(a, b))\n', 'txl.ptx.st.global.b32(a, b))', 'global')):
+            with self.subTest(code=code):
+                broken = GOOD.replace(BODY, body + BODY)
+                line = [text.strip() for text in broken.splitlines()].index(code) + 1
+                self.assertTrue(self.run_check(broken)[0]['error'].startswith(f'line {line}: `{code}`: `{word}` is a Python'))
+        # A dotted keyword in a later statement is not the error that Python names.
+        broken = GOOD.replace(BODY, '    x = = 1\n    txl.ptx.and.b32(a)\n' + BODY)
+        self.assertNotIn('Python keyword', self.run_check(broken)[0]['error'])
 
     def test_a_syntax_error_shows_its_line_and_the_caret(self):
         result, _ = self.run_check(GOOD.replace(BODY, '    x = [1, 2\n' + BODY))
@@ -334,7 +355,7 @@ class MessageTests(HarnessTool):
             kernel = Path(directory) / 'kernel.py'
             kernel.write_text(renamed)
             tool.load_kernel = lambda path, entry, parameters: FakeFunc(
-                [FakeParam(name, shape, 'uint8') for name, shape in zip(('q', 'x'), self.shapes)])
+                [FakeParam(name, shape, dtype) for name, shape, dtype in zip(('q', 'x'), self.shapes, ('bfloat16', 'uint8'))])
             result = tool.check(kernel, 'racecheck')
         self.assertIn('Parameter x has a symbolic size in dimension 0 (declared shape (?,), ? = symbolic); '
                       'the task spec gives it the static shape (8650752,)', result['error'])
@@ -421,6 +442,34 @@ class MessageTests(HarnessTool):
             self.assertEqual(list(workspace.glob('*.tmp')), [])
             run('dump')                  # a new report takes its place
             self.assertEqual((saved('dump')['checked']['sha256'], 'outdated' in saved('dump')), (now, False))
+
+    def test_the_check_refuses_the_buffers_that_evaluate_refuses(self):
+        # rope_kv_append 5498018.801 episode 5: uint32 OFFSETS passed the probe, and evaluate then said "OFFSETS must be int32
+        # of shape [33] or [33]", where the shape was right.
+        oracle = load(BASE / 'rope_kv_append_reference.py', 'rope_kv_append_reference')
+        declared = [[name, list(shape), dtype] for name, shape, dtype, _ in oracle.BUFFERS]
+
+        def refused(at, shape, dtype, mode='probe'):
+            params = [FakeParam(*one) for one in declared]
+            params[at] = FakeParam(params[at].name, shape, dtype)
+            with tempfile.TemporaryDirectory() as directory, self.tool('rope_kv_append') as tool:
+                kernel = Path(directory) / 'kernel.py'
+                kernel.write_text('k = 1')
+                tool.validate = lambda source, entry, parameters: None
+                tool.bounded_load = lambda path, entry, parameters: FakeFunc(params)
+                result = tool.check(kernel, mode)
+            result = result['report']['steps']['dump'] if mode == 'probe' else result
+            import task_worker
+            with self.assertRaises(ValueError) as worker:
+                task_worker.check_parameters(oracle, params)
+            self.assertEqual((result['stage'], result['error']), ('trace_error', str(worker.exception)))
+            return result['error']
+        offsets = [name for name, *_ in declared].index('OFFSETS')
+        self.assertEqual(refused(offsets, [33], 'uint32'),
+                         'OFFSETS must be int32 of shape [33]; this kernel declares uint32 of shape [33]')
+        self.assertEqual(refused(0, [8192, 1024], 'bfloat16', 'racecheck'),
+                         'K_NEW must be bfloat16 of shape [8192, 8, 128] or [8388608]; this kernel declares bfloat16 of shape '
+                         '[8192, 1024]')
 
     def test_a_failed_dump_leaves_no_files_of_an_earlier_source(self):
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
@@ -599,6 +648,32 @@ class If:
             self.assertEqual(tool.bound_result(big, 2000)['next_step'], tool.NEXT_STEPS['checker_findings'])
             for text in (*tool.NEXT_STEPS.values(), tool.PASSED_STEP):
                 self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
+
+    def test_a_misaligned_tensor_is_not_called_no_evidence_of_a_wrong_result(self):
+        old = ('NumSim does not yet support all reachable TIRx nodes: buffer:v:byte offset 128132 is not a multiple of the '
+               '8-byte element')
+        new = ("misaligned tensor: 'v', declared at /workspace/kernel.py:41:1, starts at byte offset 128132 of its storage, "
+               'which is not a multiple of the 8-byte element; a GPU access to its elements faults')
+        with self.tool() as tool:
+            for text in (old, new):
+                for result in ({'tool': 'numsim', 'failure_kind': 'checker_unsupported', 'error': text},
+                               {'tool': 'racecheck', 'failure_kind': 'checker_unsupported', 'report': {
+                                   'verdict': 'incomplete', 'findings': [{'kind': 'analysis_incomplete', 'status': 'incomplete',
+                                                                          'message': text}]}}):
+                    with self.subTest(text=text[:20], tool=result['tool']):
+                        shown = tool.with_next_steps(json.loads(json.dumps(result)))
+                        self.assertEqual(shown['next_step'], tool.MISALIGNED_TENSOR_STEP)
+                        self.assertEqual(shown['failure_kind'], 'checker_unsupported')
+                        probe = tool.with_next_steps({'tool': 'probe', 'failure_kind': 'checker_unsupported', 'report': {
+                            'steps': {'dump': {'tool': 'dump', 'status': 'passed', 'failure_kind': None},
+                                      result['tool']: {**json.loads(json.dumps(result)), 'status': 'unsupported'}}}})
+                        self.assertEqual(probe['next_step'], tool.MISALIGNED_TENSOR_STEP)
+                        self.assertEqual(probe['report']['steps'][result['tool']]['next_step'], tool.MISALIGNED_TENSOR_STEP)
+            # Any other unsupported form, and the same words in a check that ended in another way, keep their sentence.
+            for kind, text in (('checker_unsupported', 'NumSim does not yet support all reachable TIRx nodes: op#5:Call'),
+                               ('checker_execution', new)):
+                shown = tool.with_next_steps({'tool': 'numsim', 'failure_kind': kind, 'error': text})
+                self.assertEqual(shown['next_step'], tool.NEXT_STEPS[kind])
 
     def test_printed_unsupported_results_state_that_they_are_not_a_kernel_defect(self):
         with self.tool() as tool:
@@ -1590,7 +1665,6 @@ class ModuleRulesTests(HarnessTool):
             tvm.tirx = tirx
             contract = sys.modules['factory_contract']
             contract.module_violations = lambda executable: found
-            tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('X', [8], 'float32')])
             tool.compile_device_source = compiled.append
             tool.dump_report = lambda func: {'ok': bool(tool.compile_kernel(func))}
             with mock.patch.dict(sys.modules, {'tvm_tirx': tvm, 'tvm_tirx.tirx': tirx}):

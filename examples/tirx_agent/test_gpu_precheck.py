@@ -300,8 +300,12 @@ class ShimPrecheckTest(unittest.TestCase):
         code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', '/tmp/ok.py')
         self.assertIn("No such file or directory: '/tmp/ok.py'", output)
         code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', '/workspace/.tirx/run_kernel.py', 'k.py')
-        self.assertIn('run_kernel.py runs on the GPU as its own command: python /workspace/.tirx/run_kernel.py FILE',
-                      output)
+        self.assertIn('kcoral_python: do not run run_kernel.py with kcoral_python. Run it directly: python '
+                      '/workspace/.tirx/run_kernel.py FILE ... (it sends the kernel to the GPU itself).', output)
+        self.assertNotIn('--send', output)
+        code, output = self.refused('kcoral_python', '--send', 'ok.py', '--', 'my_run_kernel.py')
+        self.assertNotIn('Run it directly', output)
+        self.assertIn('the files sent with --send are in /work', output)
         code, output = self.refused('kcoral_ncu', '-o', 'r', '--', 'python', '.tirx/kcoral_python.py')
         self.assertIn("python: can't open file '/work/.tirx/kcoral_python.py': [Errno 2] No such file or directory",
                       output)
@@ -486,7 +490,59 @@ class RunKernelCheckTest(unittest.TestCase):
         text, code = self.check('--set', 'X=[[1, 2], [3]]')
         self.assertEqual((text.split(':')[0:2], code), (['run_kernel', ' ValueError'], 1))
         text, code = self.check('--show', 'X[0, 0:4], X[1, 0:2]')  # printing a ragged tuple fails for any values
-        self.assertEqual((text.split(':')[0:2], code), (['run_kernel', ' ValueError'], 1))
+        self.assertIn("run_kernel: --show 'X[0, 0:4], X[1, 0:2]': ValueError: ", text)
+        self.assertEqual(code, 2)
+        for expression, expected in {'Y.nothing': 'AttributeError', 'np.nothing(Y)': 'AttributeError', 'Y.reshape(3, 5)': 'ValueError',
+                                     'np.abs(Y - X[:3]).max()': 'ValueError', 'Y.max() + other': "NameError: name 'other'",
+                                     'float(Y[0, 4])': 'IndexError'}.items():
+            for flag, text in (('--show', expression), ('--save-only', 'r=' + expression)):
+                with self.subTest(flag=flag, expression=expression):
+                    self.assertIn(expected, self.check(flag, text)[0])
+
+    def test_an_expression_that_uses_a_helper_file(self):
+        # 24 counted runs of 5498018.801 that used a helper file ended with an error in their arguments: such an expression
+        # ended the check, whatever came after it.
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'k.py'
+            (Path(directory) / 'helper.py').write_text(
+                'import numpy as np\nprint("loaded")\nx = np.ones((8, 4))\ndef small():\n    print("called")\n    return x[:2]\n'
+                'def fails():\n    return x[9]\ndef gpu():\n    raise RuntimeError("no CUDA GPUs are available")\n'
+                'def file():\n    return open("no_such_file")\ndef leaves():\n    raise SystemExit(0)\n')
+            kernel = self.kernel
+
+            def check(*argv):
+                options = kernel.command_line().parse_args([str(file), *argv])
+                with mock.patch.object(kernel, 'BESIDE', Path(directory)), \
+                        mock.patch.object(kernel, 'GPU_PYTHON', sys.version_info[:2]):
+                    return kernel.check_arguments(options, signature=self.signature)
+            given = ('--set', 'X=helper.x')
+            for argv, expected in {
+                    ('--set', 'X=helper.small()'):
+                        'run_kernel: Parameter X has shape (8, 4); the value given has shape (2, 4)',
+                    ('--set', 'X=helper.fails()'): "run_kernel: --set X= 'helper.fails()': IndexError: index 9 is out of",
+                    ('--set', 'c=helper.small()', '--set', 'X=c'): 'run_kernel: k has no parameter c; its parameters: X, Y, n',
+                    (*given, '--expect', 'Z=1'): 'run_kernel: --expect Z: not a tensor parameter; they are: X, Y',
+                    (*given, '--expect', 'Y=helper.small()'): '--expect Y: expected shape (2, 4), output shape (8, 4)',
+                    (*given, '--expect', 'Y=X +'): "run_kernel: --expect Y= 'X +': SyntaxError: invalid syntax",
+                    (*given, '--show', 'open("a")', '--show', 'Y[9]'): "run_kernel: --show 'Y[9]': IndexError",
+                    (*given, '--save-only', 'Y Z'): "run_kernel: --save-only takes NAME=EXPR, got 'Y Z'",
+                    (*given, '--show', 'r = Y[0]'): "run_kernel: --show takes EXPR, without NAME=, got 'r = Y[0]'"}.items():
+                with self.subTest(argv=argv):
+                    refused = check(*argv)
+                    self.assertIsNotNone(refused)
+                    self.assertIn(expected, refused[0])
+                    self.assertEqual(refused[1], 2)
+            for argv in (given, (*given, '--expect', 'Y=helper.x * 2', '--show', 'helper.x + Y'), (*given, '--show', 'Y == X'),
+                         ('--set', 'X=helper.gpu()'), ('--set', 'X=helper.file()'), ('--set', 'X=helper.leaves()'),
+                         ('--set', 'X=helper.gpu()', '--show', 'X[9]')):
+                with self.subTest(argv=argv):
+                    self.assertIsNone(check(*argv))
+            # What the helper prints is not shown here; the run prints it.
+            script = (f'import sys; sys.path.insert(0, {str(BASE)!r}); import run_kernel as k; from pathlib import Path; '
+                      f'k.BESIDE = Path({directory!r}); o = k.command_line().parse_args(["k.py", "--set", "X=helper.small()"]); '
+                      f'print(k.check_arguments(o, signature={self.signature!r})[1])')
+            done = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True)
+            self.assertEqual((done.stdout, done.stderr), ('2\n', ''))
 
     def test_borderline_runs_go_to_the_gpu(self):
         for argv in (('--set', 'X=np.ones((8, 4))', '--expect', 'Y=X * 2', '--atol', '0.1'),
@@ -502,7 +558,36 @@ class RunKernelCheckTest(unittest.TestCase):
             self.assertIsNone(self.check(*argv), argv)
         # Without the kernel's signature (FILE does not load here), only the steps before it are checked.
         self.assertIsNone(self.check('--set', 'Z=1', signature=False))
+        self.assertIsNotNone(self.check('--set', 'X=np.zeros(3)[4]', signature=False))
         self.assertIsNotNone(self.check('--set', 'Z=(', signature=False))
+
+    def test_what_fails_only_on_a_wrong_output_goes_to_the_gpu(self):
+        # Each of these works on the outputs of a correct kernel and fails on others: only the run can tell.
+        import numpy as np
+        X = np.arange(32, dtype=np.float32).reshape(8, 4)
+        given = ('--set', 'X=np.arange(32.).reshape(8, 4)')
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'judge.py').write_text(
+                'import numpy as np\nwant = np.arange(32.).reshape(8, 4) * 2\n'
+                'def check(Y):\n    assert np.allclose(Y, want)\n    return "good"\n'
+                'def raises(Y):\n    if (Y != want).any():\n        raise ValueError("mismatch")\n    return 1\n')
+            self.addCleanup(sys.modules.pop, 'judge', None)
+            with mock.patch.object(self.kernel, 'BESIDE', Path(directory)), \
+                    mock.patch.object(self.kernel, 'GPU_PYTHON', sys.version_info[:2]):
+                for expression in ('judge.check(Y)', 'judge.raises(Y)', 'np.flatnonzero((Y == X * 2).all(1))[0]',
+                                   '{0.0: "zero", 62.0: "last"}[float(Y[7, 3])]',
+                                   'Y[int(Y[7, 3]) - 60]', '1 / (int(Y[0, 1]) + 100)', 'Y[0] if Y.any() else other', 'Y.any() and other'):
+                    for flag, text in (('--show', expression), ('--save-only', 'r=' + expression)):
+                        with self.subTest(flag=flag, expression=expression):
+                            self.assertIsNone(self.check(*given, flag, text))
+                            if 'other' in expression:
+                                continue
+                            use = lambda value: value
+                            self.kernel.after_launch(expression, {'X': X, 'Y': X * 2}, flag, use)
+                            with self.assertRaises(self.kernel.RunError) as failed:
+                                self.kernel.after_launch(expression, {'X': X, 'Y': X * 0 - 100}, flag, use)
+                            self.assertTrue(str(failed.exception).startswith(
+                                f'after the launch, on the outputs of this run: {flag} {expression!r}: '), failed.exception)
 
     def test_a_kernel_that_does_not_trace_is_refused_here(self):
         # Blockwise FP8 episodes 0, 3 and 6 spent 14 counted runs on such errors, each after minutes in the queue.
@@ -571,6 +656,47 @@ class RunKernelCheckTest(unittest.TestCase):
             self.kernel.main(['k.py', '--bench', '30', '--check-args'])
         self.assertIn(self.kernel.CHECKED, err.getvalue())
 
+
+    def test_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
+        # gqa_varlen_prefill 5498018.531 episode 5 read the arrays of an earlier run as those of a run that had failed.
+        import io
+        import numpy as np
+
+        def gpu(ran):  # channel_run with an answer that says so
+            return lambda argv, options: (ran and self.kernel.set_earlier_aside(options), 1)[1]
+
+        def simulated(path, values, *, starting, **_):  # the inputs are read; the simulation fails
+            starting()
+            raise RuntimeError('simulator')
+
+        def unready(path, values, *, starting, **_):
+            raise self.kernel.RunError('no such parameter')
+        with tempfile.TemporaryDirectory() as directory:
+            output, mine = Path(directory) / 'run-output.npz', Path(directory) / 'mine.npz'
+            previous, link = Path(directory) / 'run-output.previous.npz', Path(directory) / 'link.npz'
+            link.symlink_to(output)
+            named = "O=np.load('run-output.npz')['O']"
+            with mock.patch.object(self.kernel, 'DEFAULT_SAVE', str(output)):
+                for argv, ran, simulate, moved in (
+                        ([], True, None, True), ([], False, None, False), (['--save', str(output)], True, None, True),
+                        (['--set', 'X=('], True, None, False), (['--typo'], True, None, False),
+                        (['--check-args'], True, None, False), (['--save', str(mine)], True, None, False),
+                        (['--inputs', str(output)], True, None, False), (['--cpu'], None, simulated, True),
+                        (['--cpu', '--inputs', str(link)], None, simulated, True), (['--cpu', '--set', 'X=('], None, simulated, False),
+                        (['--cpu'], None, unready, False), (['--cpu', '--expect', named], None, simulated, False),
+                        (['--stage', 'run', '--cpu'], None, simulated, False)):
+                    np.savez(output, O=np.arange(3))
+                    earlier = output.read_bytes()
+                    mine.write_bytes(b'saved')
+                    previous.write_bytes(b'before')
+                    with (self.subTest(argv=argv, ran=ran, simulate=simulate), mock.patch.object(self.kernel, 'channel_run', gpu(ran)),
+                          mock.patch.object(self.kernel, 'run_kernel', simulate), mock.patch.object(sys, 'stderr', io.StringIO())):
+                        try:
+                            self.kernel.main([str(Path(directory) / 'none.py'), *argv], stdout=io.StringIO())
+                        except SystemExit:
+                            self.assertEqual(argv, ['--typo'])
+                        self.assertEqual((output.exists(), previous.read_bytes(), mine.read_bytes()),
+                                         (not moved, earlier if moved else b'before', b'saved'))
 
     def test_a_long_compile_error_keeps_its_reason(self):
         text = self.kernel.compile_text

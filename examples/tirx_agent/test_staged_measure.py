@@ -208,7 +208,7 @@ def reference(inputs):
 """
 
 
-def measure(task, behaviour, staged, *, seed=1234, size=None, budget=8, slow_plan=False,
+def measure(task, behaviour, staged, *, seed=1234, size=None, budget=40, slow_plan=False,
             timing_only=False, time_baseline=False):
     """The envelope (or the raised error's text) of one stub measure of the stand-in kernel."""
     import hashlib

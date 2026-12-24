@@ -90,7 +90,8 @@ def initial_outputs(inputs, expected):
 
 def _lengths(rng, kind):
     if kind == 'extremes':
-        return np.array([256, 4096, 257, 4095, 300, 320, 319, 4033, 1000, 256, 4096, 2048, 2049, 511, 512, 513])
+        # A longest one is last: past its row of PAGE_TABLE the buffer ends, so a kernel that reads past a row is stopped.
+        return np.array([256, 4096, 257, 4095, 300, 320, 319, 4033, 1000, 256, 513, 2048, 2049, 511, 512, 4096])
     # Random lengths in [256, 4096] whose sum is 32768 - a little slack.
     lengths = rng.integers(MIN_LEN, MAX_LEN + 1, size=B).astype('float64')
     lengths = MIN_LEN + (lengths - MIN_LEN) * (TOKENS - 64 * B - MIN_LEN * B) / max(1.0, (lengths - MIN_LEN).sum())

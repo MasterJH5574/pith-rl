@@ -75,6 +75,17 @@ def _dict(value):
     return value if isinstance(value, dict) else {}
 
 
+MORE = ' (more in next_step)'
+
+
+def clip_sentences(text, keep):
+    """The first sentences of a text that is longer than keep characters, and MORE. A period in `code` ends none."""
+    if len(text) <= keep:
+        return text
+    ends = [m.end() - 1 for m in re.finditer(r'\. ', text) if m.end() - 1 <= keep - len(MORE) and text[:m.start()].count('`') % 2 == 0]
+    return (text[:ends[-1]] if ends else clip(text, keep - len(MORE))) + MORE
+
+
 def clip(text, keep):
     """The start of a text that is longer than keep characters."""
     return text if len(text) <= keep else text[:keep - 3] + '...'
@@ -252,7 +263,9 @@ BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation
 REPORTED = 'The checker reported: {message}'
 # The fact comes first: NVFP4 episodes 2 and 9 read "gives no verdict" and evaluated a kernel that then hung on the GPU.
 DEADLOCK_STOP = '{seen} {tool} gives no verdict on it. {undecided}'
-DEADLOCK_SEEN = 'No thread can continue in the simulation{count}.'
+DEADLOCK_SEEN = "No thread can continue in the simulation: {warps} blocked in the kernel's own waits."
+# A SwiGLU episode took a deadlock for a limit of the checker and evaluated a kernel that then hung twice.
+DEADLOCK_UNDECIDED = UNDECIDED.replace('The tool did not crash.', 'The tool did not crash or reach a time or size limit.')
 DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
 DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
 # A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
@@ -261,6 +274,13 @@ MBARRIER_AWAITED = re.compile(r'key mbarrier\[allocation#\d+\+(\d+)\]\[op=\d+\]@
 NAMED_AWAITED = re.compile(r'key named_barrier\[(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S*;.*?arrival_count=(\d+)/(\d+)')
 MBARRIER_HAS = (' for phase value {phase} on {barrier} (recorded: {arrived} of {expected} arrivals, {bytes} of '
                 '{bytes_expected} transaction bytes)')
+# The checker's counts are those of the phase the barrier is in, which stays the completed one until an arrive or an
+# expect_tx starts the next (engine-rs hardware_barriers.rs: CountedPhase, begin_next_generation). A wait that is blocked at
+# complete counts names the other phase value; whether an arrive is missing or the value is wrong, the checker does not
+# know. The same episode read "waits for phase value 1 (recorded: 1 of 1 arrivals)" as a fault of the checker.
+MBARRIER_LAST = (' for phase value {phase} on {barrier} (recorded: the last completed phase has value {other}, with {arrived} of '
+                 '{expected} arrivals and {bytes} of {bytes_expected} transaction bytes; no arrive since then for the next '
+                 'phase, which has value {phase})')
 NAMED_HAS = ' at named barrier {named_barrier} of CTA {cta} (recorded: {arrived} of {expected} threads arrived)'
 BLOCKED_WAITS_SHOWN = 2
 MESSAGE_KEPT = 400
@@ -288,7 +308,7 @@ LATE_ARRIVAL = re.compile(
     r'Ready \{ generation: Some\(\3\)')
 LATE_ARRIVAL_SEEN = ('The checker counted an asynchronous arrive of warp {warp} on {barrier} for phase {phase}, and that phase '
                      'was already complete when the arrive took effect.')
-# The same stops in one sentence, beside a next_step that holds the whole text.
+# The same stops in one sentence, for the report's summary, beside a next_step that holds the whole text.
 NOTES = {'barrier': 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).',
          'deadlock': 'No thread can continue in the simulation, and the checker gives no verdict on it (see next_step).',
          'access': "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step).",
@@ -719,16 +739,22 @@ def _sentence(text, warps, record):
     return text if any(one['place'] for one in warps) else f'{text} Where: {_where(record)}.'
 
 
+def _completed(wait):
+    """Whether the counts of a blocked mbarrier wait are those of a completed phase; 0 expected arrivals say nothing."""
+    return 0 < wait['expected'] == wait['arrived'] and wait['bytes'] == wait['bytes_expected']
+
+
 def _deadlock_seen(record):
     facts, named = record['evidence']['deadlock'], set()
     warps = facts['warps']
-    seen = DEADLOCK_SEEN.format(count=f': {warps} {"warp was" if warps == 1 else "warps were"} blocked' if warps else '')
+    seen = DEADLOCK_SEEN.format(warps=f'{warps} {"warp was" if warps == 1 else "warps were"}' if warps else 'the warps were')
     waits = []
     for one in facts['waits'][:BLOCKED_WAITS_SHOWN]:
         waits.append(f'{_warp(one)} waits' + (
-            MBARRIER_HAS.format(barrier=_barrier_name(one['barrier'], named), **{k: v for k, v in one.items() if k != 'barrier'})
+            (MBARRIER_LAST if _completed(one) else MBARRIER_HAS).format(
+                barrier=_barrier_name(one['barrier'], named), other=1 - one['phase'], **{k: v for k, v in one.items() if k != 'barrier'})
             if 'barrier' in one else NAMED_HAS.format(**one)))
-    return seen + (f' For example, {"; ".join(waits)}.' if waits else f' Where: {_where(record)}.')
+    return seen + (f' For example, {". ".join([waits[0], *(w[0].upper() + w[1:] for w in waits[1:])])}.' if waits else f' Where: {_where(record)}.')
 
 
 def _barrier_seen(record):
@@ -858,8 +884,9 @@ def _stop(record):
 
 
 def _stop_reason(record):
-    """_stop in one line, for a summary or a reason."""
-    return ('no verdict: ' + _error_seen(record['finding'])) if record['stop'] == 'error' else NOTES.get(record['stop'])
+    """What the checker saw, for a reason: scripts often print only that, and "(see next_step)" told them nothing."""
+    seen = STOPS[record['stop']][1] if record['stop'] else None
+    return seen and 'no verdict: ' + seen(record['finding'])
 
 
 def _engine(record):
@@ -867,7 +894,7 @@ def _engine(record):
     return found and ENGINE_STOP.format(tool=record['tool'], where=_where(found), message=clip(found['raw'].strip(), ENGINE_KEPT))
 
 
-STOPS = {'deadlock': (DEADLOCK_STOP, _deadlock_seen, UNDECIDED), 'barrier': (BARRIER_STOP, _barrier_seen, UNDECIDED),
+STOPS = {'deadlock': (DEADLOCK_STOP, _deadlock_seen, DEADLOCK_UNDECIDED), 'barrier': (BARRIER_STOP, _barrier_seen, UNDECIDED),
          'access': (ACCESS_STOP, _access_seen, ACCESS_UNDECIDED), 'error': (ERROR_STOP, _error_seen, ''),
          'limit': ('', None, '')}
 TEXTS = {'where': _where, 'cause': _cause, 'order': _order, 'missing': _missing, 'loops': _loops,

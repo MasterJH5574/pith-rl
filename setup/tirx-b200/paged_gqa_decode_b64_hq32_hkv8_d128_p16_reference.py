@@ -105,7 +105,8 @@ def initial_outputs(inputs, expected):
 def _lengths(rng, kind):
     if kind == 'extremes':
         # The bounds, page boundaries, and 48 short lengths with every remainder of a page.
-        return np.array([64, 2048, 65, 2047, 80, 79, 81, 2033, 1000, 96, 1024, 1025, 511, 512, 513, 72, *range(64, 112)])
+        # A longest one is last: past its row of PAGE_TABLE the buffer ends, so a kernel that reads past a row is stopped.
+        return np.array([64, 111, 65, 2047, 80, 79, 81, 2033, 1000, 96, 1024, 1025, 511, 512, 513, 72, *range(64, 111), 2048])
     # Log-uniform lengths in [64, 2048] (many short sequences, a few long ones) whose sum is at most
     # 32768 - a little slack.
     lengths = MIN_LEN * (MAX_LEN / MIN_LEN) ** rng.random(size=B)

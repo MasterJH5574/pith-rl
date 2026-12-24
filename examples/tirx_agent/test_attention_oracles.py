@@ -285,6 +285,14 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
             return {**state, 'O': out.astype(BF16)}
         return run
 
+    def test_a_read_past_the_last_row_of_the_page_table_leaves_the_buffer(self):
+        # As in mla_decode (5498018.522 episode 13): with a short sequence last, such a read stayed inside the buffer.
+        o = self.oracle
+        for name, inputs in (o.numsim_case(), *((n, i) for n, i in o.cases(0)
+                                                if n in ('length_extremes', 'uniform_mean', 'page_edge_peaks'))):
+            with self.subTest(case=name):
+                self.assertEqual(inputs['KV_LEN'][-1], o.MAX_LEN)
+
     def test_reference_semantics_on_known_cases(self):
         o = self.oracle
         cases = dict(o.cases(0))
@@ -520,6 +528,14 @@ class MlaDecodeTests(AttentionContract, unittest.TestCase):
                                      np.full(o.H, end), o.SCALE if scale is None else scale, **options)
             return {**state, 'O': out.astype(BF16)}
         return run
+
+    def test_a_read_past_the_last_row_of_the_page_table_leaves_the_buffer(self):
+        # 5498018.522 episode 13 read PAGE_TABLE[b, it] with 32 keys per step: past the row of a sequence of over 32 pages. With
+        # a short sequence last, every such read stayed inside the buffer, and the CPU checks passed.
+        o = self.oracle
+        for name, inputs in (o.numsim_case(), *((n, i) for n, i in o.cases(0) if n in ('length_extremes', 'uniform_mean'))):
+            with self.subTest(case=name):
+                self.assertEqual(inputs['KV_LEN'][-1], o.MAX_LEN)
 
     def test_reference_semantics_on_known_cases(self):
         o = self.oracle

@@ -24,6 +24,14 @@ BOOKKEEPING = ('var/lib/dpkg/', 'var/log/', 'var/cache/debconf/', 'etc/ld.so.cac
                'var/lib/apt/extended_states')
 # Records the additions step itself regenerates.
 RECORDS = ('opt/task-provenance.json', 'opt/os-packages.txt', 'opt/sandbox-additions.json')
+# enroot's 10-shadow.sh writes these again at every container start, in the order in which the node's awk lists an array:
+# on some nodes another one each time. The same lines in another order are the same accounts.
+ACCOUNTS = ('etc/passwd', 'etc/group')
+
+
+def reordered(base, candidate, path):
+    """Whether an account file has the same lines in both trees, each as often."""
+    return path in ACCOUNTS and len({tuple(sorted((Path(root) / path).read_bytes().splitlines())) for root in (base, candidate)}) == 1
 
 
 def file_hash(path):
@@ -145,6 +153,8 @@ def main():
             return 'new-packages'
         if path in RECORDS:
             return 'records'
+        if change == 'modified' and old[path][:2] == new[path][:2] and old[path][0] == 'f' and reordered(base, candidate, path):
+            return 'accounts-reordered'
         if under(path, [b.rstrip('/') for b in BOOKKEEPING]):
             return 'package-bookkeeping'
         if change == 'added' and new[path][0] == 'l' and new[path][2].startswith('/etc/alternatives/'):
