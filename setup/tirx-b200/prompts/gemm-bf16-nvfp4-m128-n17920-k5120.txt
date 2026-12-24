@@ -12,8 +12,9 @@ of A have magnitudes in [2^-40,2^40], and GB lies in [2^-30,2^30]. Accumulate in
 (any order).
 The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
 E = 2 gamma_(K+8) sum_k|products| / GB (gamma_n = n u/(1-n u), u = 2^-24, K = 5120),
-against a float64 reference. Preserve the inputs and write every element of D. Choose
-instructions freely.
+against a float64 reference. An approximate FP32 reciprocal of GB passes; rounding the
+scale, the scaled weights, the scaled A or the unscaled sum to BF16 does not. Preserve the
+inputs and write every element of D. Choose instructions freely.
 
 Write /workspace/kernel.py exporting gemm_bf16_nvfp4(A,B,SFB,GB,D) in one of the accepted forms described in
 /opt/tirx-docs/GEMM_BF16_NVFP4.md. That guide also describes the knowledge base and the checking

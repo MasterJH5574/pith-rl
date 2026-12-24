@@ -635,6 +635,7 @@ class PagedGqaDecodeFp8KvTests(PagedGqaDecodeTests):
                 'scales_divide': ({'k_scale': '1/K', 'v_scale': '1/V'}, ['random', 'far_apart_scales']),
                 'value_scale_applied_twice': ({'v_scale': 'VV'}, ['random', 'far_apart_scales']),
                 'keys_scaled_in_bf16': ({'bf16_scaled': 'K'}, ['random_large']),
+                'queries_scaled_in_bf16': ({'bf16_scaled': 'Q'}, ['random_peaked', 'random_large']),
                 'subnormal_codes_are_zero': ({'codes': 'flushed'}, ['e4m3_subnormal_codes']),
                 'subnormal_codes_as_normal': ({'codes': 'normal'}, ['e4m3_subnormal_codes']),
                 'signs_dropped': ({'codes': 'unsigned'}, ['random', 'negative_scores']),
@@ -674,6 +675,9 @@ class PagedGqaDecodeFp8KvTests(PagedGqaDecodeTests):
             decoded = {name + '_CACHE': self.Decoded(state[name + '_CACHE'], self.table(codes), scales[scale],
                                                      codes == 'swapped', BF16 if name in bf16_scaled else F32)
                        for name, scale in (('K', k_scale), ('V', v_scale))}
+            if bf16_scaled == 'Q':  # the key scale goes to the queries
+                decoded['K_CACHE'].scale = 1.0
+                decoded['Q'] = (state['Q'].astype(F32) * F32(scales[k_scale])).astype(BF16)
             with np.errstate(over='ignore', invalid='ignore'):
                 return {**state, 'O': attention({**state, **decoded})['O']}
         return run

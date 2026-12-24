@@ -134,7 +134,8 @@ def cases(seed):
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
     mistakes (examples/tirx_agent, assert_rejected). paged_gqa_decode's, with the last key/value head 2^-15 times as
-    large, which leaves it subnormal codes only; its query heads make up for it."""
+    large, which leaves it subnormal codes only; its query heads make up for it. The peaked heads of the others each
+    give two keys the same score, far above the rest, so an error in the scores moves the weight between the two."""
     name, inputs = base.numsim_case()
     small = 2.0**-15
     q, caches = inputs['Q'].astype('float32'), {}
@@ -144,7 +145,21 @@ def numsim_case():
         last = values[:, :, -1]
         last[np.abs(last) != base.GARBAGE] *= small
         caches[cache] = values
-    return name, _quantized({**inputs, **caches, 'Q': ao.bf16_inputs(q)[0]})
+    case = _quantized({**inputs, **caches, 'Q': ao.bf16_inputs(q)[0]})
+    rng = np.random.default_rng(1)
+    for b in range(B):
+        n = int(case['KV_LEN'][b])
+        for h in range(2, HQ - GROUP, GROUP):
+            positions = rng.choice(n, 2, replace=False)
+            pages = case['PAGE_TABLE'][b, positions // PAGE]
+            one, other = E4M3[case['K_CACHE'][pages, positions % PAGE, h // GROUP]] * float(case['K_SCALE'][0])
+            both = one + other - (one + other).mean()
+            dims = np.argsort(-np.abs(both))[:16]  # few, as the accepted error grows with sum|q k|
+            both, apart = both[dims] - both[dims].mean(), (one - other)[dims]
+            both -= both @ apart / (apart @ apart) * apart
+            q[b, h] = 0
+            q[b, h, dims] = 256 * both / np.sqrt((both**2).mean())
+    return name, {**case, 'Q': ao.bf16_inputs(q)[0]}
 
 
 def assess(before, after, expected):

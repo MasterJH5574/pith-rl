@@ -2231,12 +2231,12 @@ class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
 
 
 def compressed_weight_numpy(o, state, *, sfb='plain', scale='right', high_first=False, unsigned=False, flush=False,
-                            bf16_weights=False, partials=None, partial_dtype='float32', drop_last=0, truncate=False,
+                            bf16_weights=False, bf16_activations=False, partials=None, partial_dtype='float32', drop_last=0, truncate=False,
                             round_first=False, scale_error=0.0, rows_of_b='right'):
     """The GEMM of a BF16 operand with NVFP4 or FP8 weights from the task text in float32, independent of the oracle's
     decoding, with switchable mistakes: a scale matrix misread (SCALE_READS) or ignored, the scale of the whole
     matrix left out, applied twice, inverted or rounded to BF16, swapped nibbles, signs dropped, E4M3 subnormals
-    flushed, weights rounded to BF16 with their scale, a narrower accumulator, dropped K columns, a result that is
+    flushed, weights or activations rounded to BF16 with the scale, a narrower accumulator, dropped K columns, a result that is
     truncated or rounded before the scale. `partials` is the K width of the FP32 partial sums (None: one matmul)."""
     fp4 = 'SFB' in state
     if fp4:
@@ -2255,6 +2255,8 @@ def compressed_weight_numpy(o, state, *, sfb='plain', scale='right', high_first=
     if bf16_weights:
         w, factor = (w * factor).astype(BF16).astype('float32'), np.float32(1)
     a = state['A'].astype('float32')
+    if bf16_activations:
+        a, factor = (a * factor).astype(BF16).astype('float32'), np.float32(1)
     width, k = partials or o.K, o.K - drop_last
     out = np.zeros((o.M, o.N), dtype='float32')
     for start in range(0, k, width):
@@ -2277,6 +2279,7 @@ class CompressedWeightGemm(BlockScaledGemm):
         'scale_inverted': ({'scale': 'inverted'}, None),
         'scale_rounded_to_bf16': ({'scale': 'bf16'}, None),
         'scaled_weights_rounded_to_bf16': ({'bf16_weights': True}, None),
+        'scaled_activations_rounded_to_bf16': ({'bf16_activations': True}, None),
         'signs_dropped': ({'unsigned': True}, None),
         'neighbour_row_of_weights': ({'rows_of_b': 'next'}, None),
         'last_k_tile_dropped': ({'drop_last': 64}, None),

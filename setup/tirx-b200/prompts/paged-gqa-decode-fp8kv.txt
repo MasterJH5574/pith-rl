@@ -19,7 +19,7 @@ p_j = exp(s_j - max s), eta_j = (1+2^-8) expm1(e_j) + 2^-8,
 e_j = 2 gamma_256 sum_d|Q_d K_jd|/sqrt(256) + 4u(|s_j|+|max s|) + 2^-11,
 gamma_n = n u/(1-n u), u = 2^-24. FP32 scores,
 weights rounded to BF16 before multiplying V, and approximate exp2 pass;
-rounding the scores to BF16 does not. Choose instructions freely.
+rounding the scores, the scaled keys or Q*K_SCALE to BF16 does not. Choose instructions freely.
 
 Write /workspace/kernel.py exporting paged_gqa_decode_fp8kv(Q,K_CACHE,V_CACHE,K_SCALE,V_SCALE,PAGE_TABLE,KV_LEN,O) in one of the accepted forms described in
 /opt/tirx-docs/PAGED_GQA_DECODE_FP8KV.md. That guide also describes the knowledge base and the checking

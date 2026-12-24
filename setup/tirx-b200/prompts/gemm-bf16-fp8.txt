@@ -8,8 +8,9 @@ The nonzero values of A have magnitudes in [2^-40,2^40], and SB lies in [2^-30,2
 Accumulate in FP32 (any order).
 The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
 E = 2 gamma_(K+8) sum_k|products| * SB (gamma_n = n u/(1-n u), u = 2^-24, K = 3584),
-against a float64 reference. Preserve the inputs and write every element of D. Choose
-instructions freely.
+against a float64 reference. Rounding the scale, the scaled weights, the scaled A or the
+unscaled sum to BF16 does not pass. Preserve the inputs and write every element of D.
+Choose instructions freely.
 
 Write /workspace/kernel.py exporting gemm_bf16_fp8(A,B,SB,D) in one of the accepted forms described in
 /opt/tirx-docs/GEMM_BF16_FP8.md. That guide also describes the knowledge base and the checking
