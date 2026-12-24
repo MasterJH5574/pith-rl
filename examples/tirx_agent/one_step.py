@@ -485,11 +485,12 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data, decision=None):
     if bad.item():
         raise ValueError('Fresh cohort probabilities do not align; optimizer withheld')
     apply()
-    for_the_run = dict((decision or {}).get('standing', {}).get('run_limits', {}))
-    if decision is not None and decision.get('scope') == 'run':
-        for_the_run.update(decision['limits'])
-    if for_the_run:
-        args.tirx_alignment_policy = change(limits, for_the_run)
+    if decision is not None and decision['action'] == 'accept':  # limits for the run count once a batch is accepted
+        for_the_run = dict(decision.get('standing', {}).get('run_limits', {}))
+        if decision.get('scope') == 'run':
+            for_the_run.update(decision['limits'])
+        if for_the_run:
+            args.tirx_alignment_policy = change(limits, for_the_run)
     if report['dropped_episodes'] and rank == 0:
         print(f'Rollout {rollout_id} trains without episodes {report["dropped_episodes"]}', flush=True)
     return None

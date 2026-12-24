@@ -491,13 +491,18 @@ def test_decisions_on_one_batch_add_up(loop, trainer):
     assert run.alerts[2]['standing'] == {'episodes': [0], 'limits': {'group_k3_kl_max': .004}, 'run_limits': {}}
 
 
-def test_only_limits_for_the_run_outlive_the_batch(loop, trainer):
+@pytest.mark.parametrize('end', [{'action': 'accept', 'limits': {'episode_k3_kl_max': .1, 'group_k3_kl_max': .02}},
+                                 {'action': 'drop', 'episodes': [3, 4, 5]}, {'action': 'skip'}])
+def test_limits_for_the_run_come_into_force_only_when_a_batch_is_accepted(loop, trainer, end):
     data = batch(shift={**{e: .3 for e in (3, 4, 5)}, **{e: .083 for e in range(6, 20)}})
-    run = loop([data, everywhere(20)], [
-        {'action': 'accept', 'scope': 'run', 'limits': {'group_k3_kl_max': .004}},
-        {'action': 'accept', 'limits': {'episode_k3_kl_max': .1}}, {'action': 'drop', 'episodes': [3, 4, 5]}])
-    assert run.trainers.updates == 2 and len(run.alerts) == 3
-    assert replay(trainer, 1)['batch_alignment']['policy']['changed'] == ['group_k3_kl_max']
+    run = loop([data, everywhere(20)], [{'action': 'accept', 'scope': 'run', 'limits': {'group_k3_kl_max': .004}}, end,
+                                        {'action': 'skip'}])
+    assert run.alerts[1]['pending_run_limits'] == {'group_k3_kl_max': .004}
+    policy = replay(trainer, 1)['batch_alignment']['policy']
+    if end['action'] == 'accept':  # its own limits were the first batch's
+        assert len(run.alerts) == 2 and policy['changed'] == ['group_k3_kl_max'] and policy['group_k3_kl_max'] == .004
+    else:  # the second batch is held under the run's own limits
+        assert len(run.alerts) == 3 and policy['changed'] == []
 
 
 def test_dropping_an_unknown_episode_changes_nothing(loop, trainer):
@@ -662,11 +667,15 @@ def test_the_decision_tool(trainer):
     path.write_bytes(b'\xff')
     assert 'pending' in tool('skip').stderr and hold.read() is None
     assert tool('skip').returncode == 0 and hold.read()['action'] == 'skip'
+    # Limits for the run that wait for an accept are shown.
+    hold.update(id='run-check-2b', pending_run_limits={'group_k3_kl_max': .004})
+    assert json.loads(tool('show').stdout)['pending_run_limits'] == {'group_k3_kl_max': .004}
+    assert 'not in force yet: {"group_k3_kl_max": 0.004} - this answer gives them up' in tool('skip').stdout
     # A run that no longer beats is not answered.
     hold.update(id='run-check-3')
     hold.now = lambda: time.time() - 400
     hold.update()
-    assert 'no longer waits' in tool('skip').stderr and json.loads(path.read_text())['id'] == 'run-check-2'
+    assert 'no longer waits' in tool('skip').stderr and json.loads(path.read_text())['id'] == 'run-check-2b'
     hold.now = time.time
     hold.update(state='continued')
     assert '0 batches wait' in tool('skip').stderr

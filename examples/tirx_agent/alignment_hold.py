@@ -11,7 +11,8 @@ The driver then writes an alert, saves the weights of the updates made so far, a
                                                   (setup/tirx-b200/rl/decide_alignment.py does it):
     {"id": <the alert's id>, "action": ..., "by": ..., "reason": ...} with one of
     "accept"  and "limits": {limit: number, ...}: train on it if it passes under these; "scope": "run" keeps them for
-              the batches after it, else they are this batch's;
+              the batches after it, else they are this batch's. When it does not pass they are pending
+              (`pending_run_limits` in the alert): only a later accept of this batch still puts them in force;
     "drop"    and "episodes": [...]: leave these out, then check again;
     "skip"    make no update with this batch and go on;
     "stop"    end the run cleanly.
@@ -238,7 +239,7 @@ def settle(args, rollout_id, results, *, train_held, save_weights, sleep=time.sl
                                 'limits': {**standing['limits'], **decision.get('limits', {})},
                                 'run_limits': {**standing['run_limits'],
                                                **(decision.get('limits', {}) if decision.get('scope') == 'run' else {})}}
-                describe(standing=standing)
+                describe(standing=standing, pending_run_limits=standing['run_limits'])
                 if not automatic:
                     hold.update(refused=f'after {decision["action"]} the batch still fails: {"; ".join(hold.alert["failures"])}')
                     continue

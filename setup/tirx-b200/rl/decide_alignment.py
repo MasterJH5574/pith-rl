@@ -39,7 +39,7 @@ def main():
     if args.action == 'show':
         worst = sorted(alert['episodes'], key=lambda row: -row['k3_kl'])[:5]
         print(json.dumps({**{key: alert.get(key) for key in (
-            'id', 'state', 'failures', 'refused', 'standing', 'updated_at', 'measured', 'policy', 'weights', 'deadline', 'no_answer')},
+            'id', 'state', 'failures', 'refused', 'standing', 'pending_run_limits', 'updated_at', 'measured', 'policy', 'weights', 'deadline', 'no_answer')},
             'worst_episodes': worst}, indent=1))
         return
     decision = {'id': alert['id'], 'action': args.action, 'by': args.by, 'reason': args.reason}
@@ -56,6 +56,10 @@ def main():
         sys.exit(f'Not written: {error}')
     write(path, decision)
     print('Wrote', path, json.dumps(decision))
+    if pending := alert.get('pending_run_limits'):
+        print('Limits for the run from earlier answers, not in force yet:', json.dumps(pending),
+              '- in force for the rest of the run if this answer settles the batch' if args.action == 'accept'
+              else '- this answer gives them up if it settles the batch')
 
 
 if __name__ == '__main__':
