@@ -1046,6 +1046,69 @@ def gpu_stage(options, entry, params, host, values, printer):
     return executable, args, after, changed
 
 
+SHOWN_LATER = 'shown.pickle'            # in OUT: what the compare stage needs to finish a run's text
+SHOWN_LIMIT = 256 * 1024**2
+SHOWING = 'tirx-showing'               # the compare stage's first line, before any of the model's code
+# An expression with one of these may use the GPU's libraries, files, or this process beyond its values.
+NOT_LATER = re.compile(r'torch|cuda|tvm|tirx|import|exec|eval|compile|open|load|save|file|memmap|globals|locals|vars|__|'
+                       r'seterr|set_|setbuf|ctypes|testing|\blib\b')
+
+
+def show_later(options, given, before, outputs, changed, printer):
+    """Whether the compare stage, which has no GPU, evaluates this run's --save-only, --expect and --show: what they can
+    see is then in OUT. It is this process's own (values, outputs, printed lines, random state), so nothing is evaluated
+    twice and the text is the same. Not when that is uncertain: a Python file beside FILE, other libraries, unusual values."""
+    import pickle
+    import random
+    np = _numpy()
+    expressions = [text.partition('=')[2] or text for text in (*options.assignments, *options.save_only, *options.expect)]
+    expressions += options.show
+    if options.bench or options.profile or not (options.save_only or options.expect or options.show):
+        return False
+    if any(NOT_LATER.search(text) or helpers(text, {}) for text in expressions):
+        return False
+    arrays = []
+    for value in (*given.values(), *before.values(), *outputs.values()):
+        if type(value) is np.ndarray:
+            if value.dtype.hasobject and value.ndim or not (value.flags.c_contiguous or value.flags.f_contiguous):
+                return False
+            if not any(value is other for other in arrays):
+                arrays.append(value)
+        elif type(value) not in (bool, int, float, complex):
+            return False
+    if sum(value.nbytes for value in arrays) > SHOWN_LIMIT:
+        return False
+    # Two names of one buffer: an expression that writes into one changes the other.
+    if any(np.may_share_memory(a, b) for i, a in enumerate(arrays) for b in arrays[:i]):
+        return False
+    path = Path(options.out) / SHOWN_LATER
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'wb') as handle:
+            pickle.dump((given, before, outputs, arrays, [value.flags.writeable for value in arrays], changed, printer.lines,
+                         printer.dropped, np.random.get_state(), random.getstate()), handle, protocol=5)
+        return True
+    except Exception:
+        path.unlink(missing_ok=True)
+        return False
+
+
+def shown_later(directory, printer):
+    """(given, before, outputs, changed) of show_later's file, with its printed lines and random state in place."""
+    import pickle
+    import random
+    np = _numpy()
+    import ml_dtypes  # noqa: F401 (its dtypes)
+    with open(Path(directory) / SHOWN_LATER, 'rb') as handle:
+        (given, before, outputs, arrays, writeable, changed, printer.lines, printer.dropped, state,
+         python_state) = pickle.load(handle)
+    for array, flag in zip(arrays, writeable):
+        array.flags.writeable = flag
+    np.random.set_state(state)
+    random.setstate(python_state)
+    return given, before, outputs, changed
+
+
 def keep_outputs(directory, outputs, changed):
     """The changed buffers' bits, for the --task-case run's compare stage."""
     np = _numpy()
@@ -1624,13 +1687,14 @@ def main(argv=None, stdout=None):
         except ValueError:
             raise RunError(f'--fill takes a number, got {options.fill!r}') from None
         values = {}
-        if options.inputs:
+        resumed = options.stage == 'compare' and not options.task_case  # its values are the run stage's (show_later)
+        if options.inputs and not resumed:
             try:
                 with np.load(options.inputs) as archive:
                     values.update({key: archive[key] for key in archive.files})
             except (OSError, ValueError) as error:
                 raise RunError(f'--inputs {options.inputs}: {error}') from None
-        for text in options.assignments:
+        for text in options.assignments if not resumed else ():
             name, expression = assignment(text, '--set')
             values[name] = evaluate(expression, values, f'--set {name}=')
         case = None
@@ -1646,7 +1710,11 @@ def main(argv=None, stdout=None):
             else:
                 case, values = open_task_case(options, entry, params)
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
-        if options.stage == 'compare':
+        if resumed:
+            given, before, outputs, previews = shown_later(options.compiled, printer)
+            print(SHOWING, file=stdout, flush=True)
+            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
+        elif options.stage == 'compare':
             # The rest of a --task-case run, in a sandbox without the GPU once the launch gave it up.
             before = before_launch(options.expect, params, values, fill, options.raw)
             outputs, previews = kept_outputs(options.compiled, params, values)
@@ -1678,6 +1746,9 @@ def main(argv=None, stdout=None):
                 return 0
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
             previews = changed
+            if options.out and show_later(options, given, before, outputs, changed, printer):
+                _mark('kept')
+                return 0
         else:
             ctas = None
             if options.ctas is not None:

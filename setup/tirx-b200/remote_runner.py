@@ -22,8 +22,13 @@ the request's code runs and reports it as its first stdout line. A device that d
 the request as ``device_unavailable`` (device_failure): the service's failure, which the controller
 retries once and never counts as the model's run.
 
+Shown later: a request with --expect, --show or --save-only (manifest shown_later) also ends in ``compare_case``. The run
+sandbox keeps what the expressions see (run_kernel.show_later), and they are evaluated after the lease; the run's time
+limit covers both parts.
+
 Canary: after a run that timed out, reached its launch deadline or ended by a signal or a CUDA error,
-``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
+``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox: gpu_check.py, and at any doubt
+in it the full check (run_kernel.py --stage canary), which alone can fail the GPU. If that fails, a marker on this host
 makes later run requests check the GPU first and refuse while it still fails; evaluations are not
 affected by the marker.
 """
@@ -31,7 +36,7 @@ affected by the marker.
 import time as _time
 
 LOADED = _time.monotonic()
-TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py')
+TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
 # A run_kernel request with --task-case (manifest task_case) brings the task's public case as well: this
 # file and what it reads, all of which the task's own sandbox shows the model.
 TASK_CASE = 'public_case.py'
@@ -151,8 +156,14 @@ def _user_files(manifest):
     return files
 
 
+SHOWN_LATER = 'shown.pickle'            # in CASE: run_kernel.SHOWN_LATER
+SHOWING = 'tirx-showing'                # run_kernel.SHOWING
+SHOW_START_SECONDS = 5                  # allowed to the second sandbox's start, beyond the run's time limit
 READY_SECONDS = 120
 CANARY_SECONDS = 60
+QUICK_CHECK_SECONDS = 10                # gpu_check.py takes well under 1 s
+QUICK_CHECK_OK = 'gpu check ok'         # gpu_check.OK
+MARKED = 'marked unhealthy'
 UNHEALTHY = 'tirx-run-gpu-unhealthy.json'
 # The launcher's device check after go (tool_launcher.DEVICE_LINE, DEVICE_FAILED; spelled out here,
 # test_run_tool requires them to match): the first stdout line after go, before any of the request's
@@ -202,6 +213,7 @@ class _Prepared:
         self.ready = None
         self.deadline = None    # the checked launch's deadline (seconds) this run was started with
         self.case = None        # a --task-case run's files for compare_case, once it has launched
+        self.later = None       # a shown_later run's (file, seconds left, stdout, stderr) for compare_case
 
     def close(self):
         import shutil
@@ -366,7 +378,8 @@ def compile_user(trusted, manifest, args):
                 prepared.close()
                 return prepared
         prepared.box, cmd, env = _command(trusted, files,
-                                          ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *case, *args],
+                                          ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *case,
+                                           *(['--out', '/work/' + CASE] if manifest.get('shown_later') else []), *args],
                                           gpu=True, artifacts=prepared.artifacts,
                                           env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
                                           if manifest.get('launch_deadline') else None)
@@ -411,13 +424,32 @@ def _unhealthy_path():
 
 
 def _canary(trusted, marks, reason):
-    """The GPU check; its start, end and ``reason`` are recorded in ``marks``."""
+    """The GPU check; its start, end and ``reason`` are recorded in ``marks``. The quick check can only pass: unless it
+    does, and always for a GPU marked unhealthy, the full check decides and the quick one's end is kept as 'quick'."""
     span = {'reason': reason, 'start': _time.monotonic()}
     marks.setdefault('canaries', []).append(span)
+    quick = None if reason == MARKED else _quick_check(trusted)
+    if quick is not None and quick['ok']:
+        span.update(end=_time.monotonic(), quick=True)
+        return quick
     result, box = _launch(trusted, {}, ['--stage', 'canary', '-'], gpu=True, timeout=CANARY_SECONDS)
     box.close()
     span['end'] = _time.monotonic()
-    return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout']}
+    return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout'],
+            **({'quick': quick} if quick is not None else {})}
+
+
+def _quick_check(trusted):
+    """gpu_check.py's result; 'ok' only for its exit 0 with its line as the whole of what it printed."""
+    import sys
+    try:
+        result, box = _launch(trusted, {}, (), gpu=True, timeout=QUICK_CHECK_SECONDS,
+                              program=(sys.executable, '-I', '/opt/trusted/gpu_check.py'))
+        box.close()
+    except Exception as error:
+        return {'ok': False, 'error': f'{type(error).__name__}: {error}'[:500]}
+    lines = result['stdout'].splitlines()
+    return {**result, 'ok': result['exit_code'] == 0 and len(lines) == 1 and lines[0].startswith(QUICK_CHECK_OK + ';')}
 
 
 def launch_deadline(result, deadline, seconds):
@@ -532,7 +564,7 @@ def run_user(prepared, trusted, manifest, args):
     try:
         marker = _unhealthy_path()
         if marker.exists():
-            check = _canary(trusted, marks, 'marked unhealthy')
+            check = _canary(trusted, marks, MARKED)
             if not check['ok']:
                 return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
                         'canary': check, 'marks': marks}
@@ -570,6 +602,11 @@ def run_user(prepared, trusted, manifest, args):
             if outputs.is_file() and not outputs.is_symlink() and outputs.stat().st_size <= CASE_LIMIT:
                 prepared.case = {CASE + '/outputs.npz': outputs.read_bytes(),
                                  CASE + '/kernel.json': (prepared.artifacts / 'kernel.json').read_bytes()}
+        if manifest.get('shown_later') and result['exit_code'] == 0:
+            later = prepared.box.workspace / CASE / SHOWN_LATER
+            if later.is_file() and not later.is_symlink() and later.stat().st_size <= CASE_LIMIT:
+                result['shown_later'] = True
+                prepared.later = (later.read_bytes(), RUN_SECONDS - (marks['exit'] - go), result['stdout'], result['stderr'])
         prepared.close()
         marks['reaped'] = _time.monotonic()
         reason = _suspect(result)
@@ -589,6 +626,8 @@ def compare_case(trusted, prepared, args):
     the case's expected values, and evaluates the request's expressions, in a sandbox without the GPU
     (run_kernel.py --stage compare). Never raises: the launch's outcome stands without it."""
     import base64
+    if prepared.later is not None:
+        return _show_later(trusted, prepared, args)
     files, prepared.case = prepared.case, None
     if files is None:
         return {}
@@ -601,6 +640,33 @@ def compare_case(trusted, prepared, args):
             arrays = box.workspace / ARRAYS
             if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
                 found['arrays'] = base64.b64encode(arrays.read_bytes()).decode()
+        finally:
+            box.close()
+    except Exception as error:
+        found = {'case_error': f'{type(error).__name__}: {error}'[:500]}
+    return {**found, 'case_marks': [started, _time.monotonic()]}
+
+
+def _show_later(trusted, prepared, args):
+    """compare_case for a shown_later run: its outcome's stdout, stderr, end and arrays, as if one process had made
+    them. Without 'shown' when the sandbox never came to the model's expressions (run_kernel's first line, SHOWING, is
+    missing; nothing of the model's runs before it): a failure of ours."""
+    import base64
+    (state, left, stdout, stderr), prepared.later = prepared.later, None
+    started = _time.monotonic()
+    try:
+        result, box = _launch(trusted, {CASE + '/' + SHOWN_LATER: state}, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args],
+                              gpu=False, timeout=max(0, left) + SHOW_START_SECONDS, text_limit=1 << 40)  # cut below
+        try:
+            first, _, printed = result['stdout'].partition('\n')
+            if first != SHOWING:
+                found = {'case_error': f'exit {result["exit_code"]}: {result["stderr"]}'[-500:]}
+            else:
+                found = {'shown': True, 'exit_code': result['exit_code'], 'timed_out': result['timed_out'],
+                         'stdout': (stdout + printed)[-TEXT_LIMIT:], 'stderr': (stderr + result['stderr'])[-TEXT_LIMIT:]}
+                arrays = box.workspace / ARRAYS
+                if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
+                    found['arrays'] = base64.b64encode(arrays.read_bytes()).decode()
         finally:
             box.close()
     except Exception as error:
@@ -698,7 +764,7 @@ def _check_gpu(trusted, marks):
     """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
     marker = _unhealthy_path()
     if marker.exists():
-        check = _canary(trusted, marks, 'marked unhealthy')
+        check = _canary(trusted, marks, MARKED)
         if not check['ok']:
             return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
                     'canary': check, 'returncode': 1, 'stdout': '', 'stderr': '', 'marks': marks}

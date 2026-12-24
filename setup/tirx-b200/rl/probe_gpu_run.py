@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,7 +33,8 @@ class FakeWorkspace:
         self.last_run = None
 
     def _local(self, command):
-        return command.replace('/workspace', str(self.root))
+        # The sandbox has `python`; a host may have only python3, so it is this interpreter.
+        return f'python() {{ {shlex.quote(sys.executable)} "$@"; }}\n' + command.replace('/workspace', str(self.root))
 
     async def run(self, command):
         done = subprocess.run(['bash', '-c', self._local(command)], capture_output=True, text=True, timeout=600,

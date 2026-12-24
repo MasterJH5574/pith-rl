@@ -49,7 +49,7 @@ from .kcoral_evaluator import RequestCancelled, precheck_judge
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
            'harness_benchmark_common.py': BASE / 'upstream/benchmark_common.py',
-           'tool_launcher.py': BASE / 'tool_launcher.py'}
+           'tool_launcher.py': BASE / 'tool_launcher.py', 'gpu_check.py': BASE / 'gpu_check.py'}
 # The RL config's "precompile_python" (default false: no part of a request changes). "files" compiles the kernels
 # of the Python files sent with a kcoral_python request in its cpu_only step, "script" also runs the script there
 # until it needs the GPU; the script's compiles under the lease then find them (setup/tirx-b200/precompile.py).
@@ -130,6 +130,12 @@ COMPILE_CUDA_WARNING = re.compile(
 # A --task-case run whose comparison (remote_runner.compare_case) did not finish: ours, not the kernel's.
 NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
                 'says nothing about the kernel.')
+# The same for a run whose --save-only, --expect and --show are evaluated after it (remote_runner._show_later).
+NOT_SHOWN = ('run_kernel: the launch finished, but its results could not be shown because of a problem in the GPU service; '
+             'this says nothing about the kernel.')
+# A limit ended such an evaluation (its outcome has 'shown'): the launch had finished, so the kernel terminates.
+EXPRESSIONS_STOPPED = ('run_kernel: the GPU launch finished; evaluating the expressions of --save-only, --expect and --show was '
+                       'stopped at the run\'s time limit.')
 
 
 def not_compared(argv):
@@ -324,6 +330,13 @@ def judge_arguments(argv, save):
             continue
         out.append(arg.replace(WORKSPACE + '/', JUDGE_WORK + '/'))
     return out + ['--save', SAVED]
+
+
+def shown_later(args):
+    """Whether a run's expressions are evaluated after the GPU lease (run_kernel.show_later, which can still decide
+    otherwise). Options may be shortened as argparse allows."""
+    given = lambda *flags: any(arg.startswith(flags) for arg in args)
+    return given('--e', '--sh', '--save-') and not given('--task', '--b', '--p')
 
 
 def selected_files(archive, file, inputs):
@@ -802,10 +815,11 @@ class GpuRunner:
             return header + f'\nrun_kernel: the GPU request failed: {message[:500]}', 1
         stdout, said = envelope.get('stdout', ''), envelope.get('stderr', '')
         stderr = STAGE_NOTES.sub('', said)
-        what = 'compile' if envelope.get('step') == 'compile' else 'GPU launch'
+        what = 'compile' if envelope.get('step') == 'compile' else 'expression' if envelope.get('shown') else 'GPU launch'
         # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
         # than the run's time limit: the same outcome, so the same text.
         stopped = (compile_stopped('run_kernel', said) if what == 'compile' else
+                   EXPRESSIONS_STOPPED if what == 'expression' else
                    f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         if envelope.get('timed_out') or envelope.get('launch_deadline'):
             text = stopped
@@ -825,6 +839,8 @@ class GpuRunner:
             lines.append(not_compared(argv))  # the exit code stays the launch's: ours failed, not the run
         if envelope.get('step') == 'compile':
             stderr = COMPILE_CUDA_WARNING.sub('', stderr)
+        if envelope.get('shown_later') and not envelope.get('shown'):
+            lines.append(NOT_SHOWN)  # the exit code stays the launch's
         if code not in (0, 2) and stderr.strip():
             lines.append('stderr (last lines):\n' + '\n'.join(stderr.strip().splitlines()[-15:]))
         return '\n'.join(filter(None, lines)), (code if isinstance(code, int) and 0 <= code < 128 else 1)
@@ -839,6 +855,9 @@ class GpuRunner:
         if case:
             manifest['task_case'] = True  # remote_runner.run_user
             trusted = {**trusted, **self.case}
+        later = not case and shown_later(args)
+        if later:
+            manifest['shown_later'] = True
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)
@@ -847,7 +866,7 @@ class GpuRunner:
         run = p.get_function(module=m, name='run_user')
         prepared = p.run(fn=compile_, args=[trusted, manifest, args])
         p.return_(key='run', value=p.run(fn=run, args=[prepared, trusted, manifest, args]))
-        if case:  # after the lease, and after the launch's own result is returned
+        if case or later:  # after the lease, and after the launch's own result is returned
             compare = p.get_function(module=m, name='compare_case', cpu_only=True)
             p.return_(key='rendered', value=p.run(fn=compare, args=[trusted, prepared, args]))
         return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'],
