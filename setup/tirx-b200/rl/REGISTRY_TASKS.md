@@ -286,6 +286,19 @@ MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD
 node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
 Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
 
+MoE routing (`moe_routing`, `moe_routing_fp32_b200_32768_256_g8_4_k8_v1`, December 23, `cpu_only`): DeepSeek-V3's
+MoE gate, 32768 tokens x 256 experts, 4 of 8 groups by the sum of their two largest scores, then 8 experts, FP32
+sigmoid weights that sum to 2.5. Step 4 does not apply; step 5 remains. The 32 MiB of logits put the reference well
+above launch overhead. Ids and FP32 weight bits share one int32 output, since a kernel writes one buffer.
+- Ids are exact, so no case lets rounding decide: scores that settle a choice are exact ties or 2^-16 apart, and
+  tokens that break this are drawn again. Weights: 2^-16 relative. Torch FP32 uses at most 2.5% of it, the control
+  under NumSim 14% (`small_probabilities`; 3.5% elsewhere).
+- The control (one warp per token) passes NumSim on every case; six one-line changes of it are rejected.
+- The logits steer the kernel: a planted race that depends on the chosen ids is clean on a full launch of zero
+  inputs, and found on the public case. A full launch of the control on that case takes 129 s in racecheck and
+  112 s in synccheck with 4 CPUs (job 5491484); its production gate, on zeros, takes 28 s (job 5493350).
+- Oracle CPU per judge request: about 10 s with Torch on the CPU.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

@@ -1,0 +1,31 @@
+{
+  "name": "moe_routing",
+  "status": "cpu_only",
+  "summary": "Mixture-of-experts routing (DeepSeek-V3's gate): FP32 LOGITS [32768, 256] and BIAS [256]; per token the 4 best of 8 expert groups, their 8 best experts and the normalized sigmoid weights, in one int32 OUT [32768, 2, 8] (ids, FP32 weight bits).",
+  "entry": "moe_routing",
+  "parameters": ["LOGITS", "BIAS", "OUT"],
+  "prompt": "moe-routing.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "moe_routing", "docs": "MOE_ROUTING.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "moe_routing_reference.numsim_case (random), assessed by moe_routing_reference.assess"
+  },
+  "oracle": {
+    "module": "moe_routing_reference.py",
+    "cases": ["large_bias", "negative_scores", "ties", "all_equal", "best_experts_in_dropped_groups", "one_group_holds_all", "first_and_last_of_each_group", "small_probabilities", "random"],
+    "tolerance": "expert ids exact (scores that decide a choice are exactly tied or at least 2^-16 apart); abs(weight - float64 ref) <= 2^-16 ref; inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "moe_routing_reference.py"],
+  "default_shape": "t32768_e256_g8_k8",
+  "shapes": {
+    "t32768_e256_g8_k8": {
+      "task_id": "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
+      "prompt_fields": {},
+      "worker": "moe_routing_worker.py",
+      "reference": "moe_routing_reference.py",
+      "generated_files": {"moe_routing_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('moe_routing_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

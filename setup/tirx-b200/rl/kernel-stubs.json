@@ -118,6 +118,11 @@
       "parameters": [["A", [2048, 2048], "uint8"], ["SFA", [2048, 256], "uint8"], ["GA", [1], "float32"],
                      ["B", [4096, 2048], "uint8"], ["SFB", [4096, 256], "uint8"], ["GB", [1], "float32"],
                      ["D", [2048, 4096], "bfloat16"]]
+    },
+    "moe_routing": {
+      "task_id": "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
+      "parameters": [["LOGITS", [32768, 256], "float32"], ["BIAS", [256], "float32"],
+                     ["OUT", [32768, 2, 8], "int32"]]
     }
   }
 }
