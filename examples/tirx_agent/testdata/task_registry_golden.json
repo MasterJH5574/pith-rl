@@ -168,6 +168,12 @@
    "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
    "a3ce32e71c49b0be2aac0134d7f0c0dbe1a63cef5051c70c9d831ef833d6bc3f"
   ],
+  "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": [
+   0.062832,
+   "gqa_varlen_prefill_worker.py",
+   "bdf3aa6ccd4c1702e414d97faf754d1209a4d95533eb3e1495b34c7ff7fbc694",
+   "1122d619a091773cc41586adc91af4c799c8f6de3b109e5c8c754f0a0be6e9fe"
+  ],
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": [
    0.055071,
    "gqa_window_attention_worker.py",
@@ -198,6 +204,12 @@
    "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
    "f158bdb5cd52b8300920c6c0f631d69c394bc13e692c84c9637f0f18e6a35a08"
   ],
+  "mla_decode_bf16_b200_16_128_512_64_p64_v1": [
+   0.2568,
+   "mla_decode_worker.py",
+   "dececbccff175c680b309553098168b5c402fb71b0556c3a7f95ee4dcef6fe84",
+   "714ca61e0f7750c40f108a76629e3eb95edf51a33e756c8d8c82e89e9bb4ca50"
+  ],
   "mxfp8_quantize_bf16_b200_2048_4096_v2": [
    0.006528,
    "mxfp8_quantize_worker.py",
@@ -216,6 +228,12 @@
    "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
    "7a2d19f2765e45a97011501eb8794616ca6020da3b0ca0ad2ebf4ba12b94ad72"
   ],
+  "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": [
+   0.01952,
+   "rope_kv_append_worker.py",
+   "78110eb66586c94140d9a709f0c19d9d1658c32a6d045a8f40be01296d46e264",
+   "7ba894df21b2cdbb5f8c486f19c999bf9f0b8bc3594775bcb03990ee51997f53"
+  ],
   "silu_and_mul_bf16_b200_1536_8192_v2": [
    0.0166075,
    "silu_and_mul_worker.py",
@@ -233,6 +251,12 @@
    "silu_and_mul_worker.py",
    "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
    "2744d35d5938af0a79d0641f08a18152f8cb163f5c1cf70d8999a2be83c30da4"
+  ],
+  "top_k_top_p_fp32_b200_64_32000_v1": [
+   0.041952,
+   "top_k_top_p_worker.py",
+   "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
+   "c364462bccb1bce4f86949d03c976f5129b3bd94bc7f56bca875f090af6b9b0e"
   ]
  },
  "committed_jsonl_sha256": {
@@ -319,17 +343,21 @@
   "gemv_decode_bf16_b200_16_16384_4096_v1",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
+  "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1",
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1",
   "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1",
   "grouped_gemm_bf16_b200_4_4096_2048_2048_v1",
   "kda_decode_fp32_b200_32_16_128_v1",
   "kda_prefill_fp32_b200_3_4096_16_128_v1",
+  "mla_decode_bf16_b200_16_128_512_64_p64_v1",
   "mxfp8_quantize_bf16_b200_2048_4096_v2",
   "mxfp8_quantize_bf16_b200_512_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v1",
+  "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1",
   "silu_and_mul_bf16_b200_1536_8192_v2",
   "silu_and_mul_bf16_b200_256_8192_v1",
-  "silu_and_mul_bf16_b200_768_8192_v3"
+  "silu_and_mul_bf16_b200_768_8192_v3",
+  "top_k_top_p_fp32_b200_64_32000_v1"
  ],
  "kcoral_evaluator": {
   "gemm/1024": {
