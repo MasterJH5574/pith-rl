@@ -57,6 +57,8 @@ def launched_arguments(steps=3, save_every=None, groups=None, **extra):
             env['TIRX_SAVE_EVERY'] = str(save_every)
         if groups is not None:
             env['TIRX_GROUPS_IN_FLIGHT'] = str(groups)
+        for key in ('TIRX_WANDB_NAME', 'TIRX_WANDB_OFFLINE', 'TIRX_WANDB_HOST'):
+            env.pop(key, None)
         env.update(extra)
         run = subprocess.run(['bash', str(RL / 'run_async_pithtrain.sh')], env=env, capture_output=True, text=True)
         if run.returncode:
@@ -101,6 +103,25 @@ class LaunchScope(unittest.TestCase):
             self.assertTrue(allows_policy_crossing(args))
             with self.assertRaisesRegex(ValueError, 'num-rollout'):
                 require_async_scope(args, steps + 1)
+
+    def test_wandb_only_with_a_run_name(self):
+        name = 'trial-20261223-a1'
+        for offline, mode in (('0', 'online'), ('1', 'offline')):
+            run, argv = launched_arguments(3, TIRX_WANDB_NAME=name, TIRX_WANDB_OFFLINE=offline)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            args = namespace(argv)
+            require_async_scope(args, 3)
+            self.assertEqual((args.use_wandb, args.wandb_mode, args.wandb_team, args.wandb_project, args.wandb_group,
+                              args.wandb_host, args.wandb_dir, args.disable_wandb_random_suffix),
+                             (True, mode, 'PithRL', 'tirx-b200-rl', name, 'https://api.forge.coreweave.com',
+                              '/tmp/out/wandb', True))
+            self.assertFalse(hasattr(args, 'wandb_key'))
+        for extra in ({'TIRX_WANDB_OFFLINE': '1'}, {'TIRX_WANDB_NAME': name, 'TIRX_WANDB_OFFLINE': 'x'},
+                      {'TIRX_WANDB_NAME': 'a b'}):
+            run, _ = launched_arguments(3, **extra)
+            self.assertEqual(run.returncode, 2, extra)
+        _, argv = launched_arguments(3)
+        self.assertFalse(hasattr(namespace(argv), 'use_wandb'))
 
     def test_two_groups_in_flight_train_together(self):
         run, argv = launched_arguments(3, groups=2)
@@ -196,7 +217,8 @@ class LaunchScope(unittest.TestCase):
     def test_scripts_parse(self):
         for name in ('run_async_pithtrain.sh', 'cluster_async_pithtrain.sh', 'cluster_one_step_pithtrain.sh',
                      'pithtrain_ray_node.sh', 'megatron_env.sh', 'node_local_output.sh', 'run_one_step_pithtrain.sh',
-                     'launch_env.sh', 'rollout_args.sh', 'cluster_rollout_bench.sh', 'run_rollout_bench.sh'):
+                     'launch_env.sh', 'rollout_args.sh', 'training_args.sh', 'wandb_args.sh', 'cluster_pithtrain_contexts.sh',
+                     'pithtrain_rl_longctx.sh', 'cluster_rollout_bench.sh', 'run_rollout_bench.sh'):
             self.assertEqual(subprocess.run(['bash', '-n', str(RL / name)]).returncode, 0, name)
 
 
@@ -292,6 +314,13 @@ class DeferredLaunch(unittest.TestCase):
                                                              executor='/w/candidate/executor.json'))
         self.assertIn('TIRX_SOURCE_EXECUTOR=/w/candidate/executor.json', candidate[:candidate.index('env')])
 
+    def test_wandb_and_the_pithtrain_source(self):
+        words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 3, wandb_name='trial-a1',
+                                                         pithtrain_src='/w/pith-train'))
+        self.assertLess({'TIRX_WANDB_NAME=trial-a1', 'TIRX_PITHTRAIN_SRC=/w/pith-train'}, set(words[:words.index('env')]))
+        words = self.defer.pithtrain_command('one-step-pithtrain', '1', 'a,b', 'r', 's', pithtrain_src='/w/pith-train')
+        self.assertTrue(words.startswith('TIRX_PITHTRAIN_SRC=/w/pith-train '))
+
     def test_argument_errors(self):
         common = ['--array', '7', '--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r',
                   '--expected-allocation', '1']
@@ -299,6 +328,10 @@ class DeferredLaunch(unittest.TestCase):
                       ['--mode', 'async-pithtrain', '--steps', '0'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--save-every', '3'],
                       ['--mode', 'one-step-pithtrain', '--steps', '2'],
+                      ['--mode', 'one-step-pithtrain', '--wandb-name', 'x'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--pithtrain-src', 'relative'],
+                      ['--mode', 'contexts', '--pithtrain-src', '/w/pith-train'],
+                      ['--mode', 'one-step'], ['--mode', 'startup'], ['--mode', 'optimizer'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--nodes', 'a'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--groups-in-flight', '3'],
                       ['--mode', 'one-step-pithtrain', '--groups-in-flight', '2'],

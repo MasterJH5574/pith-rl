@@ -4,9 +4,9 @@ Torch-free tests of what a rollout-only run and a training run share at launch:
   1. The launch scripts themselves (cluster_rollout_bench.sh, cluster_one_step_pithtrain.sh,
      cluster_async_pithtrain.sh), run in a copy of the repository whose cluster parts are stand-ins: the driver's
      arguments and the run's executor.json.
-  2. The refusals before anything starts: a start kernel without a correctness record, a context the trainer is not
-     set up for.
-  3. prepare_launch.py's reading of the run's prompt data and of the stored records.
+  2. The refusals before anything starts: a start kernel without a correctness record, a context the trainer cannot
+     take, a task that must not be trained on, a PithTrain source that is missing or too old.
+  3. prepare_launch.py's reading of the run's prompt data and of the stored records, and its NumSim layer.
 
 Runs with unittest (python -m unittest tests.test_tirx_shared_launch) or pytest.
 """
@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 RL = 'setup/tirx-b200/rl'
@@ -27,10 +28,12 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / RL))
 
 from examples.tirx_agent import start_grade, start_kernel  # noqa: E402
-from examples.tirx_agent.async_steps import SEQUENCE_LENGTH, require_training_context  # noqa: E402
+from examples.tirx_agent.async_steps import require_training_context, training_context  # noqa: E402
 import prepare_launch  # noqa: E402
 
 DIGEST = 'ab' * 32
+CONFIG = {'context_tokens': 131072, 'episode_turns': 180}
+BUDGET = 'Budget: 180 turns, 131072 context tokens.'
 # The stand-in python of the containers: it runs -c, answers the Ray readiness check, and records a driver's launch.
 PYTHON = '''#!/bin/bash
 case $1 in
@@ -83,7 +86,10 @@ class Launch:
             executable(repo / RL / name, '#!/bin/bash\n' + text)
         venv, runtime = repo / '.venv-pithtrain', repo / 'workspace/runtime'
         executable(venv / 'bin/python', PYTHON)
-        (venv / 'environment-versions.json').write_text(json.dumps({'pithtrain_dir': '/pithtrain'}))
+        (venv / 'environment-versions.json').write_text(json.dumps({'pithtrain_dir': str(self.root / 'pithtrain')}))
+        training = self.root / 'pithtrain/pithtrain/modules/training.py'
+        training.parent.mkdir(parents=True)
+        training.write_text('cfg.prepare(model)\n')
         for name, text in {'uv': UV, 'nvidia-smi': NVIDIA_SMI, 'ray': '#!/bin/bash\n', 'python': PYTHON,
                            'scontrol': '#!/bin/bash\nexit 1\n', 'sacct': '#!/bin/bash\n',
                            'scancel': '#!/bin/bash\n'}.items():
@@ -158,12 +164,12 @@ SHARED = ('--hf-checkpoint', '--rollout-num-gpus', '--rollout-num-gpus-per-engin
           '--rollout-top-p', '--rollout-top-k')
 
 
-def rows(directory, *variants):
+def rows(directory, *variants, plain='gemm', prompt=f'p\n{BUDGET}'):
     """A --prompt-data file with a row of a plain task and one of each start-kernel variant."""
     path = Path(directory) / 'rows.jsonl'
     path.write_text(''.join(json.dumps(row) + '\n' for row in (
-        {'prompt': 'p', 'metadata': {'task': 'gemm'}},
-        *({'prompt': 'p', 'metadata': {'task': start_kernel.get_variant(v).task, 'start_kernel': v}} for v in variants))))
+        {'prompt': prompt, 'metadata': {'task': plain}},
+        *({'prompt': prompt, 'metadata': {'task': start_kernel.get_variant(v).task, 'start_kernel': v}} for v in variants))))
     return str(path)
 
 
@@ -185,7 +191,7 @@ class LaunchScripts(unittest.TestCase):
         self.assertEqual(launch.executor['numsim_layer'], '/layer.json')
 
     def test_a_training_run_generates_as_a_rollout_run(self):
-        config = {'context_tokens': SEQUENCE_LENGTH}
+        config = CONFIG
         rollout = Launch(ROLLOUT, ['label'], config).options
         for script, environment in ((ONE_STEP, {}), (ASYNC, {'TIRX_ASYNC_STEPS': '2'})):
             launch = Launch(script, [], config, **environment)
@@ -199,14 +205,36 @@ class LaunchScripts(unittest.TestCase):
         self.assertEqual([(n['node'], n['slots']) for n in two.executor['placement']['nodes']],
                          [('localhost', 24), ('engines', 24)])
 
-    def test_training_refuses_a_context_the_trainer_is_not_set_up_for(self):
-        launch = Launch(ONE_STEP, [], {'context_tokens': 131072})
+    def test_training_refuses_a_context_the_trainer_cannot_take(self):
+        launch = Launch(ONE_STEP, [], {**CONFIG, 'context_tokens': 131070})
         self.assertNotEqual(launch.run.returncode, 0)
-        self.assertIn("context_tokens is 131072, but the trainer's sequence_length is 32768", launch.output)
+        self.assertIn('131070', launch.output)
         self.assertFalse(launch.localized or launch.argv)
 
+    def test_only_training_refuses_a_held_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = rows(directory, plain='moe_routing')
+            self.assertEqual(Launch(ROLLOUT, ['label', '--prompt-data', data], CONFIG).run.returncode, 0)
+            launch = Launch(ASYNC, [], CONFIG, TIRX_ASYNC_STEPS='2', TIRX_PROMPT_DATA=data)
+            self.assertNotEqual(launch.run.returncode, 0)
+            self.assertIn('moe_routing is held back from training', launch.output)
+            self.assertFalse(launch.localized or launch.argv)
+
+    def test_every_run_refuses_a_pithtrain_without_prepare(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old = Path(directory, 'old/pithtrain/modules/training.py')
+            old.parent.mkdir(parents=True)
+            old.write_text('init_hook\n')
+            for source in ('old', 'missing'):
+                for script, extra in ((ROLLOUT, {}), (ASYNC, {'TIRX_ASYNC_STEPS': '2'})):
+                    launch = Launch(script, ['label'] if script == ROLLOUT else [], CONFIG,
+                                    TIRX_PITHTRAIN_SRC=str(Path(directory, source)), **extra)
+                    self.assertEqual(launch.run.returncode, 2, launch.output)
+                    self.assertIn('No PithTrain with training.prepare', launch.output)
+                    self.assertFalse(launch.argv)
+
     def test_both_refuse_a_start_kernel_without_a_record(self):
-        config = {'context_tokens': SEQUENCE_LENGTH, 'start_kernel_pregraded': True}
+        config = {**CONFIG, 'start_kernel_pregraded': True}
         variant = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6')
         with tempfile.TemporaryDirectory() as directory:
             data = rows(directory, variant.id)
@@ -280,7 +308,7 @@ class StartKernels(unittest.TestCase):
         self.assertEqual(self.check(data=data + '@[0:2]'), [self.first.id])
         with self.assertRaisesRegex(RuntimeError, self.second.id):
             self.check(data=data + '@[-1:]')
-        with self.assertRaisesRegex(RuntimeError, 'needs .jsonl'):
+        with self.assertRaisesRegex(RuntimeError, 'need .jsonl'):
             self.check(data='rows.parquet')
 
 
@@ -292,11 +320,61 @@ class PromptData(unittest.TestCase):
         self.assertEqual(read([], {}), f'{RL}/gemm.jsonl')
 
     def test_training_context(self):
-        require_training_context(SEQUENCE_LENGTH)
         require_training_context(131072, 131072)
         for context, length in ((131072, 32768), (32768, 131072), (None, 32768)):
             with self.assertRaisesRegex(ValueError, 'sequence_length'):
                 require_training_context(context, length)
+
+    def test_the_trainers_context_is_the_configs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory, 'config.json')
+            config.write_text(json.dumps(CONFIG))
+            self.assertEqual(training_context(config), 131072)
+            for bad in (None, 0, 131070, '131072'):
+                config.write_text(json.dumps({'context_tokens': bad}))
+                with self.assertRaises(ValueError):
+                    training_context(config)
+
+
+class TrainingRows(unittest.TestCase):
+    def check(self, **row):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory, 'config.json')
+            config.write_text(json.dumps(CONFIG))
+            return prepare_launch.check_training_rows(
+                {'TIRX_RL_CONFIG': str(config), 'TIRX_PROMPT_DATA': rows(directory, **row)})
+
+    def test_rows_of_the_registry_train(self):
+        self.assertEqual(self.check(), ['gemm'])
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory, 'config.json')
+            config.write_text(json.dumps(CONFIG))
+            for data in ('tasks.jsonl', 'data/t180-c131072/tasks.jsonl'):
+                self.assertTrue(prepare_launch.check_training_rows(
+                    {'TIRX_RL_CONFIG': str(config), 'TIRX_PROMPT_DATA': str(REPO / RL / data)}))
+
+    def test_refusals(self):
+        with self.assertRaisesRegex(RuntimeError, 'top_k_top_p is held back'):
+            self.check(plain='top_k_top_p')
+        with self.assertRaisesRegex(RuntimeError, 'does not state'):
+            self.check(prompt='Budget: 60 turns, 32768 context tokens.')
+        with mock.patch.object(prepare_launch.task_registry, 'split', return_value='heldout'), \
+                self.assertRaisesRegex(RuntimeError, 'gemm is held out'):
+            self.check()
+
+
+class NumsimLayer(unittest.TestCase):
+    def test_the_layer_is_on_shared_storage_and_a_failure_builds_cold(self):
+        with tempfile.TemporaryDirectory() as directory:
+            layer = Path(directory, 'layer.json')
+            layer.write_text('{}')
+            environ = {'TIRX_RL_OUTPUT': directory, 'TIRX_SOURCE_EXECUTOR': '/executor.json', 'TIRX_RL_RUNTIME': '/shared'}
+            for code, printed, expected in ((0, f'built\n{layer}\n', str(layer)), (1, f'{layer}\n', None),
+                                            (0, '/missing.json\n', None), (0, '', None)):
+                with mock.patch.object(prepare_launch.subprocess, 'run',
+                                       return_value=subprocess.CompletedProcess([], code, printed)) as run:
+                    self.assertEqual(prepare_launch.numsim_layer(environ), expected)
+                self.assertEqual(run.call_args.args[0][2:], ['/executor.json', '/shared/numsim-layers'])
 
 
 if __name__ == '__main__':
