@@ -1,5 +1,5 @@
 """truth_item.py: the messages about the small kernels of setup/tirx-b200/truth, made in the image by this checkout's gate, against the facts of each kernel."""
-import asyncio, contextlib, gzip, io, json, re, sys, tarfile
+import asyncio, contextlib, io, json, re, sys, tarfile
 from runtime import OUT, REPO, SETUP, STATE, finish, runtime
 
 sys.path.insert(0, str(SETUP / 'truth'))
@@ -17,7 +17,7 @@ def pack(path, *folders):
 pack(STATE / 'truth.tgz', (SETUP / 'truth', '.'))
 pack(STATE / 'tree-new.tgz', (SETUP, 'setup/tirx-b200'), (REPO / 'examples/tirx_agent', 'examples/tirx_agent'))
 asyncio.run(in_sandbox.main(REPO, STATE, STATE, 'new'))
-found = OUT / 'found.json'; found.write_bytes(gzip.decompress((STATE / 'found-new.json.gz').read_bytes()))
+found = OUT / 'found.json'; found.write_bytes((STATE / 'found-new.json').read_bytes())
 told = json.loads(found.read_text()); text = io.StringIO()
 with contextlib.redirect_stdout(text): false = truth.main(['check', str(found), '--tree', str(REPO)])
 print(text.getvalue()); missing = sorted(truth.CORPUS.keys() - told.keys())

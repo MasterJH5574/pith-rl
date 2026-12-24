@@ -3,7 +3,7 @@ Runs what core.py's plan says is missing, as Slurm steps (part.sh) of allocation
 Independent checks run side by side as far as the CPUs and memory given for each node allow, the sandboxes a check starts included. The checks of a lower
 tier come first, and a failure there ends the run before the longer ones start, unless --keep-going. A stopped run is started again with the same command: what has
 passed stays. A check that failed is not repeated by itself: --retry NAME runs it once more, and the verdict says so. Judge checks run only with --phase judge."""
-import argparse, json, os, re, shlex, subprocess, sys, time
+import argparse, json, os, re, signal, shlex, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -51,6 +51,10 @@ if todo:
     nodes = [n for n in nodes if n.ready] or sys.exit(1)
 stop = False
 while todo and not stop or running:
+    if not stop and (logs / 'stop').exists():  # written by whoever stops the run, on any login node
+        stop = True; say('stopped by', logs / 'stop')
+        for *_, step, _ in running:
+            for _ in range(2): step.send_signal(signal.SIGINT); time.sleep(1)
     for item in list(running):
         r, node, step, began = item
         if step.poll() is None: continue

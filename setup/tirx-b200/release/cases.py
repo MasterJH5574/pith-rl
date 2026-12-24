@@ -8,7 +8,14 @@ cases/<name>/expect.json: task, and
   origin    when the wrong result was seen, and what was wrong
 A new case is a new folder with these two files: nothing else lists them."""
 import asyncio, hashlib, json, os, re, sys
-from runtime import HERE, finish, gate
+from runtime import HERE, OUT, finish, gate
+
+
+def reason(check):
+    """Why the check has no clean verdict, in its own words: the error, else what the checker's report says of its end. A waiver names one defect by this text."""
+    r = check.get('report') or {}; native = r.get('native') or {}
+    end = native.get('execution_error') or native.get('incomplete')
+    return ' '.join(s for s in (str(check.get('error') or ''), str(r.get('summary') or ''), json.dumps(end) if end else '') if s)[:500]
 
 
 def judge(expect, row):
@@ -17,7 +24,7 @@ def judge(expect, row):
     if row['error'] or not checks: return [f"no answer from the gate: {row['error']}"]
     report = {n: c.get('report') or {} for n, c in checks.items()}
     ok = {n: c['status'] == 'passed' and report[n].get('verdict') in expect.get('verdicts', ['clean']) for n, c in checks.items()}
-    said = {n: f"{n} {c['status']}, {c.get('failure_kind') or report[n].get('verdict') or 'no verdict'}: {str(c.get('error') or '')[:300]}" for n, c in checks.items()}
+    said = {n: f"{n} {c['status']}, {c.get('failure_kind') or report[n].get('verdict') or 'no verdict'}: {reason(c)}" for n, c in checks.items()}
     if expect['right'] == 'passes':
         why += [f'a correct kernel does not pass: {said[n]}' for n in ok if not ok[n]] + [f'{m} did not run' for m in ('synccheck', 'racecheck') if m not in checks]
     elif expect['right'] == 'not passed':
@@ -48,8 +55,9 @@ async def main():
     row = await gate(source, expect['task'], expect.get('size'))
     why = judge(expect, row)
     if row['exit'] is None: finish(False, why[0], broke=True)
+    if why: (OUT / 'checks.json').write_text(json.dumps(row['checks'], default=str))
     finish(not why, '; '.join(why), ['needs the second, longer try of the gate'] if row['late'] and expect['right'] == 'passes' else [], seconds=row['seconds'], late=row['late'],
-           checks={n: [c['status'], c.get('failure_kind'), (c.get('report') or {}).get('verdict'), str(c.get('error') or '')[:600]] for n, c in row['checks'].items()})
+           checks={n: [c['status'], c.get('failure_kind'), (c.get('report') or {}).get('verdict'), reason(c)] for n, c in row['checks'].items()})
 
 
 if __name__ == '__main__':

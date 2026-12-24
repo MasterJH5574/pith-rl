@@ -9,10 +9,12 @@ Each entry of CORPUS is a kernel and its facts:
   cause     the defect in one sentence, for the cold reader's judge (cold_reader.py)
   says      regular expressions: facts that the message must hold, each once somewhere in it
   file      the kernel's file name, else kernel.py
-  task      TIRX_TASK of the run; an entry that is not the task's own is checked with --entry
+  task      TIRX_TASK of the run, else TASK; an entry that is not the task's own is checked with --entry
 Loops are not listed: checks.py reads them from the kernel's syntax tree. Defects, lines and barriers were written from
 the kernels, not from the messages: a text that disagrees is a finding, not a reason to change them.
 """
+
+TASK = 'mxfp8_quantize'
 
 HEAD = '''import tirx_kernels.tirx_lite as txl
 

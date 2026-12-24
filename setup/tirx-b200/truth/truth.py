@@ -26,7 +26,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import checks  # noqa: E402
-from corpus import CORPUS  # noqa: E402
+from corpus import CORPUS, TASK  # noqa: E402
 
 ENTRY = 'k'  # the name of a corpus kernel that is not the task's own
 
@@ -36,7 +36,7 @@ def collect_one(tree, name):
     """Every check of one corpus kernel in this process, printed as one JSON line."""
     facts, out = CORPUS[name], os.dup(1)
     base = tree / 'setup/tirx-b200'
-    os.environ['TIRX_TASK'] = facts.get('task', 'mxfp8_quantize')
+    os.environ['TIRX_TASK'] = facts.get('task', TASK)
     sys.path.insert(0, str(base))
     os.dup2(2, 1)  # nothing that an import prints belongs to a view
     harness = importlib.import_module('harness_check')
