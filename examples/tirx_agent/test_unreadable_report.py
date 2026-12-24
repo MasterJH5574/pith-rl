@@ -3,7 +3,7 @@
 python3 -m unittest examples.tirx_agent.test_unreadable_report -v
 
 It costs that evaluation alone: one repeat, then the candidate stays ungraded. Three different kernels left so, with no
-report read in between, stop the run.
+later report of the same step read, stop the run; one episode adds at most one kernel of a candidate_* phase.
 """
 import contextlib
 import io
@@ -58,7 +58,7 @@ class UnreadableReportTests(unittest.TestCase):
                          ('gpu_worker_unreadable', 'trusted_timing', 'r0'))
         self.assertTrue(lost['printed'].startswith(CUDNN))
         self.assertIn('UNREADABLE REPORT', log)
-        self.assertEqual(module._unreadable_kernels, set())
+        self.assertEqual(module._unreadable_kernels, [])
 
     def test_twice_stays_ungraded(self):
         report, calls, log = self.evaluate([lambda text: CUDNN + text] * 3)
@@ -94,9 +94,69 @@ class UnreadableReportTests(unittest.TestCase):
             self.assertEqual(self.evaluate(lost, 'deferred')[1], 1)  # not repeated, so not counted
         finally:
             DEFERRED.reset(token)
-        with self.assertRaisesRegex(module.EvaluationInfrastructureError, '3 different kernels in a row') as caught:
+        with self.assertRaisesRegex(module.EvaluationInfrastructureError, '3 different kernels got no readable report') as caught:
             self.evaluate(lost, 'e')
         self.assertNotIn(str(caught.exception), module.RETRYABLE_JUDGE_ERRORS)
+        self.assertEqual(str(caught.exception).count('(measure step, also when repeated)'), 3)
+
+    def episode(self, name):
+        """The next evaluations are of another episode: its own evaluator and directory, in the same process."""
+        (self.root / name).mkdir()
+        self.evaluator = make_evaluator(self.root / name)
+
+    def test_one_episode_adds_one_kernel_of_a_candidate_phase(self):
+        lost, unread = [lambda text: ''] * 2, lambda files: {**ready_build(files), 'stdout': ''}
+        for number, source in enumerate('abcd'):  # variants of one kernel that spoils its own report
+            self.evaluate(lost, source, phase=f'candidate_run case {number}')
+        self.evaluate(lost, 'e', build=unread)  # candidate_build is such a phase too
+        self.assertEqual(len(module._unreadable_kernels), 1)
+        self.evaluate(lost, 'f')  # trusted_timing: counted beside it, as before
+        self.assertEqual(len(module._unreadable_kernels), 2)
+        self.episode('second')
+        with self.assertRaises(module.EvaluationInfrastructureError):
+            self.evaluate(lost, 'g', phase='candidate_run case 1')
+
+    def test_a_broken_build_step_stops_the_run_through_three_episodes(self):
+        unread = lambda files: {**ready_build(files), 'stdout': ''}
+        for number in range(2):
+            self.episode(f'episode-{number}')
+            for source in 'ab':
+                self.evaluate([lambda text: text], f'{source}{number}', build=unread)
+        self.episode('episode-2')
+        with self.assertRaisesRegex(module.EvaluationInfrastructureError, r'(\(prepare step, also when repeated\).*){3}'):
+            self.evaluate([lambda text: text], 'a2', build=unread)
+
+    def test_what_a_readable_report_clears(self):
+        lost, unread = [lambda text: ''] * 2, lambda files: {**ready_build(files), 'stdout': ''}
+        failed = json.dumps({**dict.fromkeys(module.REPORT_FIELDS), 'correct': False, 'eligible': False,
+                             'failure_kind': 'compilation'})
+        self.assertEqual(module.build_report(failed)['failure_kind'], 'compilation')
+
+        def steps():
+            return [kernel['step'] for kernel in module._unreadable_kernels]
+        self.evaluate(lost, 'a')
+        self.evaluate(lost, 'b', build=unread)
+        self.assertEqual(steps(), ['measure', 'prepare'])
+        with contextlib.suppress(module.EvaluationInfrastructureError):  # the made-up report names no source
+            self.evaluate(lost, 'c', build=lambda files: {**ready_build(files), 'stdout': failed})
+        self.assertEqual(steps(), ['measure'])  # the build step works; that says nothing of the measure
+        self.evaluate(lost, 'd', build=unread)
+        self.evaluate([lambda text: text], 'e')
+        self.assertEqual(steps(), [])
+
+    def test_the_stop_names_a_kernel_counted_without_a_repeat(self):
+        lost = [lambda text: ''] * 2
+        self.evaluate(lost, 'a')
+        self.evaluate(lost, 'b')
+        kill, judge = module.WORKER_KILL_RETRIES, Judge(self.evaluator, 'c', [('pass', 1.0)])
+        [last] = judge.client.execute.side_effect
+        last.results['evaluation'].update(stdout='', phase='trusted_timing')
+        killed = Judge(self.evaluator, 'c', [('kill', 1.0)] * kill)
+        judge.client.execute.side_effect = [*killed.client.execute.side_effect, last]
+        with patch.object(module, 'Client', return_value=judge.client), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(module.EvaluationInfrastructureError,
+                                       r'(\(measure step, also when repeated\).*){2}\(measure step, not repeated\)'):
+            evaluate(self.evaluator, 'c', self.root / 'evaluation-900')
 
     def test_only_a_whole_report_is_read(self):
         def without(*names, **changed):

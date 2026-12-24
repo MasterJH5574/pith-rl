@@ -147,8 +147,8 @@ class EvaluationInfrastructureError(RuntimeError):
 # seen. It costs that evaluation alone: the identical request is repeated once, and then the candidate stays ungraded.
 UNREADABLE = 'gpu_worker_unreadable'
 UNREADABLE_RETRIES = 1
-# So many different kernels left so, with no measure's report read in between, are a broken worker, which stops the run
-# (note_unreadable): else every episode would end ungraded without anyone noticing.
+# So many kernels left so are a broken worker, which stops the run (note_unreadable, note_readable): else every episode
+# would end ungraded without anyone noticing.
 UNREADABLE_KERNELS = 3
 # The phase of an unreadable build report. The kernel's own Python runs in that step, so, as in the measure's candidate_*
 # phases, the kernel may be what spoiled it: not measured again at the episode's end (deferred_remeasure.deferrable).
@@ -191,16 +191,29 @@ def build_report(text):
     return report if report is not None and report['failure_kind'] is not None else None
 
 
-_unreadable_kernels = set()  # sha256 of the kernels left unreadable since the last report read, in this run's process
+_unreadable_kernels = []  # the kernels counted since the last report that was read, in this run's process
 
 
-def note_unreadable(digest):
-    """Count a kernel whose report stayed unreadable after its repeat; raise at UNREADABLE_KERNELS of them."""
-    _unreadable_kernels.add(digest)
+def note_unreadable(report, episode, repeated):
+    """Count a kernel left without a readable report; raise at UNREADABLE_KERNELS of them. The kernel may have spoiled a
+    report of a candidate_* phase itself, so an episode adds at most one of those: its variants of one kernel alone
+    never stop a run, and a broken build step still does, through as many episodes."""
+    own = episode if str(report.get('phase') or '').startswith('candidate_') else None
+    if any(k['sha256'] == report['sha256'] or own is not None and k['episode'] == own for k in _unreadable_kernels):
+        return
+    _unreadable_kernels.append({'sha256': report['sha256'], 'step': report['worker_step'], 'episode': own,
+                                'repeated': repeated})
     if len(_unreadable_kernels) >= UNREADABLE_KERNELS:
+        kernels = ', '.join(f"{k['sha256'][:12]} ({k['step']} step, {'also when' if k['repeated'] else 'not'} repeated)"
+                            for k in _unreadable_kernels)
         raise EvaluationInfrastructureError(
-            f'{len(_unreadable_kernels)} different kernels in a row got no readable report, also when repeated; the '
-            f'evaluation worker is likely broken: {", ".join(sorted(k[:12] for k in _unreadable_kernels))}')
+            f'{len(_unreadable_kernels)} different kernels got no readable report, and no later report of the same step '
+            f'was readable; the evaluation worker is likely broken: {kernels}')
+
+
+def note_readable(step):
+    """A report of this step was read. A build's says that builds work; a measure's needs a build, so it says both."""
+    _unreadable_kernels[:] = [k for k in _unreadable_kernels if step == 'prepare' and k['step'] != 'prepare']
 
 
 JUDGE_BUSY = 'kcoral is busy; retry when idle'
@@ -1203,7 +1216,8 @@ class KcoralEvaluator:
         if retried or proof or hangs:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         if report.get('failure_kind') == UNREADABLE and not DEFERRED.get():  # a deferred one was not repeated
-            note_unreadable(digest)
+            note_unreadable(report, str(self.directory), repeated=report['worker_step'] == 'prepare'  # built twice (_build)
+                            or bool(retried.get(retryable[UNREADABLE])))
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
         seconds = measured_seconds(report)
@@ -1302,6 +1316,7 @@ class KcoralEvaluator:
             build['report'] = build_report(build['stdout'])
             if build['report'] is None:
                 return build
+            note_readable('prepare')
             build['ready'] = build['report'] == PREPARED
             if build['ready'] and set(build['artifacts']) != expected:
                 raise EvaluationInfrastructureError('Trusted build exported an unexpected artifact set')
@@ -1569,7 +1584,7 @@ class KcoralEvaluator:
             if report is None:
                 report = self._unreadable(source, stem, 'measure', envelope.get('phase'), envelope['stdout'])
             else:
-                _unreadable_kernels.clear()
+                note_readable('measure')
             if report.get('failure_kind') == 'execution' and envelope.get('phase'):
                 report['phase'] = envelope['phase']  # where it was raised (refused_tensor_map)
         report = self._check_identity(report, source)
