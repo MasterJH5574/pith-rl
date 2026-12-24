@@ -418,7 +418,7 @@ class UpdateWeightToTensor:
         if self.args.colocate:
             torch.cuda.empty_cache()
         if dist.get_rank() == 0:
-            ray.get([engine.continue_generation.remote() for engine in self._engines])
+            self._resume_engines()
         dist.barrier(group=get_gloo_group())
         logger.info(f"handed weights v{self.weight_version} to the rollout engines")
 
@@ -431,6 +431,12 @@ class UpdateWeightToTensor:
         """
         ray.get([engine.pause_generation.remote() for engine in self._engines])
         ray.get([engine.flush_cache.remote() for engine in self._engines])
+
+    def _resume_engines(self) -> None:
+        """
+        Resume generation once every bucket has been handed over. Called on rank 0 only.
+        """
+        ray.get([engine.continue_generation.remote() for engine in self._engines])
 
     @contextmanager
     def _exportable_allocations(self) -> Iterator[None]:

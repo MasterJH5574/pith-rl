@@ -299,6 +299,24 @@ def test_pause_follows_flush_cache_interval(monkeypatch, interval, start, expect
         assert flushes == ([0, 1] if flush else [])
 
 
+def test_resume_waits_for_the_sends_and_keeps_the_engine_cache(monkeypatch):
+    """
+    The receives may still run when the engines resume, so nothing may free their buffers.
+    """
+    pytest.importorskip("pithtrain")
+    from slime.backends.pithtrain_utils import update_weight_distributed as module
+
+    log = []
+    monkeypatch.setattr(module.ray, "get", lambda refs: refs)
+    monkeypatch.setattr(module.torch.cuda, "synchronize", lambda: log.append(("trainer", "synchronize", {})))
+    updater = module.UpdateWeightFromDistributed(argparse.Namespace())
+    updater._engines = [_FakeEngine(i, log) for i in range(2)]
+    updater._resume_engines()
+    assert log == [("trainer", "synchronize", {})] + [
+        (i, "continue_generation", {"torch_empty_cache": False}) for i in range(2)
+    ]
+
+
 def _bucket():
     return [
         ("model.layers.0.mlp.gate.weight", torch.arange(6, dtype=torch.float32).reshape(2, 3)),

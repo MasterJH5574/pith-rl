@@ -159,6 +159,20 @@ class UpdateWeightFromDistributed(UpdateWeightToTensor):
         if flush:
             ray.get([engine.flush_cache.remote() for engine in self._engines])
 
+    def _resume_engines(self) -> None:
+        """
+        Resume generation once rank 0 has sent every bucket.
+
+        A NCCL broadcast is only queued when its wait() returns, on the engines as well, whose replies
+        therefore say nothing about completion. Waiting for the device here makes a failed transfer
+        show before the engines resume. An engine rank can still be receiving after that. Its forward
+        pass follows the receives in stream order, but torch.cuda.empty_cache(), which SGLang runs on
+        resume by default, frees buffers NCCL is still writing to: the network card then refuses the
+        write and both sides abort. The engines keep that cache until the next flush instead.
+        """
+        torch.cuda.synchronize()
+        ray.get([engine.continue_generation.remote(torch_empty_cache=False) for engine in self._engines])
+
     def _send(
         self,
         bucket: Sequence[_Parameter],

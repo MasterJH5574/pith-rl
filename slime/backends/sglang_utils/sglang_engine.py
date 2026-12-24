@@ -550,10 +550,13 @@ class SGLangEngine(RayActor):
         response.raise_for_status()
         return response
 
-    def continue_generation(self):
+    def continue_generation(self, torch_empty_cache: bool = True):
         if self.node_rank != 0:
             return
-        response = requests.post(f"http://{self.server_host}:{self.server_port}/continue_generation", json={})
+        response = requests.post(
+            f"http://{self.server_host}:{self.server_port}/continue_generation",
+            json={} if torch_empty_cache else {"torch_empty_cache": False},
+        )
         response.raise_for_status()
         return response
 
