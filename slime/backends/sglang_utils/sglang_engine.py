@@ -2,8 +2,10 @@ import dataclasses
 import ipaddress
 import logging
 import multiprocessing
+import multiprocessing.connection
 import os
 import sys
+import threading
 import time
 import traceback
 from typing import Any
@@ -178,6 +180,7 @@ class SGLangEngine(RayActor):
         self.sglang_overrides = sglang_overrides or {}
         self.num_gpus_per_engine = num_gpus_per_engine
         self._weight_update_groups = set()
+        self._shutting_down = False
 
     def init(
         self,
@@ -251,7 +254,22 @@ class SGLangEngine(RayActor):
         self.process = launch_server_process(
             ServerArgs(**server_args_dict), startup_timeout=self.args.rollout_engine_startup_timeout
         )
+        # The health monitor of --use-fault-tolerance replaces a dead engine. Without it nothing would notice.
+        if not getattr(self.args, "use_fault_tolerance", False):
+            threading.Thread(target=self._exit_with_server, name="engine-server-watch", daemon=True).start()
         self._register_to_router(server_args_dict)
+
+    def _exit_with_server(self):
+        """
+        End this actor when its server process ends unasked, so that Ray records the engine as dead.
+
+        Requests to a dead server are only retried, so the run would otherwise go on without an engine.
+        """
+        multiprocessing.connection.wait([self.process.sentinel])
+        if not self._shutting_down:
+            logger.error(f"The SGLang server {self.server_host}:{self.server_port} ended by itself; ending its actor")
+            sys.stderr.flush()
+            os._exit(1)
 
     def _register_to_router(self, server_args_dict):
         if self.worker_type == "encoder":
@@ -410,6 +428,7 @@ class SGLangEngine(RayActor):
                 # Even if router cleanup fails, terminate the local process.
                 # Owner-side cleanup keeps the URL outside this actor for retry.
                 logger.warning(f"Failed to fetch workers list or remove worker: {e}")
+        self._shutting_down = True
         kill_process_tree(self.process.pid)
 
     def get_weight_version(self):

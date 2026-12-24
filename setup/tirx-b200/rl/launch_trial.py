@@ -75,8 +75,11 @@ def command(args):
 
 
 def clean(args, step):
-    """Remove what the step `<job>.<step>` left on its nodes: only paths that carry its job and its step."""
+    """End the sandbox steps that the step `<job>.<step>` started and remove what it left on its nodes: only steps
+    and paths that carry its job and its step. scancel kills a step at once, so its own exit trap did not run."""
     job, number = step.split('.')
+    subprocess.run([sys.executable, str(HERE / 'cancel_sandbox_steps.py'), '--job', job,
+                    '--state-root', f'/tmp/tirx-run-{step}/output/workers'])
     script = (f'for path in /tmp/tirx-run-{step} /tmp/pith-rl-tirx-enroot-{job}-{number} '
               f'/tmp/pith-rl-numsim-layer-$UID-{job}-{number} /tmp/pith-rl-tirx-enroot-$UID-{job}/training-etc-{number}.*; do '
               '[ -e "$path" ] || continue; '

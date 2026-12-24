@@ -9,13 +9,16 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 RL = REPO / 'setup/tirx-b200/rl'
 sys.path[:0] = [str(REPO), str(RL)]
 
+import actor_watch  # noqa: E402
 import launch_trial  # noqa: E402
 import run_heartbeat  # noqa: E402
 import watch_trial  # noqa: E402
@@ -113,6 +116,59 @@ class Watching(unittest.TestCase):
             state = run_heartbeat.state(Path(directory), 100.)
             self.assertEqual((state['progress'], state['checkpoint'], state['console']['running']),
                              ({'in_flight': 3}, {'files': 1, 'bytes': 5, 'complete': False}, ['train']))
+
+
+def actor(name, state='ALIVE', kind=None, reason=None, message=''):
+    """An entry of Ray's actor table; the protobuf's few members that actor_watch reads."""
+    names = {1: 'WORKER_DIED', 3: 'NODE_DIED', 4: 'RAY_KILL', 5: 'OUT_OF_SCOPE'}
+
+    class Died:
+        DESCRIPTOR = SimpleNamespace(fields_by_name={'reason': SimpleNamespace(enum_type=SimpleNamespace(
+            values_by_number={number: SimpleNamespace(name=text) for number, text in names.items()}))})
+    died = Died()
+    died.reason, died.error_message = reason, message
+    return {'ActorClassName': name, 'State': state, 'Pid': 7, 'Address': {'IPAddress': '10.0.0.1'},
+            'DeathCause': SimpleNamespace(WhichOneof=lambda _: kind, actor_died_error_context=died)}
+
+
+class ActorWatch(unittest.TestCase):
+    ended = 'actor_died_error_context'
+    healthy = {'a': actor('TrainRayActor'), 'b': actor('InfoActor', 'DEAD', ended, 4), 'c': actor('Lock', 'DEAD', ended, 5),
+               'd': actor('X', 'DEAD', ended, 1, 'Worker exit type: INTENDED_USER_EXIT Worker exit detail')}
+
+    def test_only_unasked_ends_count(self):
+        self.assertEqual(actor_watch.deaths(self.healthy), [])
+        found = actor_watch.deaths({**self.healthy, 'e': actor('SGLangEngine', 'DEAD', self.ended, 1, 'Worker exit type: SYSTEM_ERROR x'),
+                                    'f': actor('TrainRayActor', 'DEAD', self.ended, 3),
+                                    'g': actor('Bad', 'DEAD', 'creation_task_failure_context')})
+        self.assertEqual([text.split(' ')[0] for text in found], ['SGLangEngine', 'TrainRayActor', 'Bad'])
+        self.assertIn('SYSTEM_ERROR', found[0])
+
+    def test_a_death_ends_the_driver_with_its_cause(self):
+        calls, tables = [], iter([self.healthy, ConnectionError('Ray is busy'),
+                                  {'e': actor('SGLangEngine', 'DEAD', self.ended, 1, 'gone')}])
+
+        def table():
+            value = next(tables)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        with tempfile.TemporaryDirectory() as directory, mock.patch.multiple(actor_watch, EVERY=0.01, GRACE=0.01):
+            actor_watch.watch(Path(directory), threading.Event(), table, end=lambda code: calls.append(code),
+                              interrupt=lambda: calls.append('interrupt'))
+            self.assertEqual(calls, ['interrupt', 1])
+            result = json.loads((Path(directory) / 'driver-result.json').read_text())
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('SGLangEngine', result['actors'][0])
+
+
+class Cleaning(unittest.TestCase):
+    def test_a_killed_steps_sandboxes_are_cancelled(self):
+        with mock.patch.object(launch_trial.subprocess, 'run') as run:
+            launch_trial.clean(SimpleNamespace(job='12', nodes='n0,n1'), '12.3')
+        self.assertEqual(run.call_args_list[0].args[0][1:], [
+            str(RL / 'cancel_sandbox_steps.py'), '--job', '12', '--state-root', '/tmp/tirx-run-12.3/output/workers'])
+        self.assertEqual(run.call_count, 3)
 
 
 class Step(unittest.TestCase):

@@ -52,6 +52,19 @@ def test_pause_mode_and_disk_reload_preserve_cache_only_when_enabled(engine_modu
     ]
 
 
+@pytest.mark.parametrize("shutting_down", [False, True])
+def test_the_actor_ends_with_a_server_that_ended_by_itself(engine_module, monkeypatch, shutting_down):
+    engine = engine_module.SGLangEngine(types.SimpleNamespace(), rank=0)
+    engine.server_host, engine.server_port = "engine", 30000
+    engine.process = types.SimpleNamespace(sentinel=3)
+    engine._shutting_down = shutting_down
+    ended = []
+    monkeypatch.setattr(engine_module.multiprocessing.connection, "wait", lambda sentinels: sentinels)
+    monkeypatch.setattr(engine_module.os, "_exit", ended.append)
+    engine._exit_with_server()
+    assert ended == ([] if shutting_down else [1])
+
+
 def test_nonzero_engine_rank_does_not_send_control_requests(engine_module, monkeypatch):
     engine = engine_module.SGLangEngine(types.SimpleNamespace(), rank=1)
     engine.node_rank = 1

@@ -136,6 +136,8 @@ if async_steps is not None:
 
     step_results = threading.Thread(target=refresh_steps, name='tirx-step-results', daemon=True)
     step_results.start()
+from actor_watch import start as watch_actors
+actors_watched = watch_actors(output)
 try:
     from train import main
     from examples.tirx_agent.async_steps import step_output
@@ -177,6 +179,7 @@ try:
             raise RuntimeError(f'Per-step verdicts are not all passed: {result["steps"]}')
     (output / 'driver-result.json').write_text(json.dumps(result, indent=2))
 finally:
+    actors_watched.set()
     if step_results is not None:
         stop.set()
         try:
