@@ -1934,8 +1934,9 @@ class ExpressionTest(unittest.TestCase):
             kernel.BESIDE = Path(directory)
             for text in ('refcalc.ref(X)', '[refcalc.ref(x) for x in X]', '__import__("refcalc").ref(X)'):
                 self.assertEqual(list(kernel.evaluate(text, values, '--expect')), [0, 2, 4])
-                with self.assertRaises(kernel._Undecided):  # it may read files: the GPU run decides
-                    kernel._check_expression(text, values, '--expect')
+            self.assertEqual(list(kernel._check_expression('refcalc.ref(X)', values, '--expect')), [0, 2, 4])
+            with self.assertRaises(kernel._Undecided):  # it may read files: the GPU run decides
+                kernel._check_expression('__import__("refcalc").ref(X)', values, '--expect')
             with self.assertRaisesRegex(kernel.RunError, "name 'other' is not defined"):
                 kernel._check_expression('other.ref(X)', values, '--expect')
             self.assertEqual(sys.path, path)

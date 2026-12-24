@@ -571,10 +571,18 @@ def evaluate(expression, values, what):
                 tools.import_text(BESIDE)
         modules = {name: importlib.import_module(name) for name in helpers(expression, values)}
         return eval(expression, {**modules, **namespace(values), '__builtins__': __builtins__})
+    except SyntaxError as error:
+        raise RunError(syntax_text(expression, what, error)) from None
     except Exception as error:
         raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
     finally:
         sys.path[:] = path
+
+
+def syntax_text(expression, what, error):
+    if what == '--show' and re.match(r'\s*[A-Za-z_]\w*\s*=(?!=)', expression):
+        return f'--show takes EXPR, without NAME=, got {expression!r}'
+    return f'{what} {expression!r}: {type(error).__name__}: {error}'
 
 
 def assignment(text, flag):
@@ -1328,7 +1336,7 @@ def canary_stage(stdout):
 # here with the message the GPU run would print, and nothing goes to the GPU. The check follows the GPU
 # stages' own steps in their order, on CPU arrays of the declared shapes, and refuses only at a step
 # that fails whatever the kernel computes. At anything it cannot decide (an expression that may read
-# files, the environment or the clock; a kernel file that does not load here for a reason that may
+# files, the environment or the clock; a helper file or a kernel file that does not load here for a reason that may
 # differ on the GPU machine, _certain_load_failure; a step whose outcome depends on the values the kernel writes) it stops, and the run goes to the GPU.
 
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
@@ -1354,18 +1362,53 @@ class _Fails(Exception):
     """A step that fails on the GPU with an error other than RunError; args[0] is (text, exit code)."""
 
 
+def _check_syntax(options):
+    """RunError when an expression does not compile, or --set, --expect or --save-only is not NAME=EXPR."""
+    for flag, texts in (('--set', options.assignments), ('--expect', options.expect), ('--save-only', options.save_only),
+                        ('--show', options.show)):
+        for text in texts:
+            name, expression = ('', text) if flag == '--show' else save_only(text) if flag == '--save-only' else assignment(text, flag)
+            what = flag if flag in ('--show', '--save-only') else f'{flag} {name}='
+            try:
+                compile(expression.lstrip(' \t'), '<string>', 'eval')  # as eval() compiles it (it drops leading blanks)
+            except SyntaxError as error:
+                if sys.version_info[:2] == GPU_PYTHON:
+                    raise RunError(syntax_text(expression, what, error)) from None
+            except (ValueError, MemoryError, RecursionError):
+                pass
+
+
+def _check_names(options, entry, params):
+    """RunError when --set or --expect names no parameter that it can take."""
+    names = [name for name, _, _ in params]
+    unknown = sorted({assignment(text, '--set')[0] for text in options.assignments} - set(names))
+    if unknown:
+        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    tensors = [name for name, shape, _ in params if shape is not None]
+    for text in options.expect:
+        name = assignment(text, '--expect')[0]
+        if name not in tensors:
+            raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(tensors) or "none"}')
+
+
 def _check_expression(expression, values, what):
-    """evaluate(), where anything that could differ on the GPU machine is undecided rather than failed."""
+    """evaluate(), where anything that could differ on the GPU machine is undecided rather than failed. A helper file goes
+    to the GPU machine with the run: its error is certain there when it is one of its own Python (LOAD_FAILURES)."""
     try:
-        compile(expression.lstrip(' \t'), '<string>', 'eval')  # as eval() compiles it (it drops leading blanks)
-    except SyntaxError as error:
-        if sys.version_info[:2] != GPU_PYTHON:
-            raise _Undecided('another Python than the GPU machine\'s') from None
-        raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
-    except (ValueError, MemoryError, RecursionError):
-        raise _Undecided('expression does not compile here') from None
-    if OUTSIDE.search(expression) or helpers(expression, values):
+        compile(expression.lstrip(' \t'), '<string>', 'eval')
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        raise _Undecided('expression does not compile here') from None  # _check_syntax had its say
+    if OUTSIDE.search(expression):
         raise _Undecided('expression may read files, the environment or the clock')
+    if helpers(expression, values):
+        import io
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return evaluate(expression, values, what)
+        except RunError as error:
+            if sys.version_info[:2] == GPU_PYTHON and type(error.__context__).__name__ in LOAD_FAILURES:
+                raise
+            raise _Undecided('a helper file fails here for a reason that may differ on the GPU machine') from None
     try:
         return eval(expression, {**namespace(values), '__builtins__': __builtins__})
     except (MemoryError, RecursionError):
@@ -1440,13 +1483,16 @@ def _check_steps(options, signature=None):
         raise RunError('--check and --ctas apply to --cpu runs only')
     if not 1 <= options.reps <= 1000:
         raise RunError('--reps must be between 1 and 1000')
+    _check_syntax(options)
     if options.task_case:
         check_task_case(options)
         import public_case
+        signature = _check_signature(options, signature)
         try:
-            public_case.check_parameters(public_case.task_entry(), *_check_signature(options, signature))
+            public_case.check_parameters(public_case.task_entry(), *signature)
         except public_case.CaseError as error:
             raise RunError(f'--task-case: {error}') from None
+        _check_names(options, *signature)
         return  # the case, and what reads it, are made on the GPU machine
     try:
         fill = float(options.fill)
@@ -1456,6 +1502,12 @@ def _check_steps(options, signature=None):
         signature = _check_signature(options, signature)
         if times_task_case(options, signature):
             return True
+    unloaded = None
+    try:  # before the expressions: with a helper file they can take long
+        signature = _check_signature(options, signature)
+        _check_names(options, *signature)
+    except _Undecided as undecided:
+        unloaded = undecided
     values = {}
     if options.inputs:
         try:
@@ -1466,8 +1518,9 @@ def _check_steps(options, signature=None):
     for text in options.assignments:
         name, expression = assignment(text, '--set')
         values[name] = _check_expression(expression, values, f'--set {name}=')
+    if unloaded is not None:
+        raise unloaded
     if not values and not options.expect and not options.show and not options.save_only:
-        _check_signature(options, signature)
         return  # every parameter filled with --fill: only loading the kernel can fail for certain
     try:
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
@@ -1475,7 +1528,7 @@ def _check_steps(options, signature=None):
         raise _Undecided('memory or recursion') from None
     except Exception as error:
         raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
-    entry, params = _check_signature(options, signature)
+    entry, params = signature
     # host_values: the parameters, then each value as it is copied to the GPU.
     names = [name for name, _, _ in params]
     unknown = sorted(set(values) - set(names))
@@ -1526,8 +1579,10 @@ def _check_steps(options, signature=None):
             kind, text = failures.pop()
             raise RunError(text) if kind is RunError else _Fails((text, 1))
 
+    # One of these that is undecided leaves the others to be checked.
     for text in options.save_only:
-        output_expression(save_only(text)[1], '--save-only', lambda value: widened(np.asarray(value)))
+        with contextlib.suppress(_Undecided):
+            output_expression(save_only(text)[1], '--save-only', lambda value: widened(np.asarray(value)))
     try:
         before = {**given, **before_launch(options.expect, params, values, fill, options.raw)}
     except RunError:
@@ -1538,7 +1593,10 @@ def _check_steps(options, signature=None):
         name, expression = assignment(text, '--expect')
         if name not in outputs:
             raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
-        expected = _check_expression(expression, before, f'--expect {name}=')
+        try:
+            expected = _check_expression(expression, before, f'--expect {name}=')
+        except _Undecided:
+            continue
         try:
             compare(Printer(), name, outputs[name], expected, options.atol, options.rtol)
         except RunError:
@@ -1548,7 +1606,8 @@ def _check_steps(options, signature=None):
         except Exception as error:
             raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
     for expression in options.show:
-        output_expression(expression, '--show', formatted)
+        with contextlib.suppress(_Undecided):
+            output_expression(expression, '--show', formatted)
 
 
 def _check_result(options, signature):

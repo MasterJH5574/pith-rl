@@ -492,6 +492,51 @@ class RunKernelCheckTest(unittest.TestCase):
         text, code = self.check('--show', 'X[0, 0:4], X[1, 0:2]')  # printing a ragged tuple fails for any values
         self.assertEqual((text.split(':')[0:2], code), (['run_kernel', ' ValueError'], 1))
 
+    def test_an_expression_that_uses_a_helper_file(self):
+        # 24 counted runs of 5498018.801 that used a helper file ended with an error in their arguments: such an expression
+        # ended the check, whatever came after it.
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'k.py'
+            (Path(directory) / 'helper.py').write_text(
+                'import numpy as np\nprint("loaded")\nx = np.ones((8, 4))\ndef small():\n    print("called")\n    return x[:2]\n'
+                'def fails():\n    return x[9]\ndef gpu():\n    raise RuntimeError("no CUDA GPUs are available")\n'
+                'def file():\n    return open("no_such_file")\ndef leaves():\n    raise SystemExit(0)\n')
+            kernel = self.kernel
+
+            def check(*argv):
+                options = kernel.command_line().parse_args([str(file), *argv])
+                with mock.patch.object(kernel, 'BESIDE', Path(directory)), \
+                        mock.patch.object(kernel, 'GPU_PYTHON', sys.version_info[:2]):
+                    return kernel.check_arguments(options, signature=self.signature)
+            given = ('--set', 'X=helper.x')
+            for argv, expected in {
+                    ('--set', 'X=helper.small()'):
+                        'run_kernel: Parameter X has shape (8, 4); the value given has shape (2, 4)',
+                    ('--set', 'X=helper.fails()'): "run_kernel: --set X= 'helper.fails()': IndexError: index 9 is out of",
+                    ('--set', 'c=helper.small()', '--set', 'X=c'): 'run_kernel: k has no parameter c; its parameters: X, Y, n',
+                    (*given, '--expect', 'Z=1'): 'run_kernel: --expect Z: not a tensor parameter; they are: X, Y',
+                    (*given, '--expect', 'Y=helper.small()'): '--expect Y: expected shape (2, 4), output shape (8, 4)',
+                    (*given, '--expect', 'Y=X +'): "run_kernel: --expect Y= 'X +': SyntaxError: invalid syntax",
+                    (*given, '--show', 'open("a")', '--show', 'Y[9]'): "run_kernel: --show 'Y[9]': IndexError",
+                    (*given, '--save-only', 'Y Z'): "run_kernel: --save-only takes NAME=EXPR, got 'Y Z'",
+                    (*given, '--show', 'r = Y[0]'): "run_kernel: --show takes EXPR, without NAME=, got 'r = Y[0]'"}.items():
+                with self.subTest(argv=argv):
+                    refused = check(*argv)
+                    self.assertIsNotNone(refused)
+                    self.assertIn(expected, refused[0])
+                    self.assertEqual(refused[1], 2)
+            for argv in (given, (*given, '--expect', 'Y=helper.x * 2', '--show', 'helper.x + Y'), (*given, '--show', 'Y == X'),
+                         ('--set', 'X=helper.gpu()'), ('--set', 'X=helper.file()'), ('--set', 'X=helper.leaves()'),
+                         ('--set', 'X=helper.gpu()', '--show', 'X[9]')):
+                with self.subTest(argv=argv):
+                    self.assertIsNone(check(*argv))
+            # What the helper prints is not shown here; the run prints it.
+            script = (f'import sys; sys.path.insert(0, {str(BASE)!r}); import run_kernel as k; from pathlib import Path; '
+                      f'k.BESIDE = Path({directory!r}); o = k.command_line().parse_args(["k.py", "--set", "X=helper.small()"]); '
+                      f'print(k.check_arguments(o, signature={self.signature!r})[1])')
+            done = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True)
+            self.assertEqual((done.stdout, done.stderr), ('2\n', ''))
+
     def test_borderline_runs_go_to_the_gpu(self):
         for argv in (('--set', 'X=np.ones((8, 4))', '--expect', 'Y=X * 2', '--atol', '0.1'),
                      ('--set', 'X= np.ones((8, 4))', '--expect', 'Y= \tX * 2'),  # eval drops leading blanks
@@ -506,6 +551,7 @@ class RunKernelCheckTest(unittest.TestCase):
             self.assertIsNone(self.check(*argv), argv)
         # Without the kernel's signature (FILE does not load here), only the steps before it are checked.
         self.assertIsNone(self.check('--set', 'Z=1', signature=False))
+        self.assertIsNotNone(self.check('--set', 'X=np.zeros(3)[4]', signature=False))
         self.assertIsNotNone(self.check('--set', 'Z=(', signature=False))
 
     def test_a_kernel_that_does_not_trace_is_refused_here(self):
