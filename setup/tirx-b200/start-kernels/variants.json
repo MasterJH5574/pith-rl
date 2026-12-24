@@ -136,6 +136,126 @@
       "latency_ms": 0.278688,
       "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
       "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
+    },
+    "gdn_decode__start_slow_7d6b3276": {
+      "task": "gdn_decode",
+      "rung": "slow",
+      "sha256": "7d6b3276c27e7ead6f3ab569a10ad03195cda79047fff6e7ce4b453d0dae7546",
+      "latency_ms": 0.08852025,
+      "latency_source": "v12r-g7c12-lc128 5483315.210 group-0-episode-12: median of 4 judge runs of 5848d85f, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gdn_decode__start_median_957e1402": {
+      "task": "gdn_decode",
+      "rung": "median",
+      "sha256": "957e14026ff2c0a5a48dba6d14fa3416758bd235d3eaf6c53df0e086e71fecc1",
+      "latency_ms": 0.037232,
+      "latency_source": "v12r-g7c12-lc128 5483315.210 group-0-episode-18: the one judge run of f9f539a4, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gdn_verify__start_slow_e4c8fad7": {
+      "task": "gdn_verify",
+      "rung": "slow",
+      "sha256": "e4c8fad72a19952f4aeb667ab89b25a6b08d0970a1b177110cf69a280553ea1c",
+      "latency_ms": 0.12989625,
+      "latency_source": "v12r-g7c12-lc128 5483315.712 group-0-episode-4: median of 4 judge runs of a21a6e28, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gdn_verify__start_median_37341f8a": {
+      "task": "gdn_verify",
+      "rung": "median",
+      "sha256": "37341f8a2f2410ddeeaf3112c81020461aa6b99aa1402b8e120fda9e7f1eae5a",
+      "latency_ms": 0.043968,
+      "latency_source": "v12r-g7c12-lc128 5483315.712 group-0-episode-5: median of 4 judge runs of c1f6fee9, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "kda_decode__start_slow_49cb41ad": {
+      "task": "kda_decode",
+      "rung": "slow",
+      "sha256": "49cb41ad175d3d06343707bbc05f9ecf3c23886560f3e0abe72bdb320bbc4dd6",
+      "latency_ms": 0.049264,
+      "latency_source": "v12r-g7c12-lc128 5483315.401 group-0-episode-16: median of 4 judge runs of 0cca1ddd, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "kda_decode__start_median_10bfcfbe": {
+      "task": "kda_decode",
+      "rung": "median",
+      "sha256": "10bfcfbe3c009912bdbdb786b5674b8fbf22d66adf879feb86b793349c17c1bb",
+      "latency_ms": 0.0298885,
+      "latency_source": "v12r-g8c12-lc128 5486805.0 group-0-episode-0: the one judge run of 58e402f8, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gemm_mlp__start_slow_1860ff96": {
+      "task": "gemm_mlp",
+      "rung": "slow",
+      "sha256": "1860ff96e4bd4e1a95986bfd2729df4b0231655d1ae4e996d5e3ec3ae99e1129",
+      "latency_ms": 0.170544,
+      "latency_source": "v12p-pc-lc256b 5420118.239 group-0-episode-16: the one judge run of a3b546cf, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gemm_mlp__start_median_06472fec": {
+      "task": "gemm_mlp",
+      "rung": "median",
+      "sha256": "06472feccd70ebdc3d9972a516a78b9185dc1e6d07c5fbede4cd6cc7c111c5c4",
+      "latency_ms": 0.03508,
+      "latency_source": "v12r-r-lc128 5466980.0 group-0-episode-5: median of 4 judge runs of 83e82fc1, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gqa_prefill_d256__start_slow_52f95f3f": {
+      "task": "gqa_prefill_d256",
+      "rung": "slow",
+      "sha256": "52f95f3f4867029d779e7e41f6317eac1dc01edaeaa8757c67473d44b8971696",
+      "latency_ms": 2.73143,
+      "latency_source": "v12p-pc-lc256b 5412709.1609 group-0-episode-0: median of 4 judge runs of d36e6f85, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gqa_prefill_d256__start_median_0ba3bcd1": {
+      "task": "gqa_prefill_d256",
+      "rung": "median",
+      "sha256": "0ba3bcd17841520172fffba45a0973473305a2fd9f4b77df17effd800ae33c2c",
+      "latency_ms": 0.134944,
+      "latency_source": "v12p-pc-lc128 5412709.1587 group-0-episode-18: the one judge run of 014fe90e, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gqa_window_attention__start_median_0b0d491f": {
+      "task": "gqa_window_attention",
+      "rung": "median",
+      "sha256": "0b0d491fc77c01c2495739a2b2749876b6cd993d6ddc4e97e6293a9c81a7565a",
+      "latency_ms": 0.066704,
+      "latency_source": "v12p-pc-lc256b 5420118.0 group-0-episode-4: the one judge run of 926b3100, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gqa_window_attention__start_best_0ef67f1a": {
+      "task": "gqa_window_attention",
+      "rung": "best",
+      "sha256": "0ef67f1a85d9a138863f552e97d4b394b38b971b734b3e3d4d36ef1a227a5b3b",
+      "latency_ms": 0.045856,
+      "latency_source": "v12p-pc-lc256b 5412709.2003 group-0-episode-3: median of 4 judge runs of aa17b590, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gqa_prefill_d256__start_best_ec050dbc": {
+      "task": "gqa_prefill_d256",
+      "rung": "best",
+      "sha256": "ec050dbcef6971289123f15cbb08f8003e36b60763fba5a46c30b6d301346f2b",
+      "latency_ms": 0.06750400000000001,
+      "latency_source": "v12p-pc-lc128 5412709.1587 group-0-episode-0: median of 4 judge runs of e8621482, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gdn_verify__start_best_3c2ec796": {
+      "task": "gdn_verify",
+      "rung": "best",
+      "sha256": "3c2ec796f97c6a0aab17557d62ebade8e22aab88cb4835608ddd4316acd54ad5",
+      "latency_ms": 0.027056,
+      "latency_source": "v12r-g8c12-lc128 5483315.1399 group-0-episode-11: the one judge run of 386cde73, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
+    },
+    "gqa_window_attention__start_slow_7e295a4d": {
+      "task": "gqa_window_attention",
+      "rung": "slow",
+      "sha256": "7e295a4da92f0e442cc1a63be620ad0fe7ce0a7c2cf305d6e9798a77172be24f",
+      "latency_ms": 0.104448,
+      "latency_source": "v12r-g6-lc128 5473584.585 group-0-episode-10: the one judge run of 97a4e1e3, the same kernel with its comments",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-v1"
     }
   }
 }
