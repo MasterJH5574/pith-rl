@@ -156,7 +156,7 @@ def main():
                             'packing': 'one context per micro-batch; cu_seqlens as in training'}
         own = dist.new_group([dist.get_rank()]) if dist.get_world_size() > 1 else dist.group.WORLD
         replay_args = SimpleNamespace(rollout_temperature=1.0, log_probs_chunk_size=args.log_probs_chunk_size,
-            pithtrain=SimpleNamespace(training=SimpleNamespace(sequence_length=args.sequence_length)))
+            pithtrain=SimpleNamespace(training=t))
         objective = make_log_prob_objective(replay_args, own)
         training.model.eval()
         episode_trainer, episode_behavior, per_context = [], [], []

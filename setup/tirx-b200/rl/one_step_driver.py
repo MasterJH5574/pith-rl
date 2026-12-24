@@ -5,6 +5,15 @@ import os
 from pathlib import Path
 import sys
 
+if os.environ.get('TIRX_DRY_RUN') == '1':
+    # No GPU: some kernel modules read the device's architecture when they are imported.
+    import types
+    import torch
+    torch.cuda.current_device = lambda: 0
+    torch.cuda.get_device_capability = lambda *_, **__: (10, 0)
+    torch.cuda.get_device_properties = lambda *_, **__: types.SimpleNamespace(
+        name='dry run', major=10, minor=0, multi_processor_count=148, total_memory=150 * 2**30)
+
 import ray
 from slime.utils.arguments import parse_args
 from slime.observability.logging_utils import configure_logger
@@ -71,6 +80,19 @@ if ray_address:  # a multi-node step started the cluster; this process is a clie
 else:
     ray.init(address='local', num_gpus=int(os.environ.get('TIRX_RAY_NUM_GPUS', '6')), num_cpus=24,
         include_dashboard=False, _temp_dir=ray_dir, runtime_env={'env_vars': env})
+if os.environ.get('TIRX_DRY_RUN') == '1':
+    # Every check has passed and Ray spans the nodes. No actor starts; a small file stands in for the checkpoint.
+    nodes = sorted((node['NodeManagerHostname'], node['Resources'].get('GPU', 0)) for node in ray.nodes() if node['Alive'])
+    if [gpus for _, gpus in nodes] != [8, 8]:
+        raise RuntimeError(f'Ray does not span two nodes of eight GPUs: {nodes}')
+    if args.use_wandb and args.wandb_mode == 'online':
+        import subprocess
+        subprocess.run([sys.executable, 'setup/tirx-b200/rl/wandb_login_check.py', args.wandb_host], check=True)
+    Path(args.save).mkdir(parents=True, exist_ok=True)
+    Path(args.save, 'dry-run').write_text('no checkpoint')
+    (output / 'driver-result.json').write_text(json.dumps({'status': 'dry_run', 'ray_nodes': nodes}, indent=2))
+    ray.shutdown()
+    sys.exit(0)
 ranks = args.actor_num_nodes * args.actor_num_gpus_per_node
 updates = async_steps or 1
 # A resumed asynchronous run (run_async_pithtrain.sh, TIRX_RESUME=1) continues from the committed

@@ -35,7 +35,10 @@ publish_results() {
   # First, within Slurm's kill wait after a cancel.
   cancel_sandbox_steps
   local checkpoint="$TIRX_RL_OUTPUT/checkpoint"
-  if [[ -d $checkpoint ]]; then
+  if [[ -d $checkpoint ]] && (( status >= 128 )); then
+    # A preempted or cancelled step has 30 s (Slurm's KillWait), too short to hash 300 GB: publish the results.
+    [[ ${TIRX_KEEP_NODE_CHECKPOINT:-0} == 1 ]] || rm -rf -- "$checkpoint" &
+  elif [[ -d $checkpoint ]]; then
     # Batches of eight lines stay below PIPE_BUF, so parallel hashers never interleave a line.
     (cd "$checkpoint" && find . -type f -print0 | xargs -0 -r -n 8 -P 16 sha256sum | sort -k 2) \
       > "$TIRX_RL_OUTPUT/checkpoint.sha256"

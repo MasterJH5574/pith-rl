@@ -84,7 +84,8 @@ async def main(args):
     (out / 'executor.json').write_text(json.dumps(runtime, indent=2))
     tok = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
     sample = Sample(index=0, group_index=0, rollout_id=0,
-        prompt=task_prompt(128, args.max_turns, 32768, 'gemm'), metadata={'task_id': TASK_IDS['gemm']})
+        prompt=task_prompt(None, args.max_turns, args.context_length, args.task),
+        metadata={'task': args.task, 'task_id': TASK_IDS[args.task]})
     # Diagnostic trigger/budget are recorded separately from production settings.
     # The normal compactor still requires a complete, shorter continuation.
     cp = Checkpoint(args.compaction_trigger)
@@ -104,9 +105,10 @@ async def main(args):
             raise DiagnosticStopped(sample)
         calls += 1
         payload = {'input_ids': ids, 'return_logprob': True, 'sampling_params': {
-            # The production compactor allows one complete summary up to 2048
-            # tokens; a smaller transport cap makes it reject a truncated note.
-            'temperature': 1., 'top_p': 1., 'top_k': -1, 'max_new_tokens': min(2048, remaining)}}
+            # The compactor allows one complete summary of up to 2048 tokens; a smaller
+            # transport cap makes it reject a truncated note.
+            'temperature': 1., 'top_p': 1., 'top_k': -1,
+            'max_new_tokens': min(args.turn_tokens, remaining)}}
         path = inference / f'{calls:04d}.json'
         path.write_text(json.dumps({'request': payload}))
         snapshot = out / 'sample-before-inference.tmp'
@@ -129,18 +131,18 @@ async def main(args):
 
     image = runtime['tasks']['gemm']['source_image']
     evaluator = CheckedEvaluator(out / 'evaluations', image, os.environ['TIRX_KCORAL_URL'],
-        task='gemm', execution_runtime=runtime)
+        task=args.task, execution_runtime=runtime)
     profile = json.loads((REPO / 'setup/tirx-b200/profiles/provider-neutral-coding.json').read_text())['content']
     if not isinstance(profile, str):
         profile = '\n'.join(item['text'] for item in profile)
     capture_error = None
     try:
-        async with make_environment(image, task='gemm', runtime=runtime, log_dir=out / 'commands') as env:
+        async with make_environment(image, task=args.task, runtime=runtime, log_dir=out / 'commands') as env:
             check = await env.run('test ! -e /workspace/kernel.py && test ! -e /dev/nvidia0 && test ! -e /run/munge/munge.socket.2 && mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/')
             if check['exit_code'] or check['timed_out']:
                 raise RuntimeError('Enroot bootstrap failed: ' + str(check))
             await run_episode(SimpleNamespace(), sample, tok, infer, env, evaluator,
-                max_turns=args.max_turns, max_context=32768, max_generated_tokens=args.token_budget,
+                max_turns=args.max_turns, max_context=args.context_length, max_generated_tokens=args.token_budget,
                 max_observation_tokens=4096, tools=TOOLS, enable_thinking=True,
                 format_observation=observation_formatter(tok, True), include_progress=True,
                 instruction_text=profile, compaction=cp)
@@ -174,7 +176,8 @@ async def main(args):
         'diagnostic_cutoff': sample.metadata.get('tirx_diagnostic_cutoff'),
         'contexts': contexts, 'compaction_attempted': cp.attempted,
         'compaction_trigger': args.compaction_trigger, 'token_budget': args.token_budget,
-        'max_turns': args.max_turns,
+        'max_turns': args.max_turns, 'task': args.task, 'context_length': args.context_length,
+        'context_tokens': [len(c['tokens']) for c in contexts],
         'infrastructure_error': capture_error, 'episode_interrupted': capture_error is not None,
         'generated_tokens': generated,
         'inference_requests': calls}
@@ -203,6 +206,11 @@ if __name__ == '__main__':
         default=int(os.environ.get('TIRX_DIAGNOSTIC_TOKEN_BUDGET', '12000')))
     parser.add_argument('--max-turns', type=int,
         default=int(os.environ.get('TIRX_DIAGNOSTIC_MAX_TURNS', '6')))
+    parser.add_argument('--context-length', type=int, default=32768)
+    parser.add_argument('--turn-tokens', type=int,
+        default=int(os.environ.get('TIRX_DIAGNOSTIC_TURN_TOKENS', '2048')))
+    parser.add_argument('--task', default=os.environ.get('TIRX_DIAGNOSTIC_TASK', 'silu_and_mul'),
+        help='An active registry task')
     parser.add_argument('--tp-size', type=int, help="The serving engine's TP size")
     arguments = parser.parse_args()
     if arguments.check_executor:

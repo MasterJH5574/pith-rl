@@ -12,17 +12,28 @@
 # pins and the config's runtime_id are checked here before SGLang starts, its task image is localized
 # on this node (localize_rootfs.py, as cluster_one_step_pithtrain.sh does), and the capture reads that
 # copy (source-executor.json in the output) with the extraction mounted read-only.
-# usage: cluster_pithtrain_contexts.sh [--replay-only <contexts.json>]
+# The context length is the RL config's (TIRX_RL_CONFIG, default beside the executor). The capture compacts at
+# TIRX_DIAGNOSTIC_COMPACTION_TRIGGER of it, so its first context is about that long.
+#   --group: no capture. The replay covers every action of a finished rollout-only run of one group under the same
+#      environment (episode_alignment.py), at that run's context length; its gate report is
+#      <output>/group-alignment.json. Needs no sandbox and no judge.
+# usage: cluster_pithtrain_contexts.sh [--replay-only <contexts.json> | --group <rollout-bench results directory>]
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 : "${SLURM_JOB_ID:?Run inside the authorized Slurm allocation}"
 : "${CUDA_VISIBLE_DEVICES:?Slurm must assign eight GPUs}"
 replay_input=
-if [[ ${1:-} == --replay-only ]]; then replay_input=${2:?Provide an existing contexts.json}; fi
+group=
+case ${1:-} in
+  '') ;;
+  --replay-only) replay_input=$(readlink -f "${2:?Provide an existing contexts.json}") ;;
+  --group) group=$(readlink -f "${2:?Provide the results directory of a rollout-only run}") ;;
+  *) echo "Unknown argument $1" >&2; exit 2 ;;
+esac
 RL_REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 cd "$RL_REPO"
 # The venv may be a symlink to another checkout's (a scratch copy of the repo): mount its real path.
-VENV=$(readlink -f "$RL_REPO/.venv-pithtrain")
+VENV=$(readlink -f "${TIRX_PITHTRAIN_VENV:-$RL_REPO/.venv-pithtrain}")
 PITHTRAIN_DIR=$(python3 -c "import json;print(json.load(open('$VENV/environment-versions.json'))['pithtrain_dir'])")
 # The venv interpreter is a symlink chain inside uv's managed-Python directory: mount all of it.
 BASE_PYTHON=$(dirname "$(dirname "$(dirname "$(readlink -f "$VENV/bin/python")")")")
@@ -56,6 +67,15 @@ if subprocess.check_output(['nvidia-smi', '--query-compute-apps=pid', '--format=
 print('Checkpoint verified; eight idle GPUs', flush=True)
 PY
 all_devices=$CUDA_VISIBLE_DEVICES
+if [[ -n $group ]]; then
+  # In the container's workspace mount; the group's own context length, which parsed-args.json records.
+  replay_input="$TIRX_MEGATRON_SMOKE_OUTPUT/contexts.json"
+  python3 setup/tirx-b200/rl/episode_alignment.py export "$group" "$replay_input"
+  export TIRX_RL_CONFIG="$TIRX_MEGATRON_SMOKE_OUTPUT/config.json"
+  python3 -c 'import json, sys
+length = json.load(open(sys.argv[1]))["rollout_max_context_len"]
+json.dump({"context_tokens": length}, open(sys.argv[2], "w"))' "$group/parsed-args.json" "$TIRX_RL_CONFIG"
+fi
 if [[ -z $replay_input && -n ${TIRX_SOURCE_EXECUTOR:-} ]]; then
   export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$(dirname -- "$(readlink -f -- "$TIRX_SOURCE_EXECUTOR")")/config.json}
   rootfs=$(python3 - "$TIRX_SOURCE_EXECUTOR" "$TIRX_RL_CONFIG" "$TIRX_MEGATRON_SMOKE_OUTPUT/source-executor.json" <<'PY'
@@ -80,7 +100,13 @@ PY
   export TIRX_SOURCE_EXECUTOR="$TIRX_MEGATRON_SMOKE_OUTPUT/source-executor.json"
   export TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$(dirname -- "$rootfs")"
 fi
+if [[ -n ${TIRX_RL_CONFIG:-} && $TIRX_RL_CONFIG != "$TIRX_MEGATRON_SMOKE_OUTPUT/config.json" ]]; then
+  cp "$TIRX_RL_CONFIG" "$TIRX_MEGATRON_SMOKE_OUTPUT/config.json"  # where the containers see it
+  export TIRX_RL_CONFIG="$TIRX_MEGATRON_SMOKE_OUTPUT/config.json"
+fi
 if [[ -z $replay_input ]]; then
+  context_length=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["context_tokens"])' \
+    "${TIRX_RL_CONFIG:-$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json}")
   export TIRX_TRAINING_SLURM=1
   export TIRX_SGLANG_PYTHON="$VENV/bin/python"
   export TIRX_KCORAL_KEY="$RL_REPO/workspace/ssh/kcoral"
@@ -88,6 +114,7 @@ if [[ -z $replay_input ]]; then
   CUDA_VISIBLE_DEVICES=$all_devices bash setup/tirx-b200/rl/with_kcoral_tunnel.sh \
     bash setup/tirx-b200/rl/megatron_env.sh python "$RL_REPO/setup/tirx-b200/rl/sglang_smoke.py" \
     --checkpoint "$TIRX_HF_CHECKPOINT" --output "$TIRX_MEGATRON_SMOKE_OUTPUT" --capture-kernel --tp-size 8 \
+    --context-length "$context_length" \
     > "$TIRX_MEGATRON_SMOKE_OUTPUT/console.log" 2>&1
   unset TIRX_TRAINING_SLURM TIRX_SGLANG_PYTHON
   replay_input="$TIRX_MEGATRON_SMOKE_OUTPUT/capture/contexts.json"
@@ -96,4 +123,10 @@ export TIRX_REPLAY_INPUT=$replay_input
 CUDA_VISIBLE_DEVICES=$all_devices bash setup/tirx-b200/rl/megatron_env.sh \
   "$VENV/bin/torchrun" --standalone --nproc-per-node=8 setup/tirx-b200/rl/pithtrain_context_replay.py --cp "${TIRX_REPLAY_CP:-8}" \
   --checkpoint "$TIRX_HF_CHECKPOINT" > "$TIRX_MEGATRON_SMOKE_OUTPUT/trainer-console.log" 2>&1
+if [[ -n $group ]]; then
+  CUDA_VISIBLE_DEVICES=$all_devices bash setup/tirx-b200/rl/megatron_env.sh "$VENV/bin/python" \
+    setup/tirx-b200/rl/episode_alignment.py summarize "$replay_input" "$TIRX_MEGATRON_SMOKE_OUTPUT"
+  echo "Gate report: $TIRX_MEGATRON_SMOKE_OUTPUT/group-alignment.json"
+  exit 0
+fi
 cat "$TIRX_MEGATRON_SMOKE_OUTPUT/trainer/result.json"

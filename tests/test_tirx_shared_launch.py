@@ -27,7 +27,7 @@ RL = 'setup/tirx-b200/rl'
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / RL))
 
-from examples.tirx_agent import start_grade, start_kernel  # noqa: E402
+from examples.tirx_agent import start_grade, start_kernel, task_registry  # noqa: E402
 from examples.tirx_agent.async_steps import require_training_context, training_context  # noqa: E402
 import prepare_launch  # noqa: E402
 
@@ -164,12 +164,12 @@ SHARED = ('--hf-checkpoint', '--rollout-num-gpus', '--rollout-num-gpus-per-engin
           '--rollout-top-p', '--rollout-top-k')
 
 
-def rows(directory, *variants, plain='gemm', prompt=f'p\n{BUDGET}'):
+def rows(directory, *variants, plain='silu_and_mul', prompt=f'p\n{BUDGET}'):
     """A --prompt-data file with a row of a plain task and one of each start-kernel variant."""
     path = Path(directory) / 'rows.jsonl'
     path.write_text(''.join(json.dumps(row) + '\n' for row in (
-        {'prompt': prompt, 'metadata': {'task': plain}},
-        *({'prompt': prompt, 'metadata': {'task': start_kernel.get_variant(v).task, 'start_kernel': v}} for v in variants))))
+        {'prompt': prompt, 'metadata': {'task': plain, 'task_id': task_registry.get_task(plain).shape().task_id}},
+        *(start_kernel.row(v, 180, 131072) for v in variants))))
     return str(path)
 
 
@@ -192,14 +192,15 @@ class LaunchScripts(unittest.TestCase):
 
     def test_a_training_run_generates_as_a_rollout_run(self):
         config = CONFIG
-        rollout = Launch(ROLLOUT, ['label'], config).options
+        data = {'TIRX_PROMPT_DATA': f'{RL}/data/t180-c131072/silu_and_mul.jsonl'}
+        rollout = Launch(ROLLOUT, ['label'], config, **data).options
         for script, environment in ((ONE_STEP, {}), (ASYNC, {'TIRX_ASYNC_STEPS': '2'})):
-            launch = Launch(script, [], config, **environment)
+            launch = Launch(script, [], config, **data, **environment)
             self.assertEqual(launch.run.returncode, 0, launch.output)
             self.assertEqual(launch.argv[0], f'{RL}/one_step_driver.py')
             self.assertEqual({k: launch.options[k] for k in SHARED}, {k: rollout[k] for k in SHARED})
             self.assertEqual([(n['node'], n['slots']) for n in launch.executor['placement']['nodes']], [('engines', 24)])
-        two = Launch(ASYNC, [], config, TIRX_ASYNC_STEPS='2', TIRX_GROUPS_IN_FLIGHT='2')
+        two = Launch(ASYNC, [], config, **data, TIRX_ASYNC_STEPS='2', TIRX_GROUPS_IN_FLIGHT='2')
         self.assertEqual((two.options['--sglang-server-concurrency'], two.options['--rollout-batch-size'],
                           two.options['--global-batch-size']), ('40', '2', '40'))
         self.assertEqual([(n['node'], n['slots']) for n in two.executor['placement']['nodes']],
@@ -345,21 +346,23 @@ class TrainingRows(unittest.TestCase):
                 {'TIRX_RL_CONFIG': str(config), 'TIRX_PROMPT_DATA': rows(directory, **row)})
 
     def test_rows_of_the_registry_train(self):
-        self.assertEqual(self.check(), ['gemm'])
+        self.assertEqual(self.check(), ['silu_and_mul'])
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory, 'config.json')
             config.write_text(json.dumps(CONFIG))
-            for data in ('tasks.jsonl', 'data/t180-c131072/tasks.jsonl'):
+            for data in ('tasks.jsonl', 'data/t180-c131072/tasks.jsonl', 'data/t180-c131072/trial.jsonl'):
                 self.assertTrue(prepare_launch.check_training_rows(
                     {'TIRX_RL_CONFIG': str(config), 'TIRX_PROMPT_DATA': str(REPO / RL / data)}))
 
     def test_refusals(self):
         with self.assertRaisesRegex(RuntimeError, 'top_k_top_p is held back'):
             self.check(plain='top_k_top_p')
+        with self.assertRaisesRegex(RuntimeError, r'grouped_mxfp8_gemm .* is not an active task'):
+            self.check(plain='grouped_mxfp8_gemm')
         with self.assertRaisesRegex(RuntimeError, 'does not state'):
             self.check(prompt='Budget: 60 turns, 32768 context tokens.')
         with mock.patch.object(prepare_launch.task_registry, 'split', return_value='heldout'), \
-                self.assertRaisesRegex(RuntimeError, 'gemm is held out'):
+                self.assertRaisesRegex(RuntimeError, 'silu_and_mul is held out'):
             self.check()
 
 

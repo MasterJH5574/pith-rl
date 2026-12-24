@@ -57,7 +57,7 @@ def test_pithtrain_microbatch_scores_each_response_token(replay):
 
     rows = replay["validated_rows"](manifest(), CHECKPOINT)
     batch, _ = replay["build_batch"](rows, manifest())
-    args = SimpleNamespace(pithtrain=SimpleNamespace(training=SimpleNamespace(sequence_length=32)))
+    args = SimpleNamespace(pithtrain=SimpleNamespace(training=SimpleNamespace(sequence_length=32, fp8=False)))
     for index, context in enumerate(manifest()["contexts"]):
         data = replay["rollout_data_for"](batch, index, torch.device("cpu"))
         (microbatch,) = get_microbatches(args, data, [[0]], torch.device("cpu"))

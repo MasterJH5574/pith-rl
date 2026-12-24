@@ -31,6 +31,13 @@ def training_rows(config):
     return ''.join(row for task, row in rows(config).items() if task not in hold)
 
 
+# The first training trial's groups, one per update (launch_trial.py): neither held back nor among the tasks whose
+# race checks need real inputs, with both failing and passing siblings in the gate8 arms (gdn_verify 8 of 20 passed,
+# kda_decode 9, mxfp8_quantize 7), so that every update has nonzero advantages, and with the shortest groups
+# (1.8, 2.0 and 2.4 hours).
+TRIAL_TASKS = ('gdn_verify', 'kda_decode', 'mxfp8_quantize')
+
+
 def shape_rows(config):
     """{file stem: JSONL row} for every row rows() leaves out: a CPU-only task's default shape
     (<task>.jsonl) and each non-default shape of any task (<task>_<shape>.jsonl, whose metadata
@@ -58,6 +65,7 @@ def write(config, directory):
     for stem, row in {**output, **shape_rows(config)}.items():
         (directory / (stem + '.jsonl')).write_text(row)
     (directory / 'tasks.jsonl').write_text(training_rows(config))
+    (directory / 'trial.jsonl').write_text(''.join(output[task] for task in TRIAL_TASKS))
 
 
 if __name__ == '__main__':

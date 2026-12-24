@@ -5,15 +5,16 @@
 # <results dir> at exit), the executor with its task runtime and RL config, and the judge's key. It also sets
 # VENV and RL_REPO for the caller. The checks and the run's executor.json are prepare_launch.py.
 RL_REPO=$PWD
-# The venv may be a symlink to another checkout's (a scratch copy of the repo): mount its real path.
-VENV=$(readlink -f "$RL_REPO/.venv-pithtrain")
+# The checkout's venv, or the one TIRX_PITHTRAIN_VENV names. It may be a symlink to another checkout's: mount its
+# real path.
+VENV=$(readlink -f "${TIRX_PITHTRAIN_VENV:-$RL_REPO/.venv-pithtrain}")
 PITHTRAIN_DIR=$(python3 -c "import json;print(json.load(open('$VENV/environment-versions.json'))['pithtrain_dir'])")
 BASE_PYTHON=$(dirname "$(dirname "$(dirname "$(readlink -f "$VENV/bin/python")")")")
 # The PithTrain source: the venv's editable checkout, or a copy that megatron_env.sh puts ahead of it. A rollout-only
 # run parses the trainer's configuration too, so both need a PithTrain whose TrainingCfg takes prepare.
 export TIRX_PITHTRAIN_SRC=${TIRX_PITHTRAIN_SRC:-$PITHTRAIN_DIR}
 grep -q 'cfg\.prepare(model)' "$TIRX_PITHTRAIN_SRC/pithtrain/modules/training.py" || {
-  echo "No PithTrain with training.prepare (e4fad19 or later) at $TIRX_PITHTRAIN_SRC; name one in TIRX_PITHTRAIN_SRC" >&2
+  echo "No PithTrain with training.prepare (upstream main, 2f9cbaa or later) at $TIRX_PITHTRAIN_SRC; name one in TIRX_PITHTRAIN_SRC" >&2
   exit 2; }
 CONTROLLER_WORKSPACE=$(sed -n 's#^home = \(.*/workspace\)/.*#\1#p' workspace/runtime/controller-venv/pyvenv.cfg)
 export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"

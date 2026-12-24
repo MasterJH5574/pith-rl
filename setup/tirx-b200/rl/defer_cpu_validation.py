@@ -61,11 +61,13 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
                       save_every=None, prompt_data=None, groups=1, sandbox_slots=None,
                       checkpoint_root=None, resume=False, rl_config=None,
                       checkout='pith-rl/tirx-rl-pithtrain', executor=None, wandb_name=None,
-                      pithtrain_src=None):
+                      pithtrain_src=None, venv=None, step_script=None, extra_environment='', dry_run=False):
     """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates
     with `groups` groups in flight (each step trains on all of them), checkpointing to the durable
     `checkpoint_root` and, with `resume`, continuing from its committed checkpoint. `checkout` is the
-    cluster checkout that runs it, relative to the home directory."""
+    cluster checkout that runs it, relative to the home directory (or absolute). `venv` and `pithtrain_src`
+    replace the checkout's; `step_script`, in the checkout's rl directory, runs in place of the mode's own with
+    the same arguments; `dry_run` asks for no GPU (one_step_driver.py)."""
     if mode == 'async-pithtrain':
         script, name = 'cluster_async_pithtrain.sh', 'tirx-async-pithtrain'
         # The one-step's 8 h covered one group; allow about 4 h more per further step. Two groups
@@ -96,18 +98,26 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
         script, name, minutes, environment = 'cluster_one_step_pithtrain.sh', 'tirx-one-step-pithtrain', 480, ''
     if pithtrain_src is not None:
         environment += f'TIRX_PITHTRAIN_SRC={shlex.quote(pithtrain_src)} '
+    if venv is not None:
+        environment += f'TIRX_PITHTRAIN_VENV={shlex.quote(venv)} '
+    environment += extra_environment
+    script = step_script or script
     # Each node's --mem of its 1,575 GB: the engine's step leaves room for the sandboxes, and the trainer's has
     # its node to itself unless sandboxes go there too, a second group's by default (cluster_one_step_pithtrain.sh).
     slots = sandbox_slots or ('24,24' if groups > 1 else '0,24')
-    trainer_memory = '1500G' if int(slots.split(',')[0]) == 0 else '800G'
+    memories = ('1500G' if int(slots.split(',')[0]) == 0 else '800G', '300G')
+    cpus, gpus = 32, 'gpu:8'
+    if dry_run:
+        environment += 'TIRX_DRY_RUN=1 '
+        memories, cpus, gpus, minutes, name = ('40G', '40G'), 4, 'none', 60, name + '-dry'
     # A heterogeneous step: its options are given for each side. A failure on one side ends the other, which would
     # otherwise wait on it. --mpi=none: nothing here is an MPI program, and Slurm's PMI server failed such a launch.
     return (environment + 'TIRX_STEP_NODES=' + shlex.quote(nodes) + ' env -u SLURM_OVERLAP srun ' + ' : '.join(
         f'--jobid={allocation} --partition=lowprio --exact --mpi=none --nodes=1 --nodelist={shlex.quote(node)} '
-        f'--ntasks=1 --kill-on-bad-exit=1 --cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem={memory} '
+        f'--ntasks=1 --kill-on-bad-exit=1 --cpus-per-task={cpus} --cpu-bind=cores --gres={gpus} --mem={memory} '
         f'--time={minutes}:00 --job-name=pith-rl/{name} bash {shlex.quote(checkout)}/setup/tirx-b200/rl/{script} '
         + shlex.quote(context_result) + ' ' + shlex.quote(pithtrain_load)
-        for node, memory in zip(nodes.split(','), (trainer_memory, '300G'), strict=True)))
+        for node, memory in zip(nodes.split(','), memories, strict=True)))
 
 
 def main():

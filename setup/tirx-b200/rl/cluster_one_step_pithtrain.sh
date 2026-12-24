@@ -31,6 +31,7 @@
 # workspace at exit; the checkpoint stays on node 0.
 # cluster_async_pithtrain.sh runs the asynchronous multi-step run through this script on the same
 # layout: it sets TIRX_RUN_SCRIPT (what node 0 runs) and TIRX_RESULTS_ROOT (where results go).
+# TIRX_VERIFY_CHECKPOINT=1 loads the saved checkpoint back on the trainer's GPUs at the end (check_saved_checkpoint.py).
 # usage: cluster_one_step_pithtrain.sh <passed PithTrain broad-replay result.json> <step-0 DCP root>
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -51,7 +52,7 @@ IFS=, read -r -a step_nodes <<< "$step_nodes"
   exit 2; }
 head_host=${step_nodes[0]}
 head_ip=$(getent ahostsv4 "$head_host" | awk 'NR==1{print $1}')
-port=$((6400 + SLURM_STEP_ID % 500))
+port=$((6400 + (10#${SLURM_JOB_ID//[!0-9]/} + SLURM_STEP_ID) % 500))
 export TIRX_RAY_ADDRESS="$head_ip:$port"
 IFS=, read -r slots0 slots1 <<< "${TIRX_SANDBOX_SLOTS:-0,24}"
 [[ $slots0,$slots1 =~ ^[0-9]+,[0-9]+$ ]] && (( 10#$slots0 + 10#$slots1 > 0 )) || {
@@ -120,12 +121,25 @@ print('Verified checkpoint, PithTrain replay gate, step-0 DCP and eight idle GPU
 PY
 echo "Ray head $TIRX_RAY_ADDRESS"
 status=0
-bash setup/tirx-b200/rl/with_kcoral_tunnel.sh \
+# A dry run (TIRX_DRY_RUN=1, launch_trial.py --dry-run) has no GPU and sends the judge nothing: it stops in the driver
+# after the last check, once Ray joins the two nodes.
+tunnel=(bash setup/tirx-b200/rl/with_kcoral_tunnel.sh)
+[[ ${TIRX_DRY_RUN:-0} != 1 ]] || tunnel=()
+"${tunnel[@]}" \
 bash -c '
-  uv run --no-project --python "$PWD/workspace/runtime/controller-venv/bin/python" \
-    python setup/tirx-b200/rl/probe_remote_cuda.py "$TIRX_RL_OUTPUT/judge-liveness" &&
+  if [[ ${TIRX_DRY_RUN:-0} != 1 ]]; then
+    uv run --no-project --python "$PWD/workspace/runtime/controller-venv/bin/python" \
+      python setup/tirx-b200/rl/probe_remote_cuda.py "$TIRX_RL_OUTPUT/judge-liveness"
+  fi &&
   bash setup/tirx-b200/rl/megatron_env.sh bash setup/tirx-b200/rl/pithtrain_ray_node.sh \
     head "$0" "$1" "$2" "$TIRX_RAY_TEMP"
 ' "$VENV" "$head_ip" "$port" || status=$?
 (( status == 0 )) || exit "$status"
+if [[ ${TIRX_VERIFY_CHECKPOINT:-0} == 1 && ${TIRX_DRY_RUN:-0} != 1 ]]; then
+  # Ray has stopped, so the trainer's GPUs are free: load the node-local checkpoint back before it is deleted.
+  echo 'Loading the checkpoint back'
+  bash setup/tirx-b200/rl/megatron_env.sh "$VENV/bin/torchrun" --standalone --nproc-per-node=8 \
+    setup/tirx-b200/rl/check_saved_checkpoint.py --checkpoint "$TIRX_RL_OUTPUT/checkpoint" --step0 "$TIRX_PITHTRAIN_LOAD" \
+    --driver-result "$TIRX_RL_OUTPUT/driver-result.json" --output "$TIRX_RL_OUTPUT/checkpoint-verification.json"
+fi
 cat "$TIRX_RL_OUTPUT/driver-result.json"

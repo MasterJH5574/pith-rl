@@ -35,7 +35,9 @@ def check_checkpoint(environ):
 
 
 def idle_gpus():
-    """The step's eight GPUs, none in use."""
+    """The step's eight GPUs, none in use. A dry run (TIRX_DRY_RUN=1, one_step_driver.py) has none."""
+    if os.environ.get('TIRX_DRY_RUN') == '1':
+        return []
     devices = subprocess.check_output(['nvidia-smi', '--query-gpu=uuid', '--format=csv,noheader'], text=True).split()
     if len(devices) != 8:
         raise RuntimeError(f'Expected eight assigned GPUs, got {devices}')
@@ -81,16 +83,19 @@ def start_variants(path):
 
 
 def check_training_rows(environ, arguments=()):
-    """Refuse to train on a held-out task, on one that tasks/index.json holds back from training, or on a prompt that
-    states another budget than the RL config's (generate() would refuse its episodes, but only once the GPUs are in
-    use). Returns the rows' tasks."""
+    """Refuse to train on a held-out task, on one that tasks/index.json holds back from training, on a row whose task
+    is not active (or of another version), or on a prompt that states another budget than the RL config's: the run
+    would refuse the last two itself, but only once the GPUs are in use. Returns the rows' tasks."""
     config, data = json.loads(Path(environ['TIRX_RL_CONFIG']).read_text()), prompt_data(arguments, environ)
     budget = f'Budget: {config["episode_turns"]} turns, {config["context_tokens"]} context tokens.'
     hold, tasks, problems = task_registry.training_hold(), [], []
     for row in prompt_rows(data):
-        task = (row.get('metadata') or {}).get('task')
+        metadata = row.get('metadata') or {}
+        task = metadata.get('task')
         tasks.append(task)
-        if task in hold:
+        if metadata.get('task_id') is None or task_registry.row_task_id(metadata) != metadata['task_id']:
+            problems.append(f'{task} ({metadata.get("task_id")}) is not an active task of this checkout')
+        elif task in hold:
             problems.append(f'{task} is held back from training: {hold[task]}')
         elif task_registry.split(task) != 'train':
             problems.append(f'{task} is held out')

@@ -1,0 +1,167 @@
+"""
+Torch-free tests of the training trial's scripts: the command of launch_trial.py, the alerts of watch_trial.py on
+heartbeats of run_heartbeat.py, and what trial_step.sh leaves behind. The bound of check_saved_checkpoint.py needs torch.
+"""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+RL = REPO / 'setup/tirx-b200/rl'
+sys.path[:0] = [str(REPO), str(RL)]
+
+import launch_trial  # noqa: E402
+import run_heartbeat  # noqa: E402
+import watch_trial  # noqa: E402
+
+HOUR = 3600
+
+
+def beat(at, util=50, in_flight=0, finished=0, running=(), age=0, size=0, complete=False, progress=True):
+    return {'time': at, 'gpus': [[util, 1000]] * 8, 'worker': None,
+            'console': {'age': age, 'running': list(running), 'last': 'x'},
+            'checkpoint': {'files': 1, 'bytes': size, 'complete': complete},
+            'progress': {'rollout_id': 0, 'in_flight': in_flight, 'finished': finished, 'updated_at': at} if progress else None}
+
+
+class Command(unittest.TestCase):
+    def arguments(self, **changed):
+        values = {'job': '5483315', 'nodes': 'a,b', 'arm_dir': '/v/arm', 'config': '/v/c.json', 'replay': '/v/r.json',
+                  'step0': '/v/s', 'venv': '/v/venv', 'pithtrain_src': '/v/pith', 'name': 'trial-1', 'steps': 3,
+                  'prompt_data': 'rows.jsonl', 'dry_run': False, **changed}
+        return SimpleNamespace(**values)
+
+    def test_the_trial_and_its_dry_run(self):
+        words = shlex.split(launch_trial.command(self.arguments()))
+        environment = words[:words.index('env')]
+        self.assertLess({'TIRX_ASYNC_STEPS=3', 'TIRX_PITHTRAIN_VENV=/v/venv', 'TIRX_PITHTRAIN_SRC=/v/pith',
+                         'TRIAL_ARM_DIR=/v/arm', 'TRIAL_CONFIG=/v/c.json', 'TIRX_STEP_NODES=a,b'}, set(environment))
+        self.assertFalse([word for word in words if 'CHECKPOINT_ROOT' in word or 'overlap' in word])
+        self.assertEqual([w for w in words if w.startswith(('--mem', '--gres'))],
+                         ['--gres=gpu:8', '--mem=1500G', '--gres=gpu:8', '--mem=300G'])
+        self.assertEqual(words.count(f'{RL}/trial_step.sh'), 2)
+        dry = shlex.split(launch_trial.command(self.arguments(dry_run=True)))
+        self.assertIn('TIRX_DRY_RUN=1', dry)
+        self.assertEqual([w for w in dry if w.startswith(('--mem', '--gres'))], ['--gres=none', '--mem=40G'] * 2)
+
+
+class Watching(unittest.TestCase):
+    def run_watch(self, beats, wandb=None):
+        """The lines of one Watch over [(trainer, engine)] heartbeats read a minute after they were written."""
+        watch, lines = watch_trial.Watch(), []
+        for trainer, engine in beats:
+            lines += watch.update({0: trainer, 1: engine}, wandb, max(trainer['time'], engine['time']) + 30)
+        return lines
+
+    def minutes(self, count, trainer, engine=None, start=0):
+        return [(beat((start + i) * 60, **trainer), beat((start + i) * 60, **(engine or {}))) for i in range(count)]
+
+    def alerts(self, *args, **kwargs):
+        return [line.split(':')[0] for line in self.run_watch(*args, **kwargs) if line.startswith('ALERT')]
+
+    def test_a_healthy_run_alerts_nothing(self):
+        beats = self.minutes(60, {'progress': False, 'util': 0})
+        for i in range(120):  # the trainer waits, an episode finishes every ten minutes
+            beats += self.minutes(1, {'util': 0, 'in_flight': 20 - i // 10, 'finished': i // 10, 'age': i * 60 % 1200}, start=60 + i)
+        beats += self.minutes(8, {'util': 90, 'running': ['actor_train', 'train']}, start=180)
+        beats += [(beat(m * 60, util=0, running=['save_model'], size=(m - 187) << 35), beat(m * 60, util=0)) for m in range(188, 194)]
+        lines = self.run_watch(beats)
+        self.assertFalse([line for line in lines if 'ALERT' in line], lines)
+        self.assertIn('the first training phase started', lines)
+        self.assertIn('the checkpoint save started', lines)
+
+    def test_alerts(self):
+        flying = {'in_flight': 20, 'util': 0}
+        self.assertEqual(self.alerts(self.minutes(30, flying, {'util': 0})), ['ALERT engine'])
+        self.assertEqual(self.alerts(self.minutes(100, {'progress': False})), ['ALERT start'])
+        self.assertEqual(self.alerts(self.minutes(110, flying)), ['ALERT rollout'])
+        self.assertEqual(self.alerts(self.minutes(20, {'util': 0, 'running': ['train']})), ['ALERT trainer'])
+        self.assertEqual(self.alerts(self.minutes(10, {'util': 0, 'running': ['save_model'], 'size': 5})), ['ALERT save'])
+        silent = self.minutes(40, {'progress': False, 'age': 0}) + self.minutes(1, {'progress': False, 'age': 2400}, start=40)
+        self.assertEqual(self.alerts(silent), ['ALERT log'])
+        self.assertEqual(self.alerts(self.minutes(40, {'in_flight': 20}), wandb={}), ['ALERT wandb'])
+        watch = watch_trial.Watch()
+        watch.update({0: beat(0), 1: beat(0)}, None, 0)
+        self.assertEqual([line.split(':')[0] for line in watch.update({0: beat(0), 1: beat(900)}, None, 900)],
+                         ['ALERT heartbeat of node 0'])
+
+    def test_the_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory)
+            self.assertIsNone(watch_trial.ending(results))
+            (results / 'console.log').write_text('')
+            self.assertFalse(watch_trial.ending(results)[0])
+            for name in ('driver-result', 'checkpoint-verification'):
+                (results / f'{name}.json').write_text('{"status": "passed"}')
+            self.assertTrue(watch_trial.ending(results)[0])
+
+    def test_heartbeat_reads_the_runs_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, 'output')
+            (output / 'checkpoint/torch-dcp/00000003').mkdir(parents=True)
+            (output / 'checkpoint/torch-dcp/00000003/a.distcp').write_bytes(b'12345')
+            (output / 'checkpoint/rollout-progress.json').write_text('{"in_flight": 3}')
+            (output / 'console.log').write_text('Timer train_wait start\nTimer train_wait end (elapsed: 1s)\nTimer train start\n')
+            state = run_heartbeat.state(Path(directory), 100.)
+            self.assertEqual((state['progress'], state['checkpoint'], state['console']['running']),
+                             ({'in_flight': 3}, {'files': 1, 'bytes': 5, 'complete': False}, ['train']))
+
+
+class Step(unittest.TestCase):
+    def test_it_cleans_only_its_own_files(self):
+        """trial_step.sh around a stand-in run that leaves a checkpoint, on a job and step of its own."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rl = root / 'setup/tirx-b200/rl'
+            rl.mkdir(parents=True)
+            for name in ('trial_step.sh', 'run_heartbeat.py'):
+                (rl / name).write_text((RL / name).read_text())
+            (rl / 'cluster_async_pithtrain.sh').write_text(
+                'o=/tmp/tirx-run-$SLURM_JOB_ID.$SLURM_STEP_ID/output; mkdir -p $o/checkpoint; echo "$@" > $o/console.log\n'
+                'env > "$ENV_FILE"; [[ -z ${PUBLISH:-} ]] || cp $o/console.log "$PUBLISH/"; exit 7\n')
+            (root / 'arm').mkdir()
+            for name in ('executor.json', 'task-runtime.json', 'config.json'):
+                (root / 'arm' / name).write_text('{}')
+            job = str(9 * 10**8 + os.getpid())
+            local, other = Path(f'/tmp/tirx-run-{job}.4'), Path(f'/tmp/tirx-run-{job}.5')
+            other.mkdir()
+            self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(local), str(other)]))
+            environment = dict(os.environ, SLURM_JOB_ID=job, SLURM_STEP_ID='4', SLURM_NODEID='0', TIRX_DRY_RUN='1',
+                               TRIAL_ARM_DIR=str(root / 'arm'), TRIAL_CONFIG=str(root / 'arm/config.json'),
+                               TRIAL_NAME='t', ENV_FILE=str(root / 'env'), TIRX_CHECKPOINT_ROOT='/mnt/weka/x')
+            for publish in (root / f'workspace/async-pithtrain/{job}.4', None):
+                run = subprocess.run(['bash', str(rl / 'trial_step.sh'), 'replay', 'step0'], capture_output=True, text=True,
+                                     timeout=60, env={**environment, **({'PUBLISH': str(publish)} if publish else {})})
+                self.assertEqual(run.returncode, 7, run.stdout + run.stderr)
+                self.assertTrue(other.exists())
+                self.assertFalse((local / 'output/checkpoint').exists())
+                self.assertEqual(local.exists(), publish is None, run.stdout + run.stderr)
+                passed = (root / 'env').read_text()
+                self.assertIn(f'TIRX_WANDB_NAME=t-{job}.4\n', passed)
+                self.assertNotIn('TIRX_CHECKPOINT_ROOT', passed)
+                subprocess.run(['rm', '-rf', str(root / 'workspace')])
+
+
+class CheckpointBound(unittest.TestCase):
+    def test_compare(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('needs torch')
+        from check_saved_checkpoint import compare
+        reference = torch.randn(1000)
+        self.assertEqual(compare(reference, reference.clone(), 1e-6, 3), ([], 0., 0))
+        problems, largest, moved = compare(reference, reference + 2e-6, 1e-6, 3)
+        self.assertEqual((problems, moved > 900, largest < 3e-6), ([], True, True))
+        self.assertEqual(compare(reference, reference.roll(1), 1e-6, 3)[0], ['moved too far'])
+        self.assertEqual(compare(reference, reference * float('nan'), 1e-6, 3)[0], ['not finite'])
+
+
+if __name__ == '__main__':
+    unittest.main()

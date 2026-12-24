@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--checkpoint', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--capture-kernel', action='store_true')
+    parser.add_argument('--context-length', type=int, default=32768)
     parser.add_argument('--tp-size', type=int, default=1,
                         help="Engine TP size: the training arm's (4 Megatron, 8 PithTrain) for a capture")
     parser.add_argument('--replay-contexts', help='Replay existing contexts through SGLang input logprobs')
@@ -46,7 +47,7 @@ def main():
                # The rollout's inference recipe (rollout_recipe.py): CUDA graphs, radix cache,
                # regular kernels, at the training engines' TP size.
                '--tp-size', str(args.tp_size), '--dtype', 'bfloat16',
-               '--context-length', '32768', '--mem-fraction-static', '0.8',
+               '--context-length', str(args.context_length), '--mem-fraction-static', '0.8',
                '--weight-version', 'frozen-checkpoint-smoke']
     if args.replay_contexts or args.prefix_points or args.decode_points:
         # Scoring diagnostics must not reuse cached prefixes.
@@ -117,7 +118,8 @@ def main():
                 subprocess.run([str(repo / 'workspace/runtime/controller-venv/bin/python'),
                     str(repo / 'setup/tirx-b200/rl/capture_kernel_replay.py'),
                     '--checkpoint', args.checkpoint, '--output', str(output / 'capture'),
-                    '--url', f'http://127.0.0.1:{port}', '--tp-size', str(args.tp_size)], check=True)
+                    '--url', f'http://127.0.0.1:{port}', '--tp-size', str(args.tp_size),
+                    '--context-length', str(args.context_length)], check=True)
                 capture = json.loads((output / 'capture/contexts.json').read_text())
                 result.update(status='passed', stage='kernel_capture_complete',
                     capture_infrastructure_error=capture.get('infrastructure_error'),
