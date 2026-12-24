@@ -46,8 +46,8 @@ Torch, since the GPU sandbox has NumPy, Torch, TVM and tirx_kernels.
 `run_kernel.py --task-case` runs the kernel on the public case of `harness_check.py numsim`
 (`public_case.py`) without sending its inputs: the request uploads `public_case.py`, the task's oracle
 files (which the task's sandbox mounts under `/opt` already) and the task's entry
-(`gpu_run.case_files`). The compile (`cpu_only`) makes the inputs and keeps them in `task-case.npz` beside
-the compiled kernel; the run sandbox reads them before `ready`; under the lease it launches, reads the
+(`gpu_run.case_files`). After the compile, a sandbox of its own with its own limits (`cpu_only`,
+`remote_runner._make_case`) makes the inputs and keeps them in `task-case.npz` beside the compiled kernel; the run sandbox reads them before `ready`; under the lease it launches, reads the
 outputs back and keeps the changed ones; `remote_runner.compare_case` (`cpu_only`) then compares them in
 a sandbox without the GPU. It uses no case of the GPU evaluation, whose cases come
 from a secret seed, and records no candidate.

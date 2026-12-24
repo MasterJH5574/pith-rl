@@ -503,6 +503,27 @@ class CompareStageTests(unittest.TestCase):
             self.assertEqual((found[name].dtype, found[name].shape, found[name].tobytes()),
                              (value.dtype, value.shape, value.tobytes()))
 
+    @GPU_MACHINE
+    def test_the_case_stage_makes_the_values_without_the_kernel(self):
+        from .gpu_run import case_files
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(sys, 'path', [str(BASE), *sys.path]):
+            directory = Path(directory)
+            (directory / 'trusted').mkdir()
+            for name, text in {**case_files('silu_and_mul'), 'run_kernel.py': (BASE / 'run_kernel.py').read_text()}.items():
+                (directory / 'trusted' / name).write_text(text)
+            case = importlib.import_module('public_case').registry_case(entry_of('silu_and_mul'))
+            params = [[name, list(shape), dtype] for name, shape, dtype, _ in case.buffers]
+            for given, code in ((params, 0), (params[1:], 2)):
+                (directory / 'kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': given}))
+                done = subprocess.run([sys.executable, str(directory / 'trusted/run_kernel.py'), '--stage', 'case', '--compiled',
+                                       str(directory), '--out', str(directory / f'out{code}'), '-', '--task-case'],
+                                      capture_output=True, text=True, cwd=directory)
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+            self.assertIn("k does not have the task's parameters", done.stdout)
+            for name, value in kernel.kept_task_case(directory / 'out0', params).items():
+                self.assertEqual(value.tobytes(), case.before[name].tobytes())
+
     def test_the_run_stage_times_the_kept_values(self):
         # The run reads the compile's values, never public_case; only a run with --out leaves outputs to compare.
         kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
@@ -593,6 +614,7 @@ class RequestTests(unittest.TestCase):
                     runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, task='silu_and_mul')
                     with mock.patch.object(runner, 'execute', return_value=({}, {})) as execute:
                         runner.tool_request(request, b'')
+                    self.assertEqual(execute.call_args.args[1], 300 + 120 * case)
                     runs = [op['args'] for op in execute.call_args.args[0].instructions if op['op'] == 'run']
                     self.assertEqual(set(runs[0][0]), set(self.gpu_run.TRUSTED) | (set(runner.case) if case else set()))
 
@@ -608,6 +630,23 @@ class RequestTests(unittest.TestCase):
                 self.assertEqual(set(entry), {'name', 'parameters', 'oracle'})
                 if task in REGISTRY_TASKS:
                     self.assertIn(entry['oracle']['module'], files)
+
+    def test_a_case_that_is_not_made_is_not_the_kernels_failure_and_not_counted(self):
+        import asyncio
+        for long, how in ((True, 'took too long and was stopped'), (False, 'failed')):
+            outcome = {'step': 'case', 'too_long': long, 'exit_code': None, 'timed_out': long, 'stdout': '', 'stderr': ''}
+            async def attempts(call, record, outcome=outcome):
+                return dict(outcome), {'status': 'COMPLETED'}
+            with tempfile.TemporaryDirectory() as directory:
+                runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=5, task='silu_and_mul')
+                with mock.patch.object(runner, '_attempts', attempts), mock.patch('builtins.print'):
+                    results = [asyncio.run(runner._run(['k.py', '--bench', '--task-case'], {}, None, None, 'x'))[0],
+                               asyncio.run(runner._tool('kcoral_ncu', [], {'export': '/workspace/r'}, b''))[0]]
+                self.assertEqual(runner.used, 0)
+            for tool, result in zip(('run_kernel', 'kcoral_ncu'), results):
+                self.assertTrue(result['output'].startswith(f'{tool}: making the task case {how}. This says nothing about '
+                                                            'the kernel'), result['output'])
+                self.assertEqual(result['exit_code'], 1)
 
     def test_the_outcome_joins_the_launch_and_the_comparison(self):
         describe = lambda **more: self.gpu_run.GpuRunner.describe(types.SimpleNamespace(limit=40), {
@@ -653,18 +692,65 @@ class RemoteRunnerTests(unittest.TestCase):
             names = lambda kept: sorted(path.name for path in kept.iterdir())
             with mock.patch.object(tempfile, 'tempdir', directory):
                 self.assertEqual(names(self.runner._keep_compiled(box)), ['kernel.json', 'kernel.so'])
-                case = box.workspace / '.compiled' / self.runner.TASK_CASE_VALUES
-                case.write_bytes(b'npz')
-                kept = self.runner._keep_compiled(box)
-                self.assertEqual((names(kept), (kept / case.name).read_bytes()),
-                                 (['kernel.json', 'kernel.so', case.name], b'npz'))
-                case.unlink()
-                case.symlink_to('/etc/hostname')
+                library = box.workspace / '.compiled/kernel.so'
+                library.unlink()
+                library.symlink_to('/etc/hostname')
                 before = set(Path(directory).iterdir())
                 with self.assertRaises(OSError):
                     self.runner._keep_compiled(box)
                 self.assertEqual(set(Path(directory).iterdir()), before)  # nothing left behind
+        from .gpu_run import CASE_SECONDS
+        self.assertEqual(self.runner.CASE_SECONDS, CASE_SECONDS)
         self.assertEqual(self.runner.TASK_CASE_VALUES, load(BASE / 'run_kernel.py', 'run_kernel_under_test').TASK_CASE_VALUES)
+
+    def make_case(self, **outcome):
+        """(_make_case's answer, whether the values were kept, the sandbox's arguments) for a case stage's outcome."""
+        with tempfile.TemporaryDirectory() as directory:
+            box = types.SimpleNamespace(workspace=Path(directory, 'box'), close=mock.Mock())
+            (box.workspace / '.compiled').mkdir(parents=True)
+            (box.workspace / '.compiled' / self.runner.TASK_CASE_VALUES).write_bytes(b'npz')
+            artifacts = Path(directory, 'artifacts')
+            artifacts.mkdir()
+            outcome = {'exit_code': 0, 'timed_out': False, 'stdout': '', 'stderr': '', **outcome}
+            with mock.patch.object(self.runner, '_launch', return_value=(outcome, box)) as launch:
+                found = self.runner._make_case({'t': ''}, artifacts)
+            box.close.assert_called_once()
+            return found, (artifacts / self.runner.TASK_CASE_VALUES).is_file(), launch.call_args
+
+    def test_the_case_is_made_apart_from_the_compile(self):
+        found, kept, call = self.make_case()
+        self.assertEqual((found, kept), (None, True))
+        self.assertEqual((call.args[1], call.args[2][:2]), ({}, ['--stage', 'case']))  # none of the model's files
+        self.assertEqual((call.kwargs['timeout'], call.kwargs['gpu']), (self.runner.CASE_SECONDS, False))
+        for outcome, step, long in (({'exit_code': None, 'timed_out': True}, 'case', True), ({'exit_code': 152}, 'case', True),
+                                    ({'exit_code': 137}, 'case', True), ({'exit_code': 1}, 'case', False),
+                                    ({'exit_code': 2, 'stdout': 'run_kernel: --task-case: x'}, 'run', None)):
+            found, kept, _ = self.make_case(**outcome)
+            self.assertEqual((found['step'], found.get('too_long'), kept), (step, long, False), outcome)
+
+    def test_a_case_that_is_not_made_ends_the_request_before_the_run_sandbox(self):
+        failed = {'exit_code': None, 'timed_out': True, 'step': 'case', 'too_long': True, 'stdout': '', 'stderr': ''}
+        with tempfile.TemporaryDirectory() as directory:
+            def keep(box):
+                kept = Path(tempfile.mkdtemp(dir=directory))
+                (kept / 'kernel.so').write_bytes(b'so')
+                return kept
+            box = mock.Mock()
+            with mock.patch.multiple(self.runner, _launch=mock.Mock(return_value=({'exit_code': 0, 'stdout': ''}, box)),
+                                     _keep_compiled=keep, _make_case=mock.Mock(return_value=failed),
+                                     _command=mock.DEFAULT, _user_files=mock.Mock(return_value={}),
+                                     _application=mock.Mock(return_value=[sys.executable, 'run_kernel.py', 'k.py',
+                                                                          '--task-case'])) as mocks:
+                prepared = self.runner.compile_user({}, {'files': {}, 'task_case': True}, ['k.py', '--task-case'])
+                self.assertEqual(prepared.result, failed)
+                program, artifacts, outcome = self.runner._run_kernel_application({}, {'k.py': b''}, [])
+                self.assertEqual((program, artifacts, outcome['step'], outcome['returncode']), (None, None, 'case', 1))
+                mocks['_command'].assert_not_called()
+                self.runner._make_case.reset_mock()
+                self.runner._application.return_value = [sys.executable, 'run_kernel.py', 'k.py']
+                self.assertIsNone(self.runner._run_kernel_application({}, {'k.py': b''}, [])[2])
+                self.runner._make_case.assert_not_called()
+            self.assertEqual(len(list(Path(directory).iterdir())), 1)  # only the last call's, which goes on to run
 
     def run_user(self, code, outputs=None, limit=1000):
         """(result, prepared) of run_user on a --task-case run that ended with `code` (None: a timeout)."""

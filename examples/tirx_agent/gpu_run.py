@@ -71,6 +71,7 @@ FILE_LIMIT = 32 * 1024**2
 DEFAULT_LIMIT = 40  # GPU runs per episode (config "gpu_run_limit")
 PROFILE_COST = 2
 REQUEST_SECONDS = 600
+CASE_SECONDS = 120  # remote_runner.CASE_SECONDS, added to a profiler request that makes the task case
 # Expected GPU lease hold of a request, for our client queue order (kcoral_evaluator.queue_key): the
 # median holds of 2026-12-11..13 (judge-wait analysis: run_kernel 1.7 s, kcoral_python 4.9 s, the
 # profilers 5.1 s).
@@ -129,6 +130,14 @@ COMPILE_CUDA_WARNING = re.compile(
 # A --task-case run whose comparison (remote_runner.compare_case) did not finish: ours, not the kernel's.
 NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
                 'says nothing about the kernel.')
+
+# The task case's values could not be made (remote_runner._make_case): ours too, so the run is not counted.
+NO_CASE = ('{tool}: making the task case {how}. This says nothing about the kernel, which was compiled and not launched; the '
+           'run was not counted. A run with inputs of its own (--set, --inputs or --fill) needs no task case.')
+
+
+def no_case(tool, outcome):
+    return NO_CASE.format(tool=tool, how='took too long and was stopped' if outcome.get('too_long') else 'failed')
 
 
 def first_device_error(tool, found):
@@ -552,6 +561,12 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             return self.refused('run_kernel: the GPU service was unavailable (the GPU did not start the launch); '
                                 'nothing ran and the run was not counted. Try again later.', code=1), []
+        if isinstance(envelope, dict) and envelope.get('step') == 'case':
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: no task case for run {number}: {envelope.get("stderr")}', flush=True)
+            return self.refused(no_case('run_kernel', envelope), code=1), []
         text, code = self.describe(envelope, service, number)
         # API feedback (api_hints): a trace or load that failed on a T/txl name that does not exist names the
         # closest existing ones, right after the header, so the output's cut keeps it.
@@ -643,6 +658,12 @@ class GpuRunner:
             print(f'{self.directory}: GPU runs unavailable: {outcome.get("error")}', flush=True)
             return self.refused(f'{tool}: the GPU is not available for runs right now; nothing ran and the run was '
                                 'not counted. Try again later.', code=1), []
+        if isinstance(outcome, dict) and outcome.get('step') == 'case':
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: no task case for run {number}: {outcome.get("stderr")}', flush=True)
+            return self.refused(no_case(tool, outcome), code=1), []
         left = self.limit - number
         lines = [f'[GPU runs used: {number} of {self.limit}; {left} left]', *request.get('notes', [])]
         if service.get('status') != 'COMPLETED':
@@ -864,6 +885,8 @@ class GpuRunner:
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
             p.return_(key='rendered', value=p.run(fn=render, args=[self.trusted, prepared]))
         timeout = max(120, min(int(request.get('timeout') or 300), REQUEST_SECONDS))
+        if trusted is not self.trusted:
+            timeout += CASE_SECONDS  # not taken from the profiler's time
         python = tool == 'kcoral_python'
         if python and self.precompile:
             timeout += PRECOMPILE_SECONDS + 30  # the prepare step's time is not taken from the script's

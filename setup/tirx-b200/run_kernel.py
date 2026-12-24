@@ -871,7 +871,7 @@ TASK_CASE_VALUES = 'task-case.npz'
 
 
 def keep_task_case(directory, params, values):
-    """The task case's values as bits, in the parameters' order: made with the compile, before the GPU is taken, for every
+    """The task case's values as bits, in the parameters' order: made after the compile, before the GPU is taken, for every
     process that launches the kernel (the run, --profile's child, a profiler's application)."""
     np = _numpy()
     np.savez(Path(directory) / TASK_CASE_VALUES,
@@ -906,10 +906,17 @@ def compile_stage(options, stdout):
     out.mkdir(parents=True, exist_ok=True)
     executable.export_library(str(out / 'kernel.so'))
     (out / 'kernel.json').write_text(json.dumps({'entry': entry, 'parameters': params}))
-    if options.task_case:
-        os.write(2, f'{STAGE_NOTE}the kernel was compiled and the task case was being made\n'.encode())
-        keep_task_case(out, params, open_task_case(options, entry, params)[1])
     print(f'compiled {entry}', file=stdout)
+    return 0
+
+
+def case_stage(options):
+    """The task case's values for the compiled kernel in COMPILED, kept in OUT: a process of its own, so that
+    our work never counts toward the compile's limits."""
+    entry, params = compiled_signature(options)
+    out = Path(options.out)
+    out.mkdir(parents=True, exist_ok=True)
+    keep_task_case(out, params, open_task_case(options, entry, params)[1])
     return 0
 
 
@@ -1528,7 +1535,7 @@ def command_line():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--ctas')
     # Set only by the controller's GPU request.
-    parser.add_argument('--stage', choices=['compile', 'run', 'compare', 'canary'], help=argparse.SUPPRESS)
+    parser.add_argument('--stage', choices=['compile', 'case', 'run', 'compare', 'canary'], help=argparse.SUPPRESS)
     parser.add_argument('--wait-go', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--out', help=argparse.SUPPRESS)
     parser.add_argument('--compiled', help=argparse.SUPPRESS)
@@ -1555,6 +1562,8 @@ def main(argv=None, stdout=None):
     try:
         if options.stage == 'compile':
             return compile_stage(options, stdout)
+        if options.stage == 'case':
+            return case_stage(options)
         if options.stage == 'canary':
             return canary_stage(stdout)
         if options.stage is None and not options.cpu:
