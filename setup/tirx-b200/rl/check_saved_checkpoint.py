@@ -2,11 +2,11 @@
 
 One rank per trainer GPU, after the run's own processes have stopped (cluster_one_step_pithtrain.sh,
 TIRX_VERIFY_CHECKPOINT=1). The model, the optimizer and the scheduler are built as the trainer builds them
-(pithtrain_config.make_cfg) and filled by PithTrain's load_checkpoint, the loader a resumed run uses. Then:
+(pithtrain_config.make_cfg) and filled by pithtrain_utils/checkpoint.py, the loader a resumed run uses. Then:
   - every weight is finite, and none stayed as it was before the load (NaN);
   - no weight moved from step 0 by more than the run's Adam updates can move it, so none is another weight's data;
   - some weights did move, unless every update was skipped;
-  - every optimizer state counts the run's updates, and its moments are finite.
+  - every optimizer state counts the run's updates, its moments are finite, and the schedule is at the saved step.
 usage: torchrun ... check_saved_checkpoint.py --checkpoint <root> --step0 <root> --driver-result <json> --output <json>
 """
 import argparse
@@ -44,10 +44,11 @@ def main():
     import torch.distributed as dist
     from torch.distributed.tensor import DTensor
     from pithtrain.contexts import distributed, training, logging as pith_logging
-    from pithtrain.modules.checkpoint import find_checkpoint, load_checkpoint
+    from pithtrain.modules.checkpoint import find_checkpoint
     from pithtrain.modules.distributed import setup_distributed
     from pithtrain.modules.training import setup_training
     from examples.tirx_agent.pithtrain_config import make_cfg
+    from slime.backends.pithtrain_utils.checkpoint import load_checkpoint
 
     logging.basicConfig(level=logging.INFO)
     pith_logging.stdout = logging.getLogger('verify-checkpoint')
@@ -87,7 +88,7 @@ def main():
         problems += [f'{name}: {problem}' for problem in found]
         largest, moved, values = max(largest, move), moved + count, values + local(parameter).numel()
     states = 0
-    for optimizer in training.optimizers if updates else ():
+    for optimizer in training.optimizers:
         for parameter in (p for group in optimizer.param_groups for p in group['params']):
             state = optimizer.state.get(parameter)
             if not state:
@@ -98,6 +99,8 @@ def main():
                 problems.append(f'an optimizer state is at step {int(state["step"])}, not {updates}')
             if not all(torch.isfinite(local(state[key])).all() for key in ('exp_avg', 'exp_avg_sq')):
                 problems.append('an optimizer moment is not finite')
+    problems += [f'a schedule is at step {scheduler.last_epoch}, not {step}'
+                 for scheduler in training.schedulers if scheduler.last_epoch != step]
     gathered = [None] * dist.get_world_size()
     dist.all_gather_object(gathered, {'problems': problems[:20], 'problem_count': len(problems), 'largest_move': largest,
                                       'moved': moved, 'values': values, 'optimizer_states': states})
@@ -110,8 +113,7 @@ def main():
                   'elapsed_seconds': round(time.monotonic() - started, 1), 'ranks': gathered}
         args.output.write_text(json.dumps(report, indent=2))
         print('Checkpoint check:', json.dumps(report), flush=True)
-    dist.barrier()
-    dist.destroy_process_group()
+    dist.barrier()  # setup_distributed destroys the process group at exit
     if failed:
         sys.exit(1)
 

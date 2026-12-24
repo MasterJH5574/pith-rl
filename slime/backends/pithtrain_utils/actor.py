@@ -23,7 +23,7 @@ import torch
 import torch.distributed as dist
 from pithtrain.contexts import distributed, training
 from pithtrain.kernels import tune_kernels
-from pithtrain.modules.checkpoint import find_checkpoint, load_checkpoint, save_checkpoint
+from pithtrain.modules.checkpoint import find_checkpoint
 from pithtrain.modules.distributed import setup_device_mesh, setup_torch_runtime
 from pithtrain.modules.fp8_param_gather import precompute_fp8_param_scales
 from pithtrain.modules.logging import setup_logging
@@ -53,6 +53,7 @@ from .loss import (
     make_policy_objective,
     make_sft_objective,
 )
+from .checkpoint import load_checkpoint, save_checkpoint
 from .checkpoint_validation import validate_load, validate_start_id
 from .routing_replay import RoutingReplay
 from .step import run_microbatches, skips_weight_init
