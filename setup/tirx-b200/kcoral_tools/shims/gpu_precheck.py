@@ -44,8 +44,10 @@ RUN_KERNEL_SECONDS = 90
 RUN_KERNEL_IN_SCRIPT = ('{tool}: the GPU machine has no /workspace. {tool} runs ' + RUN_KERNEL + ' there only as the command '
                         f'after the options itself (python {RUN_KERNEL} FILE ...), not from a script.')
 SHELL = re.compile(r'(/usr)?(/bin/)?(ba|da)?sh')
-# Commands of a shell script that make no directory and measure nothing (check_shell).
-SHELL_PLAIN = {'set', 'export', 'cd', 'echo', 'date', 'pwd', 'true', ':', 'ls', 'tail', 'head', 'grep', 'exit'}
+# Commands of a shell script that make no directory and print nothing of their own (check_shell), and those that only
+# pass on what they are piped.
+SHELL_PLAIN = {'set', 'export', 'cd', 'echo', 'true', ':', 'exit'}
+SHELL_FILTERS = {'tail', 'head', 'grep'}
 LAUNCH_SKIP = ('--launch-skip', '--launch-skip-before-match', '-s')
 ONE_LAUNCH = ('{given} skips every launch: run_kernel.py without --bench launches the kernel once, so ncu would '
               'profile nothing.')
@@ -330,16 +332,17 @@ def check_python(argv, gpu, *, local, cwd, env, launcher):
 
 
 def _shell_commands(text):
-    """The simple commands (word lists) of a shell text, its redirections left out; _Undecided at anything else."""
-    if '`' in text:
+    """(words, whether it is piped into) of each simple command of a shell text, its redirections left out; _Undecided at
+    anything else."""
+    if '`' in text or '$(' in text:  # also in double quotes, where bash runs it
         raise _Undecided()
     lines = [line for line in text.replace('\\\n', ' ').split('\n') if not line.lstrip().startswith('#')]
     lexer = shlex.shlex(' ; '.join(lines), posix=True, punctuation_chars='();<>|&')
     lexer.whitespace_split, lexer.commenters = True, ''
-    commands, target = [[]], False
+    commands, target = [([], False)], False
     for word in lexer:  # ValueError at an open quote: undecided, as any error here
         if set(word) <= set(';|&'):
-            commands.append([])
+            commands.append(([], word in ('|', '|&')))
         elif set(word) <= set('();<>|&'):
             if not re.fullmatch(r'>>?&?|&>>?', word):
                 raise _Undecided()
@@ -347,8 +350,8 @@ def _shell_commands(text):
         elif target:
             target = False
         else:
-            commands[-1].append(word)
-    return [command for command in commands if command]
+            commands[-1][0].append(word)
+    return [command for command in commands if command[0]]
 
 
 def check_shell(argv, gpu):
@@ -361,7 +364,7 @@ def check_shell(argv, gpu):
         return
     if re.fullmatch(r'-[eluvx]*c', argv[i]):
         text = argv[i + 1]
-    elif argv[i].startswith('-'):
+    elif argv[i].startswith(('-', '+')):  # another option of the shell
         return
     else:
         found = gpu.where(argv[i])
@@ -374,12 +377,14 @@ def check_shell(argv, gpu):
             return
         text = gpu.files[relative].decode()
     missing = None
-    for words in _shell_commands(text):
+    for words, piped in _shell_commands(text):
         while words and (re.fullmatch(r'[A-Za-z_]\w*=.*', words[0], re.S) or words[0] in ('exec', 'env', 'time')):
             words = words[1:]
         if len(words) > 2 and words[0] == 'timeout' and re.fullmatch(r'\d+[smh]?', words[1]):
             words = words[2:]
-        if not words or words[0] in SHELL_PLAIN:
+        if words and words[0] == 'echo' and '$' in ' '.join(words):
+            return  # prints something of the GPU machine
+        if not words or words[0] in SHELL_PLAIN or piped and words[0] in SHELL_FILTERS:
             continue
         chosen = python_target(words[1:]) if PYTHON.fullmatch(words[0]) else None
         if chosen is None or chosen[0] != 'script' or '$' in chosen[1] or not chosen[1].startswith('/workspace/'):

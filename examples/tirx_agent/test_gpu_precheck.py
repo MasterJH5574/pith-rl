@@ -349,10 +349,15 @@ class ShimPrecheckTest(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn(f"python: can't open file '{run_kernel}': [Errno 2] No such file or directory\n{in_script}\n", output)
         self.refused('kcoral_ncu', *ncu, '-c', f'python {run_kernel} kernel.py')
+        for option in ('+e', '+x', '-o', '--norc'):  # not a script's name
+            self.assertEqual(self.ws.prepare('kcoral_ncu', *ncu, option, 'run.sh')[0], 0, option)
         # Whatever else the script does may be worth the run, or make the file.
         for text in ('python run.py\n', f'python {run_kernel} k.py || python kernel.py\n', f'mkdir -p /workspace; python {run_kernel}\n',
                      f'if true; then python {run_kernel}; fi\n', f'python "$R"\npython {run_kernel}\n', f'echo $(python {run_kernel})\n',
-                     f'python {run_kernel} "open\n', 'echo hi\n'):
+                     f'python {run_kernel} "open\n', 'echo hi\n', f'echo "$(python run.py)"; python {run_kernel}\n',
+                     f'X="$(python run.py)"; python {run_kernel}\n', f'echo "`python run.py`"; python {run_kernel}\n',
+                     f'ls -l /opt; python {run_kernel}\n', f'grep model /proc/cpuinfo; python {run_kernel}\n',
+                     f'echo $PATH; python {run_kernel}\n'):
             self.ws.write('run.sh', text)
             with self.subTest(text=text):
                 self.assertEqual(self.ws.prepare('kcoral_ncu', *ncu, 'run.sh')[0], 0)

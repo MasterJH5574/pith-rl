@@ -135,24 +135,55 @@ CHECK_UNFINISHED = ' {tool} did not finish: {stage} when the command was stopped
 CHECK_LINE = re.compile(r'(\w+)(?:: (loading the kernel)$|: .*\brunning (\w+)(?: \((\d+) of \d+\).*)?$| (?:finished|did not finish): )')
 
 
-def unfinished_check(output):
-    """CHECK_UNFINISHED for the check that the progress lines in `output` (harness_check.Progress) leave open, else ''.
-    With more than one check of a tool open at once, the lines do not tell which one is where: ''."""
-    open_checks = {}
+def ends_with_check(command):
+    """Whether the last thing a command runs is one of the own checks, at most piped into a filter. Read from its last
+    line alone; False when that is not plain."""
+    lines = command.replace('\\\n', ' ').rstrip().split('\n')
+    if '`' in lines[-1] or '$(' in lines[-1]:
+        return False
+    lexer = shlex.shlex(lines[-1], posix=True, punctuation_chars='();<>|&')
+    lexer.whitespace_split, lexer.commenters = True, ''
+    pipeline = [[]]
+    try:
+        for word in lexer:
+            if not set(word) <= set('();<>|&'):
+                pipeline[-1].append(word)
+            elif word in (';', '&', '&&', '||'):
+                pipeline = [[]]
+            elif word in ('|', '|&'):
+                pipeline.append([])
+            elif set(word) & set('();<') or '|' in word:
+                return False
+    except ValueError:
+        return False
+    first = ' '.join(pipeline[0])
+    return (re.match(r'(timeout (-\S+ )*\S+ )?(\S*/)?python3? (-[uBI]+ )*(\S*/)?harness_check\.py ', first) is not None
+            and all(words and words[0] in ('tail', 'head', 'grep', 'cat', 'tee') for words in pipeline[1:]))
+
+
+def unfinished_check(command, output):
+    """CHECK_UNFINISHED for the own check that was running when `command` was stopped, else ''. Said only when that is
+    certain: the command ends with a check, each check it names has begun once, and the progress lines
+    (harness_check.Progress) leave one open. An earlier check that left no closing line then makes two, and says nothing."""
+    if not ends_with_check(command):
+        return ''
+    open_checks, begun = {}, 0
     for line in str(output or '').splitlines():
         found = CHECK_LINE.match(line)
         if found is None:
             continue
         tool, loading, running, number = found.groups()
         if loading or number == '1':
+            begun += 1
             open_checks.setdefault(tool, []).append('the kernel was still loading' if loading else f'{running} was running')
         elif running and open_checks.get(tool):
             open_checks[tool][-1] = f'{running} was running'
         elif not running and open_checks.get(tool):
             open_checks[tool].pop()
-    if any(len(stages) > 1 for stages in open_checks.values()):
+    left = [(tool, stage) for tool, stages in open_checks.items() for stage in stages]
+    if len(left) != 1 or begun != command.count('harness_check.py'):
         return ''
-    return ''.join(CHECK_UNFINISHED.format(tool=tool, stage=stages[0]) for tool, stages in open_checks.items() if stages)
+    return CHECK_UNFINISHED.format(tool=left[0][0], stage=left[0][1])
 
 
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
@@ -1905,7 +1936,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # kill at that limit is never counted as a CPU-time or memory kill.
                     notes.append((TIMEOUT_NOTE_LIMIT.format(limit=limit) if limit else TIMEOUT_NOTE)
                                  + (TIMEOUT_NOTE_GPU_TOOLS if getattr(environment, 'gpu_tools', False) is True else '')
-                                 + unfinished_check(observation.get('output')))
+                                 + unfinished_check(parameters['command'], observation.get('output')))
                 elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
                                     else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
                                                         cpu_limit)):
