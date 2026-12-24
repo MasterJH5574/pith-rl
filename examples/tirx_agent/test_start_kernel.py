@@ -19,16 +19,17 @@ from .test_kernel_stub import Sandbox
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / 'setup/tirx-b200/rl/data/t180-c131072-start'
 PROBE = {'fp8_blockwise_gemm', 'grouped_fp8_gemm', 'gqa_causal_prefill', 'gemm_swiglu'}
-# Tasks with one start: the only correct kernel of their 20 from-scratch episodes.
+# Slow starts: the only correct kernel of the task's first 20 from-scratch episodes.
 LOW_PRECISION = {'mxfp8_gemm': 'mxfp8_gemm__start_slow_9dcae04b', 'nvfp4_gemm': 'nvfp4_gemm__start_slow_ec7070e1'}
 # Tasks with a slow and a median start, two different designs, and those that also have a best one: only
 # where the library reaches a clearly shorter time than the fastest rollout kernel.
 SLOW_MEDIAN = {'gqa_varlen_prefill', 'gemm_mlp', 'gqa_prefill_d256', 'gqa_window_attention', 'gdn_decode', 'gdn_verify',
-               'kda_decode'}
+               'kda_decode', 'mxfp8_gemm', 'nvfp4_gemm'}
 WITH_BEST = {'gqa_prefill_d256', 'gqa_window_attention', 'gdn_verify'}
 # Tasks with one start too, less far from the reference (LOW_PRECISION's are over 5x): the least start / reference time.
 ONE_START = {'top_k_top_p': ('top_k_top_p__start_slow_22103e2e', 2.5),
-             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5)}
+             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5),
+             'gdn_prefill': ('gdn_prefill__start_slow_f7006360', 1.15)}
 # The exact model-facing prompt of one variant at the v12q long-context budget.
 FP8_MEDIAN_PROMPT = """\
 Implement a dense FP8 GEMM with blockwise scales (DeepGEMM style) on B200 (sm_100a),
@@ -56,7 +57,7 @@ Budget: 180 turns, 131072 context tokens.
 
 class VariantRegistrationTests(unittest.TestCase):
     def test_probe_set_is_three_rungs_of_four_tasks_and_one_control(self):
-        others = {*LOW_PRECISION, *SLOW_MEDIAN, *ONE_START}
+        others = {*SLOW_MEDIAN, *ONE_START}
         variants = {k: v for k, v in start_kernel.variants().items() if v.task not in others}
         self.assertEqual(len(variants), 13)
         self.assertEqual({v.task for v in variants.values()}, PROBE)
@@ -72,9 +73,9 @@ class VariantRegistrationTests(unittest.TestCase):
                 self.assertGreater(latency['slow'], 1.5 * latency['median'])
                 self.assertGreater(latency['median'], latency.get('best', 0))
 
-    def test_low_precision_tasks_start_from_their_one_rollout_kernel(self):
+    def test_low_precision_tasks_have_a_slow_start_from_a_rollout(self):
         variants = start_kernel.variants()
-        self.assertEqual({v.task: v.id for v in variants.values() if v.task not in {*PROBE, *SLOW_MEDIAN, *ONE_START}},
+        self.assertEqual({v.task: v.id for v in variants.values() if v.task in LOW_PRECISION and v.rung == 'slow'},
                          LOW_PRECISION)
         for task, variant_id in LOW_PRECISION.items():
             with self.subTest(task=task):
@@ -91,7 +92,7 @@ class VariantRegistrationTests(unittest.TestCase):
                              'graded', 'verified', 'weka', '/mnt', '/home', '/opt', 'http'):
                     self.assertNotIn(word, variant.source.lower())
 
-    def test_the_two_new_tasks_start_from_one_rollout_kernel(self):
+    def test_tasks_with_one_start_begin_from_a_rollout_kernel(self):
         for task, (variant_id, factor) in ONE_START.items():
             with self.subTest(task=task):
                 [variant] = [v for v in start_kernel.variants().values() if v.task == task]

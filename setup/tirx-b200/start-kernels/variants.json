@@ -272,6 +272,30 @@
       "latency_ms": 0.3898395,
       "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
       "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
+    },
+    "gdn_prefill__start_slow_f7006360": {
+      "task": "gdn_prefill",
+      "rung": "slow",
+      "sha256": "f700636049960fb1a7e0a4adb73ee42732921498412c9265ddbf638ed315d101",
+      "latency_ms": 3.6034185,
+      "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
+    },
+    "mxfp8_gemm__start_median_20fb501e": {
+      "task": "mxfp8_gemm",
+      "rung": "median",
+      "sha256": "20fb501e79d654dca864003416903e4f442eba79793653f068f8d99035cda31b",
+      "latency_ms": 0.049535499999999996,
+      "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
+    },
+    "nvfp4_gemm__start_median_56fad4bc": {
+      "task": "nvfp4_gemm",
+      "rung": "median",
+      "sha256": "56fad4bca1ee14dda142a931d5cee097eec01a4a3b1682acdd229513fa5b7156",
+      "latency_ms": 0.264,
+      "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
     }
   }
 }

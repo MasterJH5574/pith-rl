@@ -89,6 +89,9 @@ The math is the tirx-harness evolve GDN prefill task's (FlashInfer chunk_gated_d
 q/k normalization), at 3 sequences of 1000, 2048 and 1048 tokens (TT = 4096), 16 heads, d 128.
 Inputs are BF16 q/k/v/a/b, FP32 A_log/dt_bias, int32 CU_SEQLENS and FP32 S0 [3,16,128,128]. OUT is
 one byte buffer: BF16 outputs [4096,16,128], then FP32 final states.
+Its starting kernel, `gdn_prefill__start_slow_f7006360`, is from its first 20 episodes on v2: 3603.4 µs, 1.17x the reference,
+one CTA per sequence and head. Of the other four kernels that passed the GPU there, three have a
+real race on the shared rows and one failed a later re-check.
 
 Tolerance: 2^-6 x a forward bound on row 2-norms that relies on the contraction of each token's map
 for beta |k|^2 <= 2 (every case keeps it), + half a BF16 ULP on outputs. Measured against it:
@@ -288,6 +291,9 @@ Controls: tcgen05 with hardware block scaling (mxf8f6f4 scale_vec::1X; mxf4nvf4 
 MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD EPYC Genoa rather than a GPU
 node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
 Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
+Starting kernels: `mxfp8_gemm__start_slow_9dcae04b` (465.1 µs, 12.5x the reference) and
+`mxfp8_gemm__start_median_20fb501e` (49.5 µs, 1.33x); `nvfp4_gemm__start_slow_ec7070e1` (412.6 µs, 7.1x) and
+`nvfp4_gemm__start_median_56fad4bc` (264.0 µs, 4.6x), a faster version that an episode made of the slow one.
 
 Variable-length GQA prefill (`gqa_varlen_prefill`, `gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1`,
 active December 24): causal prefill over 7 sequences packed in 2048 rows, 32 / 8 heads, d 128, BF16,
