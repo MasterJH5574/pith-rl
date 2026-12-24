@@ -1580,6 +1580,50 @@ class DeviceInitTest(unittest.TestCase):
         self.assertEqual(runner.device_failure(1, failed)[0], None)
         self.assertEqual(runner.device_failure(88, b'no check line\n'), (None, b'no check line\n'))
 
+    def started(self, code, seconds=20, tool='run_kernel'):
+        """remote_runner._start of a process that runs `code`, with wait_for_go of the real launcher at hand."""
+        import subprocess
+        import sys
+        from unittest import mock
+        runner = _module('remote_runner')
+        prepared = runner._Prepared()
+        self.addCleanup(prepared.close)
+        head = f'import sys, time; sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / 'setup/tirx-b200')!r}); from tool_launcher import wait_for_go\n'
+        prepared.proc = subprocess.Popen([sys.executable, '-B', '-c', head + code], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with mock.patch.object(runner, 'READY_SECONDS', seconds):
+            runner._start(prepared, time.monotonic(), tool, 'the kernel was launched')
+        return prepared
+
+    def test_what_an_expression_prints_does_not_hide_that_the_run_is_ready(self):
+        launcher, runner = _module('tool_launcher'), _module('remote_runner')
+        self.assertEqual((launcher.READY, launcher.PREPARING), (runner.READY, runner.PREPARING))
+        go = 'sys.exit(wait_for_go(()))'
+        for printed, kept in (('', b''), ('print("a"); print("ready {}")\n', b'a\nready {}\n'),
+                              ('print("no newline", end="")\n', b'no newline\n'),
+                              ('print("tirx-ready {x}")\n', b'tirx-ready {x}\n'),
+                              ('print("x" * 300000)\n', b'x' * 300000 + b'\n')):
+            with self.subTest(printed=printed):
+                prepared = self.started(printed + go)
+                self.assertIsNone(prepared.result)
+                self.assertEqual(prepared.ready['failed'], {})
+                self.assertEqual(prepared.stdout, kept)
+                prepared.proc.communicate()  # the request ended: no go
+                self.assertEqual(prepared.proc.returncode, launcher.NOT_READY)
+
+    def test_a_run_that_was_never_ready_does_not_end_as_a_success(self):
+        note = 'run_kernel: the run ended before the kernel was launched\n'
+        result = self.started('print("mine", end=""); sys.exit(0)').result
+        self.assertEqual((result['exit_code'], result['stdout'], result['timed_out']), (1, 'mine\n' + note, False))
+        result = self.started('print("run_kernel: refused"); sys.exit(2)').result
+        self.assertEqual((result['exit_code'], result['stdout']), (2, 'run_kernel: refused\n'))
+        # Out of time in the model's expression, and in our own imports, which is no run of the model's.
+        result = self.started('print("mine", flush=True); time.sleep(60)', seconds=2).result
+        self.assertEqual((result['exit_code'], result['stdout']),
+                         (1, 'mine\nrun_kernel: stopped at its time limit before the kernel was launched\n'))
+        result = self.started('print("tirx-preparing", flush=True); time.sleep(60)', seconds=2).result
+        self.assertEqual((result['step'], result['error']), ('unavailable', 'the run was not ready in time'))
+
     def test_run_user_ends_a_device_failure_before_any_gpu_work(self):
         from unittest import mock
         runner = _module('remote_runner')

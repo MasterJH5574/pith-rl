@@ -2,7 +2,7 @@
 
 remote_runner.prepare_python starts it during a cpu_only run, as remote_executor.prepare_measure
 starts measure_launcher.py: it imports the common runtime (NumPy, Torch, TVM) without touching the
-GPU, prints `ready` and waits. On `go`, sent under the GPU lease, it runs the request's Python
+GPU, prints its ready line and waits. On `go`, sent under the GPU lease, it runs the request's Python
 arguments as `python ARGS...` would: a script, `-c CODE` or `-m MODULE`, with their arguments.
 Arguments with an interpreter option it does not handle are run by a new interpreter instead
 (without the head start). Nothing here may touch the GPU before `go`; tvm_ffi's Torch bridge would
@@ -23,6 +23,9 @@ import time
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
            'tirx_kernels', 'tirx_kernels.tirx_lite')
 DEFER_BRIDGE = 'TVM_FFI_DISABLE_TORCH_C_DLPACK'
+# Its lines before go: when its imports begin (what precedes them can be an expression of the model's, run_kernel.py) and
+# when it is ready. Marked, so that no output of that code is taken for them (remote_runner._until_ready).
+PREPARING, READY = 'tirx-preparing', 'tirx-ready'
 GO_TIMEOUT = 7200
 NOT_READY, TIMED_OUT = 75, 124
 DEVICE_LINE = 'tirx-device-check'
@@ -114,8 +117,8 @@ def install_prepared(path):
 
 def wait_for_go(preload=PRELOAD):
     """Import `preload` without touching the GPU, print `ready`, block until `go` on stdin.
-    Returns None on go with a working device, else the exit code to leave with (0 when the request
-    ended before go, DEVICE_FAILED when the device did not initialise)."""
+    Returns None on go with a working device, else the exit code to leave with, never 0: nothing ran
+    (NOT_READY when the request ended before go, DEVICE_FAILED when the device did not initialise)."""
     import importlib
     import json
     import select
@@ -123,7 +126,7 @@ def wait_for_go(preload=PRELOAD):
     deferred = DEFER_BRIDGE not in os.environ
     if deferred:
         os.environ[DEFER_BRIDGE] = '1'
-    sys.stdout.flush()
+    print(PREPARING, flush=True)
     saved = os.dup(1)
     os.dup2(2, 1)
     failed = {}
@@ -148,14 +151,14 @@ def wait_for_go(preload=PRELOAD):
     if touched:
         print('launcher: the GPU was touched before go: ' + repr(touched), file=sys.stderr)
         return NOT_READY
-    print('ready ' + json.dumps({'import_seconds': round(time.monotonic() - started, 3), 'failed': failed}),
+    print(READY + ' ' + json.dumps({'import_seconds': round(time.monotonic() - started, 3), 'failed': failed}),
           flush=True)
     readable, _, _ = select.select([sys.stdin], [], [], GO_TIMEOUT)
     line = sys.stdin.readline() if readable else None
     if line is None:
         return TIMED_OUT
     if line.strip() != 'go':
-        return 0  # EOF: the request ended before its GPU step
+        return NOT_READY  # EOF: the request ended before its GPU step
     mark('go')
     code = checked_device()
     if code is not None:

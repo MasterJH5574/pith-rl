@@ -204,7 +204,7 @@ class RunnerTest(unittest.TestCase):
 
         def command(trusted, files, args, **options):
             commands.append(options)
-            return box, [sys.executable, '-c', 'print("ready {}", flush=True); input(); print("ran")'], dict(os.environ)
+            return box, [sys.executable, '-c', 'print("tirx-ready {}", flush=True); input(); print("ran")'], dict(os.environ)
 
         def launched(trusted, files, args, **options):
             launches.append(options)
