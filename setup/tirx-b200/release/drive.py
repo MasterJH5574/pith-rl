@@ -36,6 +36,11 @@ def need(r):
     return r['cpus'] + lanes * r['gate'][0], r['mem'] + lanes * gate, lanes
 
 
+def ended(number, _):
+    say('driver ended by signal', number, '- its steps may still run'); os._exit(1)
+
+
+signal.signal(signal.SIGTERM, ended)
 nodes, running, tried, failed = [Node(t) for t in a.on], [], set(), []
 rows = [r for r in plan() if r['phase'] == a.phase and re.search(a.only, r['name']) and r['tier'] <= a.tier]
 bad = [r['name'] for r in rows if r['state'] == 'failed' and r['name'] not in a.retry]
