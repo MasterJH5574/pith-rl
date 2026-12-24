@@ -2,7 +2,7 @@
 Runs what core.py's plan says is missing, as Slurm steps (part.sh) of allocations that are given, on the login node: it only starts steps and waits.
 Independent checks run side by side as far as the CPUs and memory given for each node allow, the sandboxes a check starts included. The checks of a lower
 tier come first, and a failure there ends the run before the longer ones start, unless --keep-going. --first puts the checks that match before all others, in the order given.
---until (UTC): no check starts that is not expected to end in time, but for those that go on where they stopped; what still runs then is ended, and the results are copied. FOLDER/stop does the same at once.
+--until (UTC): no check starts that is not expected to end in time, but for those that go on where they stopped; what still runs then is ended, and the results are copied. Removing FOLDER/go does the same at once: a full disk refuses a new file, but not that.
 A stopped run is started again with the same command: what has passed stays. A check that failed is not repeated by itself: --retry NAME runs it once more, and the verdict says so.
 Judge checks run only with --phase judge. The shared disk may refuse writes: the log is kept here too, and results stay on their node until collect.py has copied them."""
 import argparse, json, os, re, shlex, signal, subprocess, sys, tempfile, time, traceback
@@ -106,7 +106,7 @@ def run(nodes, running):
     for n in nodes if todo else []:
         if not put(runs / f'{n.run}.started.json', json.dumps({'run': n.run, 'node': n.name, 'job': n.job, 'at': time.time(), 'commit': Path(SPOOL).name, 'checks': {r['name']: r['key'] for r in todo}}).encode()): say('NOT STARTED: the shared disk refuses the record of this run'); return ['the record of this run']
     while todo and not stop and not halt or running:
-        if not stop and (logs / 'stop').exists(): stop = f'stopped by {logs}/stop'  # written by whoever stops the run, on any login node
+        if not stop and not (logs / 'go').exists(): stop = f'stopped: {logs}/go is gone'  # removed by whoever stops the run, on any login node
         if not stop and until and time.time() > until - COPY - END: stop = f'the time given ends at {a.until}Z'
         if stop and running:
             say(stop); finish_steps([(node, step, log_of(r)) for r, node, step, _ in running])

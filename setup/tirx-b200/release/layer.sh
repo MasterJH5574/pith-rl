@@ -9,7 +9,6 @@ layer_folder() {  # IMAGE: the folder of this allocation, image and way of build
 source "$1"; cd "$(readlink -f "$2")" || exit 1
 read -r image path < <("$PYTHON" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["image_sha256"], s["image_path"])' "$SITE")
 O=$(layer_folder "$image")
-if [[ ${3:-} == clean ]]; then drop_own "$O"; ls -d /tmp/pith-rl-tirx-rootfs-$UID-$SLURM_JOB_ID 2>/dev/null; exit 0; fi
 spool=/tmp/pith-rl-relcheck-spool-$(cut -c1-12 .source-commit)
 into() { "$PYTHON" setup/tirx-b200/release/collect.py "$1" "$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["results"])' "$SITE")" && drop_own "$1"; }
 quiet() {  # no check of any run is on this node; a step that just ended may be listed for some seconds
@@ -32,6 +31,7 @@ sweep() {  # what a check left that was killed before it could clean up (part.sh
     for w in "$d/state" "$d/out"; do timeout 60 python3 setup/tirx-b200/rl/cancel_sandbox_steps.py --job "$SLURM_JOB_ID" --state-root "$w" > /dev/null; done
     drop_own "$d"; echo "cleaned up after killed step $s"
   done; }
+if [[ ${3:-} == clean ]]; then quiet || exit 1; sweep; drop_own "$O"; ls -d /tmp/pith-rl-tirx-rootfs-$UID-$SLURM_JOB_ID 2>/dev/null; exit 0; fi
 if [[ ${3:-} == collect ]]; then sweep; [[ -d $spool ]] || { echo "the results' folder $spool is gone"; exit 1; }; collect; exit; fi
 exec 8> "$O.lock"; flock 8
 sweep

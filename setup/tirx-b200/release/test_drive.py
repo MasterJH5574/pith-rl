@@ -38,7 +38,7 @@ class Drive(unittest.TestCase):
         self.commit = os.urandom(6).hex(); (self.tree / '.source-commit').write_text(self.commit + '0' * 28 + '\n'); (own / 'core.py').write_text(CORE); (own / 'part.sh').write_text(PART)
         (r / 'site.json').write_text(json.dumps({'results': str(r / 'results')})); (r / 'act').write_text('')
         # layer.sh as it is, but for the image, which is there already
-        text = (own / 'layer.sh').read_text(); at = text.index('drop_own "$O"; make_own "$O"'); start = text.index('read -r image path'); end = text.index('if [[ ${3:-} == clean')
+        text = (own / 'layer.sh').read_text(); at = text.index('drop_own "$O"; make_own "$O"'); start = text.index('read -r image path'); end = text.index('spool=/tmp/')
         (own / 'layer.sh').write_text(text[:start] + f'O={r}/layer\n' + text[end:at].replace('/tmp/pith-rl', f'{r}/tmp/pith-rl').replace('sleep 5', 'sleep .1') + 'echo made\n'); (own / 'drive.py').write_text((HERE / 'drive.py').read_text().replace("'/tmp/pith-rl-relcheck-spool-'", f"'{r}/tmp/pith-rl-relcheck-spool-'").replace('COPY, END = 5 * 60, 3 * 60', 'COPY, END = 5, 5').replace('time.sleep(5)', 'time.sleep(.2)').replace('time.sleep(30)', 'time.sleep(.1)'))
         (own / 'collect.py').write_text((HERE / 'collect.py').read_text().replace("tries=int(os.environ.get('COLLECT_TRIES', 8))", 'tries=2, wait=.1'))
         (r / 'site.sh').write_text(f'SITE={r}/site.json; PYTHON={sys.executable}\nmake_own() {{ mkdir "$1" && touch "$1/OWNER"; }}\ndrop_own() {{ [[ ! -d $1 ]] || rm -r "$1"; }}\n'); (r / 'bin/srun').write_text(SRUN); (r / 'bin/srun').chmod(0o755)
@@ -57,7 +57,7 @@ class Drive(unittest.TestCase):
 
     def logs(self):
         """A folder for each run, as release.sh makes; logs/ itself is the newest."""
-        n = len(list(self.root.glob('run-*'))); new = self.root / f'run-{n}'; new.mkdir(); link = self.root / 'logs'; link.unlink(missing_ok=True); link.symlink_to(new); new.chmod(self.logs_mode); return new
+        n = len(list(self.root.glob('run-*'))); new = self.root / f'run-{n}'; new.mkdir(); (new / 'go').touch(); link = self.root / 'logs'; link.unlink(missing_ok=True); link.symlink_to(new); new.chmod(self.logs_mode); return new
 
     def open_runs(self): return [p for p in (self.root / 'results/_runs').glob('*.started.json') if not p.with_name(p.name.replace('started', 'collected')).is_file()]
 
@@ -82,11 +82,11 @@ class Drive(unittest.TestCase):
         self.rows({'name': 'quick'}, {'name': 'long', 'resumes': True, 'minutes': 60}, {'name': 'no-time', 'minutes': 90}); (self.root / 'act').write_text('[[ $1 == quick ]] || sleep 300\n')
         until = datetime.now(timezone.utc) + timedelta(minutes=11); until += timedelta(minutes=until.second > 45)
 
-        def stop(p): time.sleep(6); (self.root / 'logs/stop').touch()
+        def stop(p): time.sleep(6); (self.root / 'logs/go').unlink()
         code, log = self.drive('--until', until.strftime('%H:%M'), during=stop)
         assert code == 1 and self.there() == ['quick'] and 'cut     long' in log and '2 not run to the end: long no-time' in log.replace('no-time long', 'long no-time') and (self.root / 'results/long/k/kept').is_file() and (self.root / 'tmp/cleaned-long').is_file(), log
         assert not self.spool.exists() and ' end: ' in log
-        (self.root / 'logs/stop').unlink(); (self.root / 'act').write_text(''); code, log = self.drive(); assert code == 0 and '2 to run' in log and self.there() == ['long', 'no-time', 'quick'], log
+        (self.root / 'act').write_text(''); code, log = self.drive(); assert code == 0 and '2 to run' in log and self.there() == ['long', 'no-time', 'quick'], log
 
     def test_the_time_given_ends(self):
         self.rows({'name': 'long', 'resumes': True}); (self.root / 'act').write_text('sleep 300\n'); drive = self.tree / 'setup/tirx-b200/release/drive.py'
