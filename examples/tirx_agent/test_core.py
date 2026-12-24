@@ -1870,6 +1870,35 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                          "command does not extend this limit. Time the GPU tools in /workspace/.tirx spend waiting "
                          "for or running on the GPU does not count toward this limit.")
 
+    def test_a_stopped_check_is_named_with_its_unfinished_step(self):
+        from .core import unfinished_check
+        first = 'probe: running dump (1 of 4); finished steps are saved in /workspace/probe-report.json\nprobe: the kernel is loaded\n'
+        race = 'probe: dump passed; running synccheck (2 of 4)\nprobe: synccheck passed; running racecheck (3 of 4)\n'
+        ended = ('probe did not finish: it was stopped by SIGTERM (what `timeout` sends) while racecheck was running; result in '
+                 '/workspace/probe-report.json\n')
+        said = ' probe did not finish: racecheck was running when the command was stopped.'
+        for output, note in ((first + race, said), (first + race + ended + first + race, said), (first + race + ended, ''),
+                             (first, said.replace('racecheck', 'dump')), (first + race + first, ''), ('', ''), (None, ''),
+                             (first + race + 'probe finished: passed; result in /workspace/probe-report.json\n', ''),
+                             ('racecheck: loading the kernel\n', ' racecheck did not finish: the kernel was still loading when the '
+                              'command was stopped.'),
+                             ('racecheck: loading the kernel\nracecheck: the kernel is loaded; running racecheck\n',
+                              ' racecheck did not finish: racecheck was running when the command was stopped.'),
+                             ('a probe is running racecheck\n', '')):
+            with self.subTest(output=output):
+                self.assertEqual(unfinished_check(output), note)
+
+    async def test_timeout_note_names_the_check_that_was_running(self):
+        class TimedOutEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {'exit_code': -9, 'timed_out': True, 'truncated': False,
+                        'output': 'probe: running dump (1 of 4); finished steps are saved in /workspace/probe-report.json\n'}
+        actions = ['{"name":"run_command","arguments":{"command":"probe"}}', '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=TimedOutEnvironment())
+        self.assertTrue(result.metadata['tirx_events'][0]['observation']['note'].endswith(
+            'does not extend this limit. probe did not finish: dump was running when the command was stopped.'))
+
     async def test_timeout_note_without_a_reported_limit(self):
         class TimedOutEnvironment(Environment):
             async def run(self, command):

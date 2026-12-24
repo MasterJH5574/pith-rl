@@ -2,8 +2,9 @@
 
 A request certain to fail on the GPU machine is answered here, in the sandbox, with the error the
 GPU would print, and nothing goes to the GPU: a script that was not sent, a Python syntax error, an
-import of a workspace module that was not sent, a profiler or sanitizer option that does not exist,
-and a profiled run_kernel.py whose arguments its own check (run_kernel.py --check-args) refuses.
+import of a workspace module that was not sent, a shell script that was not sent or that runs a
+workspace file, a profiler or sanitizer option that does not exist, an ncu --launch-skip past the
+only launch, and a profiled run_kernel.py whose arguments its own check (run_kernel.py --check-args) refuses.
 A check refuses only what is certain to fail there. Anything it cannot decide (an absolute path
 outside the workspace, a module the GPU machine may have, a Python version other than the GPU's)
 goes to the GPU.
@@ -19,6 +20,7 @@ import importlib.util
 import io
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -39,6 +41,14 @@ PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P', '-u'}
 RUN_KERNEL = '/workspace/.tirx/run_kernel.py'
 RUN_KERNEL_SECONDS = 90
+RUN_KERNEL_IN_SCRIPT = ('{tool}: the GPU machine has no /workspace. {tool} runs ' + RUN_KERNEL + ' there only as the command '
+                        f'after the options itself (python {RUN_KERNEL} FILE ...), not from a script.')
+SHELL = re.compile(r'(/usr)?(/bin/)?(ba|da)?sh')
+# Commands of a shell script that make no directory and measure nothing (check_shell).
+SHELL_PLAIN = {'set', 'export', 'cd', 'echo', 'date', 'pwd', 'true', ':', 'ls', 'tail', 'head', 'grep', 'exit'}
+LAUNCH_SKIP = ('--launch-skip', '--launch-skip-before-match', '-s')
+ONE_LAUNCH = ('{given} skips every launch: run_kernel.py without --bench launches the kernel once, so ncu would '
+              'profile nothing.')
 # In run_kernel.py's own check (its TAKES_TASK_CASE): the launch takes the task case.
 TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 # run_kernel.py's arguments the GPU machine drops or sets itself for a profiled run (remote_runner.py
@@ -319,6 +329,66 @@ def check_python(argv, gpu, *, local, cwd, env, launcher):
     check_imports(tree, gpu, posixpath.dirname(relative), [source and str(Path(source).parent), cwd], env)
 
 
+def _shell_commands(text):
+    """The simple commands (word lists) of a shell text, its redirections left out; _Undecided at anything else."""
+    if '`' in text:
+        raise _Undecided()
+    lines = [line for line in text.replace('\\\n', ' ').split('\n') if not line.lstrip().startswith('#')]
+    lexer = shlex.shlex(' ; '.join(lines), posix=True, punctuation_chars='();<>|&')
+    lexer.whitespace_split, lexer.commenters = True, ''
+    commands, target = [[]], False
+    for word in lexer:  # ValueError at an open quote: undecided, as any error here
+        if set(word) <= set(';|&'):
+            commands.append([])
+        elif set(word) <= set('();<>|&'):
+            if not re.fullmatch(r'>>?&?|&>>?', word):
+                raise _Undecided()
+            target = True
+        elif target:
+            target = False
+        else:
+            commands[-1].append(word)
+    return [command for command in commands if command]
+
+
+def check_shell(argv, gpu):
+    """Refused when `bash ARGV` names a script that was not sent, or when all that a script (or -c text) does besides
+    SHELL_PLAIN is to run Python files of /workspace, which the GPU machine does not have."""
+    i = 1
+    while i < len(argv) and re.fullmatch(r'-[eluvx]+', argv[i]):
+        i += 1
+    if i >= len(argv):
+        return
+    if re.fullmatch(r'-[eluvx]*c', argv[i]):
+        text = argv[i + 1]
+    elif argv[i].startswith('-'):
+        return
+    else:
+        found = gpu.where(argv[i])
+        if found is None:
+            return
+        state, relative, _ = found
+        if state == 'absent':
+            raise Refused(f'{argv[0]}: {argv[i]}: No such file or directory', 127)
+        if state != 'file':
+            return
+        text = gpu.files[relative].decode()
+    missing = None
+    for words in _shell_commands(text):
+        while words and (re.fullmatch(r'[A-Za-z_]\w*=.*', words[0], re.S) or words[0] in ('exec', 'env', 'time')):
+            words = words[1:]
+        if len(words) > 2 and words[0] == 'timeout' and re.fullmatch(r'\d+[smh]?', words[1]):
+            words = words[2:]
+        if not words or words[0] in SHELL_PLAIN:
+            continue
+        chosen = python_target(words[1:]) if PYTHON.fullmatch(words[0]) else None
+        if chosen is None or chosen[0] != 'script' or '$' in chosen[1] or not chosen[1].startswith('/workspace/'):
+            return
+        missing = missing or (words[0], chosen[1])
+    if missing:
+        raise Refused(f"{missing[0]}: can't open file '{missing[1]}': [Errno 2] No such file or directory", 2)
+
+
 def check_options(tool, options):
     """Refused at the first option the GPU machine's profiler or sanitizer does not have; the options
     end at the first word that is not an option or its value. Returns the index where they end."""
@@ -415,6 +485,8 @@ def check_application(tool, application, gpu, *, local, cwd, env):
     the task case (check_run_kernel)."""
     if not application:
         return
+    if SHELL.fullmatch(application[0]):
+        return check_shell(application, gpu)
     if PYTHON.fullmatch(application[0]):
         argv = application[1:]
     elif application[0].endswith('.py') and not application[0].startswith('-'):
@@ -426,6 +498,19 @@ def check_application(tool, application, gpu, *, local, cwd, env):
         if tool in ('kcoral_ncu', 'kcoral_nsys') or argv[0] == RUN_KERNEL:
             return check_run_kernel(arguments, cwd, tool != 'kcoral_compute_sanitizer')
     check_python(argv, gpu, local=local, cwd=cwd, env=env, launcher=False)
+
+
+def check_launch_skip(options, application):
+    """Refused when ncu is told to skip the one launch of a run_kernel.py without --bench."""
+    arguments = run_kernel_arguments(application)
+    if arguments is None or any(argument.startswith('--b') for argument in arguments):  # --bench, also shortened
+        return
+    for option, value in zip(options, [*options[1:], '']):
+        name, equals, attached = option.partition('=')
+        if re.fullmatch(r'-s\d+', option):
+            name, equals, attached = '-s', '=', option[2:]
+        if name in LAUNCH_SKIP and re.fullmatch(r'0*[1-9]\d*', attached if equals else value):
+            raise Refused(ONE_LAUNCH.format(given=option if equals else f'{option} {value}'), 1)
 
 
 def check(tool, request, archive, *, local, cwd):
@@ -449,6 +534,8 @@ def check(tool, request, archive, *, local, cwd):
         if check_application(tool, application, gpu, local=local, cwd=cwd, env=env):
             request['application' if 'application' in request else 'arguments'].append('--task-case')
             request['task_case'] = True
+        if tool == 'kcoral_ncu':
+            check_launch_skip(options, application)
     except Refused as refused:
         return refused
     except Exception:  # anything undecided (or unexpected here) goes to the GPU

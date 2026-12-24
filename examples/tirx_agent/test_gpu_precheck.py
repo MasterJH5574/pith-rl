@@ -31,6 +31,23 @@ def _module(path, name):
     return module
 
 
+def gpu_precheck():
+    shims = str(BASE / 'kcoral_tools/shims')
+    if shims not in sys.path:
+        sys.path.insert(0, shims)
+    import gpu_precheck
+    return gpu_precheck
+
+
+def _empty_tar():
+    out = io.BytesIO()
+    tarfile.open(fileobj=out, mode='w').close()
+    return out.getvalue()
+
+
+EMPTY_TAR = _empty_tar()
+
+
 class Workspace:
     """A scratch workspace with the seeded tools in .tirx, run with this Python."""
 
@@ -313,6 +330,55 @@ class ShimPrecheckTest(unittest.TestCase):
         code, output = self.refused('kcoral_compute_sanitizer', '--send', 'kernel.py', '--', '--tool', 'memcheck',
                                     'python', 'rk.py')
         self.assertEqual(code, 2)
+
+    def test_a_shell_script_that_was_not_sent_or_runs_a_workspace_file(self):
+        # mla_decode 5501454.412 episode 9: two GPU runs for these two mistakes.
+        run_kernel = '/workspace/.tirx/run_kernel.py'
+        in_script = ('kcoral_ncu: the GPU machine has no /workspace. kcoral_ncu runs /workspace/.tirx/run_kernel.py there only '
+                     'as the command after the options itself (python /workspace/.tirx/run_kernel.py FILE ...), not from a script.')
+        ncu = ('--send', 'kernel.py', '--send', 'run.sh', '-o', 'r', '-f', '--', 'bash')
+        self.ws.write('run.sh', 'true\n')
+        code, output = self.refused('kcoral_ncu', '--send', 'kernel.py', '-o', 'r', '-f', '--', 'bash', '/workspace/other.sh')
+        self.assertEqual(code, 127)
+        self.assertIn('bash: /workspace/other.sh: No such file or directory\n', output)
+        self.assertIn('names: kernel.py', output)
+        for text in (f'#!/bin/bash\n# it\'s a run\npython {run_kernel} /workspace/kernel.py --fill 0 \\\n --set "X=(1, 2)" "$@"\n',
+                     f'set -e\ncd /workspace && K=1 timeout 300 python {run_kernel} kernel.py 2>&1 | tail -5\n'):
+            self.ws.write('run.sh', text)
+            code, output = self.refused('kcoral_ncu', *ncu, 'run.sh')
+            self.assertEqual(code, 2)
+            self.assertIn(f"python: can't open file '{run_kernel}': [Errno 2] No such file or directory\n{in_script}\n", output)
+        self.refused('kcoral_ncu', *ncu, '-c', f'python {run_kernel} kernel.py')
+        # Whatever else the script does may be worth the run, or make the file.
+        for text in ('python run.py\n', f'python {run_kernel} k.py || python kernel.py\n', f'mkdir -p /workspace; python {run_kernel}\n',
+                     f'if true; then python {run_kernel}; fi\n', f'python "$R"\npython {run_kernel}\n', f'echo $(python {run_kernel})\n',
+                     f'python {run_kernel} "open\n', 'echo hi\n'):
+            self.ws.write('run.sh', text)
+            with self.subTest(text=text):
+                self.assertEqual(self.ws.prepare('kcoral_ncu', *ncu, 'run.sh')[0], 0)
+
+    def test_ncu_that_skips_the_only_launch(self):
+        app = ('--', 'python', '/workspace/.tirx/run_kernel.py', 'kernel.py')
+        said = 'skips every launch: run_kernel.py without --bench launches the kernel once, so ncu would profile nothing.'
+        for options, given in ((('--launch-skip', '40', '--launch-count', '2'), '--launch-skip 40'), (('-s', '1'), '-s 1'),
+                               (('--launch-skip=3',), '--launch-skip=3')):
+            with self.subTest(options=options), mock.patch.object(gpu_precheck(), 'check_run_kernel', return_value=False):
+                request = {'ncu_args': list(options), 'application': list(app[1:])}
+                refused = gpu_precheck().check('kcoral_ncu', request, EMPTY_TAR, local={}, cwd='.')
+                self.assertEqual(refused.args, (f'{given} {said}', 1))
+        for options, more in ((('--launch-skip', '0'), ()), (('--launch-count', '2'), ()), (('--launch-skip', '40'), ('--bench',))):
+            with self.subTest(options=options), mock.patch.object(gpu_precheck(), 'check_run_kernel', return_value=False):
+                request = {'ncu_args': list(options), 'application': [*app[1:], *more]}
+                self.assertIsNone(gpu_precheck().check('kcoral_ncu', request, EMPTY_TAR, local={}, cwd='.'))
+        request = {'ncu_args': ['--launch-skip', '40'], 'application': ['python', '-c', 'x = 1']}
+        self.assertIsNone(gpu_precheck().check('kcoral_ncu', request, EMPTY_TAR, local={}, cwd='.'))
+
+    def test_a_number_after_bench_is_named(self):
+        # mla_decode 5501454.412 episode 0, three times: "unrecognized arguments: 25".
+        code, output = self.refused('kcoral_ncu', '--send', 'kernel.py', '-o', 'r', '-f', '--', 'python',
+                                    '/workspace/.tirx/run_kernel.py', 'kernel.py', '--task-case', '--bench', '25')
+        self.assertIn("unrecognized arguments: 25; --bench takes no number, got '--bench 25'", output)
+        self.assertNotIn('was dropped', output)
 
     def test_a_syntax_error(self):
         if sys.version_info[:2] != _module(BASE / 'kcoral_tools/shims/gpu_precheck.py', 'p').GPU_PYTHON:
@@ -655,6 +721,25 @@ class RunKernelCheckTest(unittest.TestCase):
         with mock.patch.object(sys, 'stderr', err), self.assertRaises(SystemExit):
             self.kernel.main(['k.py', '--bench', '30', '--check-args'])
         self.assertIn(self.kernel.CHECKED, err.getvalue())
+        for argv, named in ((['--bench', '11'], "'--bench 11'"), (['--bench=11'], "'--bench=11'"), (['--bench', '--typo'], None),
+                            (['--benhc', '11'], None)):
+            err = io.StringIO()
+            with self.subTest(argv=argv), mock.patch.object(sys, 'stderr', err), self.assertRaises(SystemExit):
+                self.kernel.main(['k.py', *argv])
+            self.assertEqual('--bench takes no number, got ' + str(named) in err.getvalue(), named is not None, err.getvalue())
+
+    def test_a_cpu_run_checks_the_syntax_before_the_launch(self):
+        # mla_decode 5501454.412 episode 8: "O[0,0,:8] O[0,41,:8]" was refused after the whole simulation, twice.
+        import io
+        for argv, expected in ((['--show', 'O[0, :8] O[1, :8]'], "run_kernel: --show 'O[0, :8] O[1, :8]': SyntaxError"),
+                               (['--expect', 'O=1 +'], "run_kernel: --expect O= '1 +': SyntaxError"),
+                               (['--save-only', 'a b'], "run_kernel: --save-only takes NAME=EXPR, got 'a b'")):
+            out = io.StringIO()
+            with self.subTest(argv=argv), mock.patch.object(self.kernel, 'run_kernel') as simulated:
+                self.assertEqual(self.kernel.main(['k.py', '--cpu', *argv], stdout=out), 2)
+            simulated.assert_not_called()
+            self.assertIn(expected, out.getvalue())
+            self.assertNotIn('after the launch', out.getvalue())
 
 
     def test_a_run_sets_the_earlier_runs_output_aside(self):
@@ -808,6 +893,44 @@ class GpuRunnerCheckTest(unittest.TestCase):
                 result = asyncio.run(runner(sandbox, ['/workspace/k.py']))
                 self.assertEqual(sandbox.snapshots, 1, other)
                 self.assertIn('could not read the workspace', result['output'])
+
+    def test_a_run_that_only_misses_a_workspace_file_is_not_counted(self):
+        path = '/workspace/.tirx/run_kernel.py'
+        missing = f"python: can't open file '{path}': [Errno 2] No such file or directory\n"
+        around = '==PROF== Connected to process 29 (/usr/bin/python3.12)\n==ERROR== The application returned an error code (2).\n'
+        request = {'export': '/workspace/r', 'ncu_args': ['-s', '40', '--launch-count=2'], 'application': ['bash', 'run.sh']}
+
+        def run(tool, report=None, **outcome):
+            async def answer(*_):
+                return {'returncode': 2, 'stdout': '', 'stderr': '', **outcome, 'report': report}, {'status': 'COMPLETED'}
+            with tempfile.TemporaryDirectory() as directory:
+                runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=9)
+                with mock.patch.object(runner, '_attempts', answer):
+                    result, _ = asyncio.run(runner._tool(tool, [], dict(request), b''))
+            return runner.used, result
+
+        used, result = run('kcoral_ncu', stderr=around + missing)
+        self.assertEqual((used, result['exit_code']), (0, 2))
+        self.assertEqual(result['output'], f'kcoral_ncu: {path} does not exist on the GPU machine, which has no /workspace, and '
+                         'the command printed nothing else. The run was not counted.\nkcoral_ncu: the GPU machine has no /workspace. '
+                         f'kcoral_ncu runs {path} there only as the command after the options itself (python {path} FILE ...), not '
+                         'from a script.')
+        self.assertEqual(run('kcoral_ncu', stderr='/usr/bin/bash: /workspace/x.sh: No such file or directory')[0], 0)
+        # Anything that came back is a result, and counted.
+        for tool, outcome in (('kcoral_ncu', {'stderr': missing, 'stdout': '3.1 us'}), ('kcoral_ncu', {'stderr': missing, 'returncode': 0}),
+                              ('kcoral_ncu', {'stderr': missing, 'report': b'x'}), ('kcoral_ncu', {'stderr': around}),
+                              ('kcoral_python', {'stderr': missing}), ('kcoral_ncu', {'stderr': missing + '==PROF== 3.1 us'}),
+                              ('kcoral_ncu', {'stderr': missing, 'timed_out': True})):
+            with self.subTest(tool=tool, outcome=outcome):
+                used, result = run(tool, **outcome)
+                self.assertEqual(used, self.gpu_run.TOOL_COST[tool])
+                self.assertNotIn('run was not counted', result['output'])
+        # An ncu that profiled nothing names the options that choose its launches.
+        none = '==WARNING== No kernels were profiled.\n'
+        self.assertIn('kcoral_ncu: NCU produced no report\nkcoral_ncu: ncu profiled no launch. The command chooses which launches it '
+                      'profiles: -s 40 --launch-count=2', run('kcoral_ncu', stderr=none, returncode=0)[1]['output'])
+        request['ncu_args'] = ['--set', 'full']
+        self.assertNotIn('ncu profiled no launch', run('kcoral_ncu', stderr=none, returncode=0)[1]['output'])
 
     def test_the_check_adds_the_task_case(self):
         kernel = _module(BASE / 'run_kernel.py', 'run_kernel_marker')

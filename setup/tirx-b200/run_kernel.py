@@ -1875,11 +1875,29 @@ class _Fill(argparse.Action):
         options.fill, options.fill_given = value, True
 
 
+BENCH_NUMBER = '--bench takes no number, got {given!r}'
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse named only the number of `--bench 25` ("unrecognized arguments: 25"), so an episode did not see which
+    option it came from (mla_decode 5501454.412 episode 0)."""
+
+    arguments = ()
+
+    def parse_known_args(self, args=None, namespace=None):
+        self.arguments = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    def error(self, message):
+        given = re.search(r'(?<!\S)--bench[ =]-?\d+(\.\d+)?(?!\S)', ' '.join(self.arguments))
+        super().error(message + (f'; {BENCH_NUMBER.format(given=given[0])}' if given else ''))
+
+
 def command_line():
     """run_kernel.py's argument parser (the GPU stages parse their arguments with the same one)."""
-    parser = argparse.ArgumentParser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
-                                     formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     epilog='\n\n'.join(__doc__.split('\n\n')[1:]), add_help=True)
+    parser = _Parser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
+                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                     epilog='\n\n'.join(__doc__.split('\n\n')[1:]), add_help=True)
     parser.add_argument('file')
     parser.add_argument('--entry')
     parser.add_argument('--set', action='append', default=[], dest='assignments')
@@ -2018,6 +2036,8 @@ def main(argv=None, stdout=None):
             raise RunError('--bench and --profile need the GPU; drop --cpu')
         if not 1 <= options.reps <= 1000:
             raise RunError('--reps must be between 1 and 1000')
+        if options.cpu:  # before the launch, which can take minutes; a GPU run had check_arguments
+            _check_syntax(options)
         np = _numpy()
         try:
             fill = float(options.fill)

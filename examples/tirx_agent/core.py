@@ -129,6 +129,32 @@ TIMEOUT_NOTE_LIMIT = ("The command reached the sandbox's per-command time limit 
 # they waited for a GPU (r ep7 t119: rc=124 read as a hung kernel).
 TIMEOUT_NOTE_GPU_TOOLS = (" Time the GPU tools in /workspace/.tirx spend waiting for or running on the GPU does not "
                           "count toward this limit.")
+# Added when one of the model's own checks was running then: the kill leaves the check no time to say so, and the output
+# ended at "running racecheck (3 of 4)" (mla_decode 5501454.412 episodes 3 and 11).
+CHECK_UNFINISHED = ' {tool} did not finish: {stage} when the command was stopped.'
+CHECK_LINE = re.compile(r'(\w+)(?:: (loading the kernel)$|: .*\brunning (\w+)(?: \((\d+) of \d+\).*)?$| (?:finished|did not finish): )')
+
+
+def unfinished_check(output):
+    """CHECK_UNFINISHED for the check that the progress lines in `output` (harness_check.Progress) leave open, else ''.
+    With more than one check of a tool open at once, the lines do not tell which one is where: ''."""
+    open_checks = {}
+    for line in str(output or '').splitlines():
+        found = CHECK_LINE.match(line)
+        if found is None:
+            continue
+        tool, loading, running, number = found.groups()
+        if loading or number == '1':
+            open_checks.setdefault(tool, []).append('the kernel was still loading' if loading else f'{running} was running')
+        elif running and open_checks.get(tool):
+            open_checks[tool][-1] = f'{running} was running'
+        elif not running and open_checks.get(tool):
+            open_checks[tool].pop()
+    if any(len(stages) > 1 for stages in open_checks.values()):
+        return ''
+    return ''.join(CHECK_UNFINISHED.format(tool=tool, stage=stages[0]) for tool, stages in open_checks.items() if stages)
+
+
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
                   "(the CPU time of all its threads) and was killed; the output shows only what it printed "
                   "before then.")
@@ -1878,7 +1904,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # bare exit code with partial or empty output reads like a crash. The worker's
                     # kill at that limit is never counted as a CPU-time or memory kill.
                     notes.append((TIMEOUT_NOTE_LIMIT.format(limit=limit) if limit else TIMEOUT_NOTE)
-                                 + (TIMEOUT_NOTE_GPU_TOOLS if getattr(environment, 'gpu_tools', False) is True else ''))
+                                 + (TIMEOUT_NOTE_GPU_TOOLS if getattr(environment, 'gpu_tools', False) is True else '')
+                                 + unfinished_check(observation.get('output')))
                 elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
                                     else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
                                                         cpu_limit)):

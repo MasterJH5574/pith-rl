@@ -721,6 +721,15 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {outcome.get("stderr")}', flush=True)
             return self.refused(no_case(tool, outcome), code=1), []
+        missing = missing_file(tool, outcome, report, files) if service.get('status') == 'COMPLETED' else None
+        if missing:
+            self.used -= cost
+            _shim()  # puts its directory on the path
+            import gpu_precheck
+            lines = [*request.get('notes', []), MISSING_FILE_RUN.format(tool=tool, path=missing)]
+            if missing == gpu_precheck.RUN_KERNEL:
+                lines.append(gpu_precheck.RUN_KERNEL_IN_SCRIPT.format(tool=tool))
+            return self.refused('\n'.join(lines), code=outcome['returncode']), []
         left = self.limit - number
         lines = [f'[GPU runs used: {number} of {self.limit}; {left} left]', *request.get('notes', [])]
         if service.get('status') != 'COMPLETED':
@@ -772,6 +781,9 @@ class GpuRunner:
                 name = 'NCU' if tool == 'kcoral_ncu' else 'nsys'
                 lines.append(f'{tool}: {name} produced no report' + (f' ({outcome["report_error"]})'
                                                                      if outcome.get('report_error') else ''))
+                why = nothing_profiled(tool, request, f'{stdout}\n{stderr}\n{outcome.get("log") or ""}')
+                if why:
+                    lines.append(why)
                 code = code or 1
             if outcome.get('details'):
                 text = request['export'] + '.txt'
@@ -1080,6 +1092,53 @@ def may_have_run(error):
     the judge ran it is not known then."""
     return any('request_sent' in attempt and 'refused_busy' not in attempt
                for attempt in getattr(error, 'client_timing', None) or ())
+
+
+# What a profiler or sanitizer itself prints around an application that ended at once.
+TOOL_LINES = re.compile(r'==ERROR== The application returned an error code \(\d+\)\.|==PROF== (?:Connected to|Disconnected from) '
+                        r'process \d+(?: \(/[\w./+-]+\))?|==WARNING== No kernels were profiled\.|========= COMPUTE-SANITIZER|'
+                        r'========= ERROR SUMMARY: 0 errors|========= Error: Target application returned an error')
+MISSING_FILE = re.compile(r"\S*python3?(?:\.\d+)?: can't open file '(/workspace/[^'\s]+)': \[Errno 2\] No such file or directory|"
+                          r'\S*sh: (?:line \d+: )?(/workspace/[^:\s]+): No such file or directory')
+MISSING_FILE_RUN = ('{tool}: {path} does not exist on the GPU machine, which has no /workspace, and the command printed '
+                    'nothing else. The run was not counted.')
+
+
+def missing_file(tool, outcome, report, files):
+    """The /workspace file whose absence is all that a tool's run shows, else None: a run that returned anything else is
+    counted, so that no result comes without a count."""
+    if tool == 'kcoral_python' or report is not None or files or not isinstance(outcome, dict):
+        return None
+    if outcome.get('timed_out') or not outcome.get('returncode') or outcome.get('missing'):
+        return None
+    text = '\n'.join(str(outcome.get(key) or '') for key in ('stdout', 'log')) + '\n' + STAGE_NOTES.sub('', outcome.get('stderr') or '')
+    paths = []
+    for line in filter(None, map(str.strip, text.splitlines())):
+        found = MISSING_FILE.fullmatch(line)
+        if found:
+            paths.append(found[1] or found[2])
+        elif not TOOL_LINES.fullmatch(line):
+            return None
+    return paths[0] if len(paths) == 1 else None
+
+
+# ncu's options that choose which launches it profiles.
+LAUNCH_CHOICE = re.compile(r'(--launch-count|--launch-skip|--launch-skip-before-match|--kernel-name|--kernel-id|'
+                           r'--range-filter|-c|-s|-k)(=.*)?|-[cs]\d+')
+NOTHING_PROFILED = '{tool}: ncu profiled no launch. The command chooses which launches it profiles: {options}'
+
+
+def nothing_profiled(tool, request, text):
+    """NOTHING_PROFILED for an ncu that found no launch among those its options choose, else ''."""
+    if tool != 'kcoral_ncu' or 'No kernels were profiled' not in text:
+        return ''
+    arguments, chosen = request.get('ncu_args') or [], []
+    for i, argument in enumerate(arguments):
+        found = LAUNCH_CHOICE.fullmatch(argument)
+        if found:
+            alone = found[1] is None or found[2]
+            chosen.append(argument if alone else shlex.join(arguments[i:i + 2]))
+    return NOTHING_PROFILED.format(tool=tool, options=' '.join(chosen)) if chosen else ''
 
 
 def device_unavailable(outcome):
