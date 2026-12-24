@@ -25,17 +25,21 @@ def rows(config):
             for task, task_id in task_ids().items()}
 
 
+# Reserved for evaluation: no training run takes a row of these, whatever its shape or start kernel
+# (prepare_launch.check_training_rows). Not the registry's heldout split, which also masks their sandboxes.
+EVALUATION_TASKS = ('gdn_verify', 'kda_decode', 'kda_prefill', 'grouped_mxfp8_gemm')
+
+
 def training_rows(config):
-    """tasks.jsonl: rows() without the tasks held back from training."""
-    hold = training_hold()
+    """tasks.jsonl: rows() without the tasks reserved for evaluation or held back from training."""
+    hold = {*training_hold(), *EVALUATION_TASKS}
     return ''.join(row for task, row in rows(config).items() if task not in hold)
 
 
-# The first training trial's groups, one per update (launch_trial.py): neither held back nor among the tasks whose
-# race checks need real inputs, with both failing and passing siblings in the gate8 arms (gdn_verify 8 of 20 passed,
-# kda_decode 9, mxfp8_quantize 7), so that every update has nonzero advantages, and with the shortest groups
-# (1.8, 2.0 and 2.4 hours).
-TRIAL_TASKS = ('gdn_verify', 'kda_decode', 'mxfp8_quantize')
+# The first training trial's groups, one per update (launch_trial.py), the shortest first, so that two updates take the
+# two shortest. Active, neither reserved nor held back, with failing and passing siblings in the gate8 arms, so that
+# an update has nonzero advantages: 15, 7 and 12 of 20 passed, and the groups took 2.0, 2.4 and 2.7 hours.
+TRIAL_TASKS = ('gqa_causal_prefill', 'mxfp8_quantize', 'gdn_decode')
 
 
 def shape_rows(config):

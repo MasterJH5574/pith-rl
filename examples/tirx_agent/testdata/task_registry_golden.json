@@ -447,7 +447,7 @@
   "paged_gqa_decode": "770b2acfb3fc5ea986cd1205ba926b6b5fdfe5af00acada20200c82ef91fc404",
   "rope_kv_append": "1e18238d1d1f9c80aa1811b5857fd2cf68bbf554cd558ad749528cbe48303a66",
   "silu_and_mul": "ee381ad02a5710eb8be04c3945553533c7541255b72345c74b2ddd60acaffa35",
-  "tasks": "05b24fd11b53d2549423af558eab6d123774a79bec66c743755cce1fcab77533",
+  "tasks": "3afe2c73297c3c13e422697a3b56e0d93e8ea8bdbfef29e466c197cf177da3eb",
   "top_k_top_p": "59729ada8f383cb14501aa8e689c01d70968f301420fe107a38b4d8c90ad8f5d"
  },
  "default_image": {

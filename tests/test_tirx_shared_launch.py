@@ -359,8 +359,11 @@ class TrainingRows(unittest.TestCase):
     def test_refusals(self):
         with self.assertRaisesRegex(RuntimeError, 'top_k_top_p is held back'):
             self.check(plain='top_k_top_p')
-        with self.assertRaisesRegex(RuntimeError, r'grouped_mxfp8_gemm .* is not an active task'):
-            self.check(plain='grouped_mxfp8_gemm')
+        for task in ('gdn_verify', 'kda_decode', 'kda_prefill', 'grouped_mxfp8_gemm'):
+            with self.subTest(task), self.assertRaisesRegex(RuntimeError, f'{task} is reserved for evaluation'):
+                self.check(plain=task)
+        with self.assertRaisesRegex(RuntimeError, r'^.*gemm \(.* is not an active task'):
+            self.check(plain='gemm')
         with self.assertRaisesRegex(RuntimeError, 'does not state'):
             self.check(prompt='Budget: 60 turns, 32768 context tokens.')
         with mock.patch.object(prepare_launch.task_registry, 'split', return_value='heldout'), \

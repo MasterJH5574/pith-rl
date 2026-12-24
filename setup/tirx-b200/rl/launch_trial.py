@@ -8,7 +8,7 @@ executor and task image, the NumSim layer, Ray over the two nodes, the W&B login
 every launch check and the driver's arguments; it stops where the trainer would start.
 
 usage: launch_trial.py --job JOB --nodes TRAINER,ENGINE --arm-dir DIR --config FILE --replay FILE --step0 DIR
-         --venv DIR --pithtrain-src DIR [--name NAME] [--steps 3] [--prompt-data FILE] [--dry-run] [--go]
+         --venv DIR --pithtrain-src DIR [--name NAME] [--steps 2] [--prompt-data FILE] [--dry-run] [--go]
 """
 import argparse
 import json
@@ -25,7 +25,7 @@ sys.path[:0] = [str(HERE), str(CHECKOUT)]
 from defer_cpu_validation import pithtrain_command  # noqa: E402
 
 ROWS = 'setup/tirx-b200/rl/data/t{episode_turns}-c{context_tokens}/trial.jsonl'
-HOURS_PER_STEP = 3  # the longest of the trial's groups took 2.4 hours without a trainer
+HOURS_PER_STEP = 2.5  # the trial's groups took 2.0 to 2.7 hours without a trainer
 
 
 def slurm(*command):
@@ -59,7 +59,7 @@ def allocation_problems(args):
     days, clock = line[2].split('-') if '-' in line[2] else ('0', line[2])
     parts = [int(part) for part in clock.split(':')]
     left = int(days) * 24 + sum(part / 60 ** i for i, part in enumerate(([0] * (3 - len(parts)) + parts)))
-    needed = 1 if args.dry_run else 2 + HOURS_PER_STEP * args.steps
+    needed = 1 if args.dry_run else 0.5 + HOURS_PER_STEP * args.steps
     if left < needed:
         found.append(f'job {args.job} has {left:.1f} hours left; the trial may need {needed}')
     return found
@@ -95,7 +95,7 @@ def main():
     for name in ('arm-dir', 'config', 'replay', 'step0', 'venv', 'pithtrain-src'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--name', default=time.strftime('trial-%Y%m%d', time.gmtime()))
-    parser.add_argument('--steps', type=int, default=3, choices=(1, 2, 3))
+    parser.add_argument('--steps', type=int, default=2, choices=(1, 2, 3))
     parser.add_argument('--prompt-data')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--go', action='store_true')

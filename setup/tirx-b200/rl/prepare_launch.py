@@ -22,6 +22,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[3])]
 from examples.tirx_agent import start_grade, start_kernel, task_registry  # noqa: E402
 from localize_rootfs import cpu_model, localize  # noqa: E402
+from prepare_data import EVALUATION_TASKS  # noqa: E402
 import sandbox_memory  # noqa: E402
 import sandbox_widths  # noqa: E402
 
@@ -83,7 +84,7 @@ def start_variants(path):
 
 
 def check_training_rows(environ, arguments=()):
-    """Refuse to train on a held-out task, on one that tasks/index.json holds back from training, on a row whose task
+    """Refuse to train on a task reserved for evaluation (EVALUATION_TASKS), on a held-out task, on one that tasks/index.json holds back from training, on a row whose task
     is not active (or of another version), or on a prompt that states another budget than the RL config's: the run
     would refuse the last two itself, but only once the GPUs are in use. Returns the rows' tasks."""
     config, data = json.loads(Path(environ['TIRX_RL_CONFIG']).read_text()), prompt_data(arguments, environ)
@@ -93,7 +94,9 @@ def check_training_rows(environ, arguments=()):
         metadata = row.get('metadata') or {}
         task = metadata.get('task')
         tasks.append(task)
-        if metadata.get('task_id') is None or task_registry.row_task_id(metadata) != metadata['task_id']:
+        if task in EVALUATION_TASKS:
+            problems.append(f'{task} is reserved for evaluation')
+        elif metadata.get('task_id') is None or task_registry.row_task_id(metadata) != metadata['task_id']:
             problems.append(f'{task} ({metadata.get("task_id")}) is not an active task of this checkout')
         elif task in hold:
             problems.append(f'{task} is held back from training: {hold[task]}')

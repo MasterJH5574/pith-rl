@@ -375,7 +375,8 @@ class RegistryRefusalTests(unittest.TestCase):
         for path in [ROOT / 'setup/tirx-b200/rl/tasks.jsonl', *(ROOT / 'setup/tirx-b200/rl/data').glob('*/tasks.jsonl')]:
             with self.subTest(file=str(path)):
                 rows = [json.loads(line)['metadata']['task'] for line in path.read_text().splitlines()]
-                self.assertEqual(rows, [name for name in task_registry.tasks('active') if name not in hold])
+                left_out = {*hold, *prepare_data().EVALUATION_TASKS}
+                self.assertEqual(rows, [name for name in task_registry.tasks('active') if name not in left_out])
                 self.assertTrue(all((path.parent / f'{name}.jsonl').exists() for name in hold))
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         for bad in ({'nope': 'x'}, {'moe_routing': ''}, ['moe_routing']):
