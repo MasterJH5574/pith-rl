@@ -8,6 +8,7 @@ import re
 import signal
 import sys
 import tempfile
+import time
 import traceback
 from harness_check import bound_result, check, compile_check
 
@@ -101,19 +102,33 @@ def definite_fault(result):
         kind == 'checker_findings' and (result.get('report') or {}).get('verdict') == 'error')
 
 
+# The process's stderr outside stderr_tail (main), for marks that a killed gate leaves behind; None without a gate.
+MARKS = None
+
+
+def started(tool):
+    """Record that a check starts, as a timing mark of the gate's command (checked_evaluator.split_gate_timing): the
+    last one names the check that a gate stopped by its time or memory limit was running."""
+    if MARKS is not None:
+        os.write(MARKS, f'tirx-gate-timing {tool}_start {time.time()}\n'.encode())
+
+
 def checks_and_diagnosis(path):
     # racecheck first: most rejected candidates fail it, and its definite fault (definite_fault) is the
     # verdict whatever synccheck would report, so synccheck is not run and its result is absent. Any
     # other racecheck result is followed by synccheck, as before; a clean kernel always gets both.
+    started('racecheck')
     race = check(path, 'racecheck')
     if definite_fault(race):
         return bounded({'racecheck': race})
+    started('synccheck')
     checks = {'synccheck': check(path, 'synccheck'), 'racecheck': race}
     blocked = [c for c in checks.values() if c.get('failure_kind') in ('checker_unsupported', 'checker_execution')]
     if blocked and not any(c.get('failure_kind') in ('compile_error','checker_findings','trace_error','source_contract')
                            for c in checks.values()):
         # A coverage gap does not make a kernel invalid. Look for an
         # independent compiler diagnosis on precisely the same immutable bytes.
+        started('dump')
         compiled = check(path, 'dump')
         for c in blocked:
             if c['source_sha256'] != compiled['source_sha256']:
@@ -190,9 +205,11 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
     native code or a child process prints is kept only as part of the bounded stderr tail, so it can
     neither overflow the worker's stdout capture nor corrupt the JSON. An exception that escapes the
     checks is printed there too, within the tail, and the gate exits 1 as an uncaught one would."""
+    global MARKS
     path.write_text(stdin.read())
     sys.stdout.flush()
     result = os.dup(1)
+    MARKS = os.dup(2)
     failed = False
     try:
         with stderr_tail():
@@ -224,6 +241,8 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
             print(text, file=stdout)
     finally:
         os.close(result)
+        os.close(MARKS)
+        MARKS = None
 
 
 # The gate is evaluate's own step: the controller runs `python /opt/cpu_gate.py --gate` in a sandbox

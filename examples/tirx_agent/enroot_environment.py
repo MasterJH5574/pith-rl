@@ -329,6 +329,18 @@ class EnrootEnvironment:
             raise RuntimeError('Artifact exceeds prototype\'s 1 MB limit')
         return result['stdout'].decode()
 
+    async def load_check(self, source):
+        """load_check.py's answer on these bytes in this running sandbox, as the CPU gate's stdout; None when it gave
+        none, and the gate decides. It needs no Slurm step: it uses this sandbox's CPUs and memory."""
+        try:
+            result = await self.request('load_check', source=source)
+        except SandboxInfrastructureError as error:
+            print(f'load check failed, the CPU gate decides: {error}', flush=True)
+            return None
+        if result['exit_code'] or result['timed_out'] or result['truncated']:
+            return None
+        return result['stdout'].decode(errors='replace')
+
     async def judge_prepare(self, files, entry, *, large_compile=False):
         """The judge's prepare step on these trusted files, in a fresh sandbox of this worker.
 

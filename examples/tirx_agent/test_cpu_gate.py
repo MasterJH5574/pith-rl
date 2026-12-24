@@ -104,6 +104,30 @@ class GateOrderTests(unittest.TestCase):
             self.assertEqual((calls, list(checks)), (['racecheck', 'synccheck'], ['synccheck', 'racecheck']))
             self.assertEqual(checks['synccheck']['failure_kind'], 'checker_findings')
 
+    def test_a_stopped_gate_leaves_the_name_of_the_check_that_ran(self):
+        from .checked_evaluator import _stopped_checks, split_gate_timing
+
+        def stopped(ends_in):
+            read, write = os.pipe()
+
+            def check(path, mode):
+                if mode == ends_in:
+                    raise KeyboardInterrupt
+                return {'source_sha256': 'x', 'failure_kind': 'checker_unsupported'}
+            gate = load_gate(check)
+            gate.MARKS = write
+            with self.assertRaises(KeyboardInterrupt):
+                gate.checks_and_diagnosis('kernel.py')
+            os.close(write)
+            with os.fdopen(read) as stream:
+                rest, marks = split_gate_timing(stream.read() + 'Killed\n')
+            self.assertEqual(rest, 'Killed\n')
+            return _stopped_checks(types.SimpleNamespace(returncode=137, check_marks=list(marks)))
+        self.assertEqual(stopped('racecheck'), {'cpu_checks_stopped': {'unfinished': ['racecheck'], 'not_started': ['synccheck']}})
+        self.assertEqual(stopped('synccheck'), {'cpu_checks_stopped': {'unfinished': ['synccheck'], 'not_started': []}})
+        self.assertEqual(stopped('dump'), {})
+        self.assertEqual(_stopped_checks(types.SimpleNamespace(returncode=137)), {})
+
     def test_a_blocked_racecheck_still_gets_the_compile_diagnosis(self):
         blocked = {'status': 'unsupported', 'failure_kind': 'checker_unsupported', 'report': {'verdict': 'incomplete'}}
         calls = []
@@ -145,6 +169,22 @@ class ExpressionSizeTests(unittest.TestCase):
             chain.append(self.Node(a=chain[-1], b=1))
         self.assertEqual(self.size(chain + [self.Node() for _ in range(5000)]), 5001)
 
+    def test_only_the_own_check_names_a_large_expression(self):
+        import sys, types
+        from unittest import mock
+        nodes = [self.Node()]
+        for _ in range(16):
+            nodes.append(self.Node(a=nodes[-1], b=nodes[-1], loc=len(nodes)))
+        tool, name = load_tool(None), 'tirx_harness.numsim.transpiler.native_frontend'
+        with mock.patch.dict(sys.modules, {name: types.SimpleNamespace(post_order_nodes=lambda body: body)}):
+            for count, named in ((9, []), (17, [(2 ** 17 - 1, 16)])):
+                kernel, seen = types.SimpleNamespace(body=nodes[:count]), []
+                tool.PROGRESS = None
+                tool.check_expression_size(kernel)
+                tool.PROGRESS = types.SimpleNamespace(large_expression=lambda *found: seen.append(found))
+                tool.check_expression_size(kernel)
+                self.assertEqual(seen, named)
+
     def test_a_walk_out_of_time_has_no_size(self):
         ticks = iter(range(100))
         self.assertIsNone(self.size([self.Node() for _ in range(5000)], seconds=2, clock=lambda: next(ticks)))
@@ -180,14 +220,90 @@ class TraceLimitTests(unittest.TestCase):
                       str(exc))
         self.assertRegex(message, r'^line [3-7]: `')
 
+    def test_a_stop_that_a_native_call_turns_into_a_runtime_error_is_still_the_limit(self):
+        # tvm_ffi gives back an exception of its callback as a RuntimeError (measured in the image).
+        body = ('def gemm(A, B, C):\n    pass\ndef native():\n    try:\n        while True:\n            sum(range(1000))\n'
+                '    except BaseException as error:\n        text = str(error)\n    raise RuntimeError(text)\nnative()\n')
+        _, func, (exc, _) = self.load(body, seconds=1)
+        self.assertEqual(str(exc), 'Loading the kernel did not finish: running kernel.py and tracing `gemm` took more than 1 s.')
+
+    def test_the_limit_waits_for_the_check_of_the_finished_kernel(self):
+        # A stop inside it would take longer than the check (large_expressions_refused).
+        body = ('import time\ndef gemm(A, B, C):\n    pass\ndef check_low_level_ir(value):\n    end = time.monotonic() + 3\n'
+                '    while time.monotonic() < end:\n        pass\n    print("checked")\ncheck_low_level_ir(None)\n%s')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertIsNotNone(self.load(body % '', seconds=1)[1])
+            _, func, (exc, _) = self.load(body % 'while True:\n    pass\n', seconds=1)
+        self.assertIn('took more than 1 s', str(exc))
+        self.assertEqual(out.getvalue(), 'checked\nchecked\n')
+
+    def test_an_error_of_the_kernel_stays_as_it_is(self):
+        tool, _, _ = self.load('def gemm(A, B, C):\n    return 7\n')
+        with self.assertRaisesRegex(ZeroDivisionError, 'division by zero'):
+            self.load('def gemm(A, B, C):\n    pass\n1 / 0\n')
+
+    def test_a_kernel_with_too_large_an_expression_ends_before_the_check_that_would_not(self):
+        nodes = 'class Node:\n    loc = None\n    def __init__(self, **of): self.__dict__.update(of)\n' \
+                '    def __chandle__(self): return id(self)\n'
+        body = ('import low\ndef gemm(A, B, C):\n    pass\n' + nodes + 'nodes = [Node()]\nfor _ in range(%d):\n'
+                '    nodes.append(Node(a=nodes[-1], b=nodes[-1]))\nlow.check_low_level_ir(Node(body=nodes), allowed_func_calls=())\n')
+        seen, frontend = [], types.SimpleNamespace(post_order_nodes=lambda body: body)
+        low = types.ModuleType('low')
+        original = low.check_low_level_ir = lambda value, **options: seen.append(options)
+        package = types.ModuleType('tirx_kernels.tirx_lite')
+        package.low_level_ir = low
+        with patch.dict(sys.modules, {'tirx_harness.numsim.transpiler.native_frontend': frontend, 'low': low,
+                                      'tirx_kernels.tirx_lite': package}):
+            _, func, _ = self.load(body % 16)
+            self.assertIsNotNone(func)
+            self.assertEqual(seen, [{'allowed_func_calls': ()}])
+            with self.assertRaises(RuntimeError) as raised:
+                self.load(body % 40)
+            tool = load_tool(None)
+            with self.assertRaises(RuntimeError) as after:
+                node = types.SimpleNamespace
+                tail = [node(__chandle__=lambda: 0)]
+                for i in range(40):
+                    tail.append(node(a=tail[-1], b=tail[-1], __chandle__=lambda i=i: i + 1))
+                tool.check_expression_size(node(body=tail))
+        self.assertEqual((type(raised.exception).__name__, str(raised.exception)), ('ExpressionTooLarge', str(after.exception)))
+        self.assertEqual(len(seen), 1)
+        self.assertIs(low.check_low_level_ir, original)
+
     def test_the_models_command_says_which_line_a_slow_load_has_reached(self):
         lines = []
-        progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None)
+        progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None, expression=None)
         body = 'def gemm(A, B, C):\n    pass\ndef spin():\n    while True:\n        sum(range(1000))\nspin()\n'
         self.load(body, progress, seconds=2.8)
         self.assertEqual(len(lines), 2, lines)
         self.assertRegex(lines[0], r'^dump: loading the kernel, which traces it, has taken 1 s so far; it is at kernel\.py:[45] '
                                    r'`(while True:|sum\(range\(1000\)\))`$')
+
+    def test_a_load_that_checks_the_finished_kernel_names_its_largest_expression(self):
+        # top_k_top_p 5486805.3178: @txl.kernel() visits an expression of a finished kernel again at every use.
+        for uses, size in ((16, '131,071'), (40, 'more than 2,000,000'), (3, None)):
+            lines, named = [], []
+            progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None, expression=None)
+
+            def large(size, location):
+                progress.expression = tool.endless_iteration.said_expression(size, location, 'kernel.py')
+                named.append(progress.expression)
+            progress.large_expression = large
+            body = ('class Node:\n    loc = None\n    def __init__(self, **of):\n        self.__dict__.update(of)\n'
+                    '    def __chandle__(self):\n        return id(self)\n'
+                    f'nodes = [Node()]\nfor _ in range({uses}):\n    nodes.append(Node(a=nodes[-1], b=nodes[-1]))\n'
+                    'def gemm(A, B, C):\n    pass\ndef check_low_level_ir(value):\n    import time\n    end = time.monotonic() + 2.8\n'
+                    '    while time.monotonic() < end:\n        sum(range(1000))\n'
+                    'check_low_level_ir(Node(body=nodes))\n')
+            frontend = types.SimpleNamespace(post_order_nodes=lambda body: body)
+            with patch.dict(sys.modules, {'tirx_harness.numsim.transpiler.native_frontend': frontend}):
+                tool = load_tool(None)
+                self.load(body, progress, seconds=20)
+            self.assertEqual(len(lines), 2)  # each slow load is still reported, the expression once
+            self.assertEqual([text.split('.')[0] for text in named],
+                             [f'the largest expression of the kernel has {size} operations once written out'] if size else [])
+            self.assertEqual(['A common cause is a Python value rebuilt' in text for text in named], [uses == 40] if size else [])
 
     def test_a_load_whose_memory_keeps_growing_ends_at_the_memory_limit(self):
         body = 'def gemm(A, B, C):\n    pass\nkept = []\nwhile True:\n    kept.append(bytearray(1 << 20))\n'
@@ -203,7 +319,12 @@ class TraceLimitTests(unittest.TestCase):
 def load_tool(check):
     """The model-facing harness_check.py with check() replaced; its own imports stubbed."""
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
-    stubs['check_record'] = check_record  # beside harness_check.py in /opt
+    # Beside harness_check.py in /opt.
+    stubs['check_record'] = check_record
+    spec = importlib.util.spec_from_file_location('endless_iteration', TOOL.with_name('endless_iteration.py'))
+    stubs['endless_iteration'] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stubs['endless_iteration'])
+    stubs['endless_iteration'].install = lambda: None
     stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
     for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'representative_check'):
         setattr(stubs['checker_compat'], name, None)
@@ -751,12 +872,36 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((report['failure_kind'], failure_credit(report), report['evaluated_by']),
                                  ('correctness', -1., 'gpu'))
                 self.assertEqual(report['cpu_gate_unfinished']['failure_kind'], kind)
+                # Beside it, why the CPU checks did not finish.
+                shown = tool_result(report, 3, None, next_steps='v2')
+                self.assertRegex(shown['details'].pop('cpu_check'), "^The CPU safety check(s|er|er's) ")
                 plain = {**self.WRONG, 'evaluated_by': 'gpu'}
-                self.assertEqual(tool_result(report, 3, None, next_steps='v2'), tool_result(plain, 3, None, next_steps='v2'))
+                self.assertEqual(shown, tool_result(plain, 3, None, next_steps='v2'))
                 # A failure of ours: ungraded and deferrable, as for any candidate.
                 report, _ = await self.evaluate(self.cpu(kind), self.OURS)
                 self.assertEqual((report['failure_kind'], failure_credit(report)), ('gpu_worker_cpu_limit', None))
                 self.assertTrue(deferrable(report))
+
+    async def test_a_gpu_failure_says_which_cpu_check_did_not_finish_and_why(self):
+        # The GQA window episode 12: the gate ran out of memory, and the crash on the GPU was all that evaluate said.
+        from .core import tool_result
+        crash = {**self.WRONG, 'failure_kind': 'gpu_runtime_error', 'error': 'CUDA error: an illegal memory access was encountered'}
+        race = {'unfinished': ['racecheck'], 'not_started': ['synccheck']}
+        sync = {'unfinished': ['synccheck'], 'not_started': []}
+        blocked = {name: {'tool': name, 'failure_kind': 'checker_execution', 'report': {}} for name in ('racecheck', 'synccheck')}
+        for cpu, text in (
+                ({**self.cpu('cpu_check_memory_exceeded'), 'cpu_checks_stopped': race},
+                 'The CPU safety checks ran out of memory while analyzing this kernel. racecheck did not finish. synccheck was not started.'),
+                ({**self.cpu('cpu_check_budget_exceeded'), 'budget_seconds': 70, 'cpu_checks_stopped': sync},
+                 'The CPU safety checks did not finish within their 70 s limit. synccheck did not finish.'),
+                ({**self.cpu('cpu_check_memory_exceeded')}, 'The CPU safety checks ran out of memory while analyzing this kernel.'),
+                ({**self.cpu('checker_execution'), 'cpu_checks': blocked}, 'racecheck and synccheck did not finish.')):
+            with self.subTest(text=text):
+                report, _ = await self.evaluate(cpu, crash)
+                shown = tool_result(report, 2, None, messages='v11', next_steps='v2')
+                self.assertEqual((shown['status'], shown['stage'], shown['details']['cpu_check']), ('failed', 'gpu_run', text))
+                report, _ = await self.evaluate(cpu, self.PASS)
+                self.assertTrue(tool_result(report, 2, None, messages='v11')['message'].endswith('is not scored. ' + text))
 
     async def test_other_gate_outcomes_never_reach_the_gpu(self):
         for kind in ('checker_findings', 'compile_error', 'trace_error', 'source_contract'):
@@ -1115,6 +1260,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             return gate
         report, gates, gpu, _ = await self.evaluate(oom_gate())
         self.assertEqual((report['failure_kind'], report['exit_code'], gates), ('cpu_check_memory_exceeded', 0, 1))
+        self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['synccheck'], 'not_started': []})
         gpu.assert_not_called()
 
     async def test_rustc_killed_by_the_memory_limit_is_ungraded(self):
@@ -1302,6 +1448,25 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         for gates in ((absent(),), (killed_gate(exit_code=134, checks_seconds=50.), absent())):
             with self.assertRaises(SandboxInfrastructureError):
                 await self.evaluate(*gates)
+
+    async def test_a_repeat_does_not_say_that_a_check_the_first_run_reached_was_not_started(self):
+        from .core import tool_result
+        race = 'tirx-gate-timing racecheck_start 1.0\n'
+        sync = race + 'tirx-gate-timing synccheck_start 2.0\n'
+        for repeat, text in (
+                (dict(), 'The CPU safety checker crashed, and its repeat on the same kernel did not finish within its 600 s limit.'),
+                (dict(checks_seconds=80., oom_kills=1),
+                 'The CPU safety checker crashed, and its repeat on the same kernel ran out of memory.'),
+                (dict(exit_code=134, checks_seconds=80.), 'The CPU safety checker crashed twice.')):
+            with self.subTest(text=text):
+                report, _, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244., message=sync + 'Aborted'),
+                                                      killed_gate(message=race + 'Killed', **repeat))
+                self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['racecheck'], 'not_started': []})
+                gpu = {'failure_kind': 'gpu_runtime_error', 'evaluated_by': 'gpu', 'error': 'CUDA error', 'cpu_gate_unfinished': report}
+                self.assertEqual(tool_result(gpu, 2, None, messages='v11')['details']['cpu_check'], text + ' racecheck did not finish.')
+        # A single run that stopped in racecheck did not reach synccheck.
+        report, _, _, _ = await self.evaluate(killed_gate(checks_seconds=80., oom_kills=1, message=race + 'Killed'))
+        self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['racecheck'], 'not_started': ['synccheck']})
 
     async def test_a_crash_then_a_timed_out_repeat_keeps_the_crash(self):
         report, gates, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244.), killed_gate())

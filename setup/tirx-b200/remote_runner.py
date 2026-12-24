@@ -36,7 +36,7 @@ affected by the marker.
 import time as _time
 
 LOADED = _time.monotonic()
-TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
+TRUSTED = ('run_kernel.py', 'endless_iteration.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
 # A run_kernel request with --task-case (manifest task_case) brings the task's public case as well: this
 # file and what it reads, all of which the task's own sandbox shows the model.
 TASK_CASE = 'public_case.py'
@@ -62,7 +62,7 @@ DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
 DEADLINE_LINE = 'tirx-run-launch-deadline'
 FILE_LIMIT = 32 * 1024**2
 ARRAYS = '.out/run-output.npz'
-ARRAY_LIMIT = 4 * 1024**2
+ARRAY_LIMIT = 4 * 1024**2 + 64 * 1024  # run_kernel.SAVE_LIMIT + SAVE_HEADERS
 TEXT_LIMIT = 24000
 
 
@@ -174,28 +174,73 @@ CUDA_ERRORS = ('CUDA_ERROR', 'cudaError', 'illegal memory access', 'illegal inst
                'unspecified launch failure', 'an illegal', 'Xid')
 
 
+# The launcher's lines before go (tool_launcher.READY and PREPARING; test_run_tool requires them to match). The expressions of
+# a run_kernel request run before them and may print anything, also text without a newline.
+READY = 'tirx-ready'
+PREPARING = 'tirx-preparing'
+NOT_LAUNCHED = '{tool}: the run ended before {what}'
+NOT_LAUNCHED_IN_TIME = '{tool}: stopped at its time limit before {what}'
+
+
 def _until_ready(proc, deadline):
-    """(first stdout line or None, stdout after it, stderr so far), draining both pipes."""
+    """(the launcher's ready report or None, whether it came to its own imports, the other stdout, stderr so far),
+    draining both pipes until ready, their end or the deadline."""
+    import json
     import os
+    import re
     import selectors
-    out, err = bytearray(), bytearray()
+    out, err, ready = bytearray(), bytearray(), None
+    pattern = re.compile(b'(.?)' + READY.encode() + rb' (\{[^\n]*\})\n')
     with selectors.DefaultSelector() as selector:
         selector.register(proc.stdout, selectors.EVENT_READ, out)
         selector.register(proc.stderr, selectors.EVENT_READ, err)
-        while b'\n' not in out and selector.get_map():
+        while ready is None and selector.get_map():
             remaining = deadline - _time.monotonic()
             if remaining <= 0:
                 break
             for key, _ in selector.select(remaining):
                 chunk = os.read(key.fd, 65536)
-                if chunk:
-                    key.data.extend(chunk)
-                else:
+                if not chunk:
                     selector.unregister(key.fileobj)
-    if b'\n' not in out:
-        return None, bytes(out), bytes(err)
-    line, _, rest = bytes(out).partition(b'\n')
-    return line, rest, bytes(err)
+                    continue
+                key.data.extend(chunk)
+                start = max(0, len(out) - len(chunk) - 4096)
+                for line in list(pattern.finditer(bytes(out[start:]))) if key.data is out else ():
+                    try:
+                        ready = json.loads(line[2])
+                    except ValueError:  # not the launcher's
+                        continue
+                    out[start + line.start():start + line.end()] = line[1] and line[1] + b'\n'
+                    break
+    text, preparing = re.subn(b'(.?)' + PREPARING.encode() + b'\n', lambda m: m[1] and m[1] + b'\n', bytes(out))
+    return ready, bool(preparing), text, bytes(err)
+
+
+def _start(prepared, launched, tool, what, shown=None):
+    """Wait for the started sandbox's ready. Without it, prepared.result is the request's outcome: 'unavailable' when our
+    own imports did not finish in time, else what the process printed, and never exit code 0: nothing was launched."""
+    import subprocess
+    prepared.ready, preparing, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_SECONDS)
+    seconds = round(_time.monotonic() - launched, 3)
+    if prepared.ready is not None:
+        prepared.ready = {**prepared.ready, 'seconds': seconds}
+        return
+    late = False
+    try:  # its output has ended, or its time has
+        prepared.proc.wait(timeout=max(0.0, launched + READY_SECONDS - _time.monotonic()))
+    except subprocess.TimeoutExpired:
+        late = True
+        prepared.proc.kill()
+    out, err = prepared.proc.communicate()
+    shown = shown or _text
+    text, code, stderr = shown(prepared.stdout + out), prepared.proc.returncode, shown(prepared.stderr + err)
+    if late and preparing:
+        prepared.result = {'step': 'unavailable', 'error': 'the run was not ready in time', 'stderr': stderr[-4000:]}
+        return
+    if late or code == 0:
+        note = (NOT_LAUNCHED_IN_TIME if late else NOT_LAUNCHED).format(tool=tool, what=what)
+        text, code = text + ('\n' if text and not text.endswith('\n') else '') + note + '\n', 1
+    prepared.result = {'exit_code': code, 'stdout': text, 'stderr': stderr, 'timed_out': False, 'wall_seconds': seconds}
 
 
 def _text(data, limit=TEXT_LIMIT):
@@ -213,6 +258,7 @@ class _Prepared:
         self.ready = None
         self.deadline = None    # the checked launch's deadline (seconds) this run was started with
         self.case = None        # a --task-case run's files for compare_case, once it has launched
+        self.beside = {}        # a --task-case run's Python files, whose functions its expressions may call there
         self.later = None       # a shown_later run's (file, seconds left, stdout, stderr) for compare_case
 
     def close(self):
@@ -372,6 +418,7 @@ def compile_user(trusted, manifest, args):
         case = []
         if manifest.get('task_case'):
             case = ['--out', '/work/' + CASE]
+            prepared.beside = {name: data for name, data in files.items() if name.endswith('.py')}
             failed = _make_case(trusted, prepared.artifacts)
             if failed is not None:
                 prepared.result = failed
@@ -389,21 +436,9 @@ def compile_user(trusted, manifest, args):
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE)
-        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_SECONDS)
-        if line is not None and line.startswith(b'ready '):
-            import json
-            prepared.ready = {**json.loads(line[len(b'ready '):]), 'seconds': round(_time.monotonic() - launched, 3)}
-        else:
-            # It exited (or printed something else) before ready: e.g. an input the runner refused.
-            try:
-                out, err = prepared.proc.communicate(timeout=max(1.0, launched + READY_SECONDS - _time.monotonic()))
-            except subprocess.TimeoutExpired:
-                prepared.proc.kill()
-                out, err = prepared.proc.communicate()
-            text = (line + b'\n' if line else b'') + prepared.stdout + out
-            prepared.result = {'exit_code': prepared.proc.returncode, 'stdout': _text(text),
-                               'stderr': _text(prepared.stderr + err), 'timed_out': False, 'step': 'run',
-                               'wall_seconds': round(_time.monotonic() - launched, 3)}
+        _start(prepared, launched, 'run_kernel', 'the kernel was launched')
+        if prepared.result is not None:  # e.g. an input the runner refused
+            prepared.result.setdefault('step', 'run')
             prepared.close()
         prepared.compile['marks'] = [started, _time.monotonic()]
         return prepared
@@ -600,7 +635,7 @@ def run_user(prepared, trusted, manifest, args):
             result['task_case'] = True
             outputs = prepared.box.workspace / CASE / 'outputs.npz'
             if outputs.is_file() and not outputs.is_symlink() and outputs.stat().st_size <= CASE_LIMIT:
-                prepared.case = {CASE + '/outputs.npz': outputs.read_bytes(),
+                prepared.case = {**prepared.beside, CASE + '/outputs.npz': outputs.read_bytes(),
                                  CASE + '/kernel.json': (prepared.artifacts / 'kernel.json').read_bytes()}
         if manifest.get('shown_later') and result['exit_code'] == 0:
             later = prepared.box.workspace / CASE / SHOWN_LATER
@@ -962,20 +997,8 @@ def prepare_python(trusted, archive, arguments, overrides, precompile=None):
         if precompile is not None:
             prepared.compile = _precompile(trusted, files, arguments, overrides, precompile, prepared.artifacts)
             launched += prepared.compile['seconds']
-        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_SECONDS)
-        if line is not None and line.startswith(b'ready '):
-            import json
-            prepared.ready = {**json.loads(line[len(b'ready '):]), 'seconds': round(_time.monotonic() - launched, 3)}
-        else:
-            try:
-                out, err = prepared.proc.communicate(timeout=max(1.0, launched + READY_SECONDS - _time.monotonic()))
-            except subprocess.TimeoutExpired:
-                prepared.proc.kill()
-                out, err = prepared.proc.communicate()
-            text = (line + b'\n' if line else b'') + prepared.stdout + out
-            prepared.result = {'exit_code': prepared.proc.returncode, 'stdout': _tool_text(text),
-                               'stderr': _tool_text(prepared.stderr + err), 'timed_out': False,
-                               'wall_seconds': round(_time.monotonic() - launched, 3)}
+        _start(prepared, launched, 'kcoral_python', 'the program was started', _tool_text)
+        if prepared.result is not None:
             prepared.close()
         return prepared
     except BaseException:
@@ -995,6 +1018,8 @@ def run_python(prepared, trusted):
         if unavailable:
             return unavailable
         if prepared.result is not None:
+            if prepared.result.get('step') == 'unavailable':
+                return {**prepared.result, 'marks': marks}
             result = prepared.result
         else:
             prepared.proc.stdin.write(b'go\n')

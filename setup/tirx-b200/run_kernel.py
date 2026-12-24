@@ -41,6 +41,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        rounded to NAME's dtype.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
+                       A run that saves to the default file and is counted as a GPU run, or starts to simulate
+                       with --cpu, first renames the earlier run's file to run-output.previous.npz, unless
+                       this run's own options name that file. Any other run leaves it as it is.
   --save-only NAME[=EXPR]
                        save only this: a parameter, e.g. --save-only Y, or under the key NAME an
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
@@ -77,6 +80,7 @@ while it waits is withdrawn and not counted; one already on the GPU finishes and
 """
 import argparse
 import contextlib
+import functools
 import importlib.util
 import os
 from pathlib import Path
@@ -86,6 +90,7 @@ import time
 import traceback
 
 DEFAULT_SAVE = '/workspace/run-output.npz'
+PREVIOUS = 'run-output.previous.npz'  # beside it: the file of the run before
 MAX_BYTES = 512 * 1024**2
 PRINT_LINES = 90  # the printed result stays well inside what a tool result shows
 PREVIEW_LINES = 12
@@ -195,15 +200,34 @@ def storage_dtype(name):
     return np.dtype(f'uint{bits}')
 
 
+def shared():
+    """endless_iteration.py: beside this file on the GPU machine, the sandbox's sitecustomize.py; None without it."""
+    for name in ('endless_iteration', 'sitecustomize'):
+        try:
+            module = importlib.import_module(name)
+        except ImportError:
+            continue
+        if hasattr(module, 'checked_expression'):
+            return module
+    return None
+
+
 def load(path, entry=None):
     """(entry name, Function) of the kernel `entry` in the Python file `path`."""
     path = Path(path)
     if not path.is_file():
         raise RunError(f'{path} is not a file')
+    tools = shared()
+    if tools:
+        tools.install()
     import tvm_tirx  # noqa: F401  (the DSLs register their types on import)
     name = 'run_kernel_' + re.sub(r'\W', '_', path.stem)
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
+    if tools:
+        spec, module = tools.load_text(name, path)
+        tools.import_text(path.resolve().parent)  # the files beside it, which it may import
+    else:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     sys.path.insert(0, str(path.resolve().parent))
     try:
@@ -417,13 +441,13 @@ def before_launch(expressions, params, values, fill, raw):
 
 
 def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, checks=False, report=None,
-               expressions=()):
+               expressions=(), load=load, starting=lambda: None):
     """Simulate one kernel on the CPU. Returns {parameter name: output array} in declared dtypes.
 
     inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
     raw: names whose arrays are passed as raw bits. ctas: flattened CTA ids to simulate (default all).
     checks: also run synccheck and racecheck. report: a dict that receives details of the run, among them
-    `before`, before_launch of the expressions.
+    `before`, before_launch of the expressions. starting: called once the inputs and the kernel are ready.
     """
     np = _numpy()
     report = {} if report is None else report
@@ -460,6 +484,7 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
         from tirx_harness.numsim.api import ExecutionSubset
         subset = ExecutionSubset(cta_ids=tuple(ctas))
     module = transpile(simulated)
+    starting()
     result = Engine(max_workers=max(1, len(os.sched_getaffinity(0)))).run(module, dict(bound), subset=subset)
     shapes = {name: (shape, dtype) for name, shape, dtype in params}
     outputs = {name: from_storage(*shapes[name], value) for name, value in result.outputs.items()}
@@ -538,16 +563,26 @@ def helpers(expression, values):
 def evaluate(expression, values, what):
     # The names are the expression's globals, not its locals: a lambda or comprehension in it sees
     # only globals, so `np` and the parameters would otherwise be undefined there.
-    path = list(sys.path)
+    path, tools = list(sys.path), shared()
     try:
         if BESIDE is not None:
             sys.path.insert(0, str(BESIDE))
+            if tools:
+                tools.import_text(BESIDE)
         modules = {name: importlib.import_module(name) for name in helpers(expression, values)}
         return eval(expression, {**modules, **namespace(values), '__builtins__': __builtins__})
+    except SyntaxError as error:
+        raise RunError(syntax_text(expression, what, error)) from None
     except Exception as error:
         raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
     finally:
         sys.path[:] = path
+
+
+def syntax_text(expression, what, error):
+    if what == '--show' and re.match(r'\s*[A-Za-z_]\w*\s*=(?!=)', expression):
+        return f'--show takes EXPR, without NAME=, got {expression!r}'
+    return f'{what} {expression!r}: {type(error).__name__}: {error}'
 
 
 def assignment(text, flag):
@@ -627,7 +662,8 @@ def saved(outputs, path):
 # Exit codes of the stages, which the controller reads: 0 ran, 2 a problem with the request,
 # 3 the kernel did not compile, 1 anything else.
 COMPILE_FAILED = 3
-SAVE_LIMIT = 4 * 1024**2
+SAVE_LIMIT = 4 * 1024**2                # of values: a (16, 128, 512) output, float32 in the file, takes exactly this
+SAVE_HEADERS = 64 * 1024                # and what the .npz itself adds
 PROFILE_METRICS = {
     'gpu__time_duration.sum': 'duration',
     'sm__throughput.avg.pct_of_peak_sustained_elapsed': 'SM throughput %',
@@ -735,29 +771,35 @@ def launch(executable, args, limit):
 
 
 CHANNEL_FILE_LIMIT = 32 * 1024**2
-VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
-          '--save-only', '--reps', '--ctas'}
-
-
-def workspace_arguments(argv, cwd):
-    """argv with FILE, --inputs and --save as absolute paths seen from `cwd`."""
+def full_arguments(argv, cwd):
+    """argv as run_kernel.py's own parser (command_line) reads it: options under their full names, and FILE, --inputs
+    and --save as absolute paths seen from `cwd`. The controller uses it too, so that both read a command the same way.
+    What the parser refuses stays as it is."""
     import posixpath
-    out, expect, positional = [], None, False
-    for arg in argv:
-        if expect is not None:
-            out.append(posixpath.normpath(posixpath.join(cwd, arg)) if expect in ('--inputs', '--save') else arg)
-            expect = None
-        elif arg in VALUED:
-            out.append(arg)
-            expect = arg
-        elif '=' in arg and arg.split('=', 1)[0] in ('--inputs', '--save'):
-            option, value = arg.split('=', 1)
-            out.append(f'{option}={posixpath.normpath(posixpath.join(cwd, value))}')
-        elif not arg.startswith('-') and not positional:
-            out.append(posixpath.normpath(posixpath.join(cwd, arg)))
+    options = command_line()._option_string_actions
+    path = lambda text: posixpath.normpath(posixpath.join(cwd, text))
+    out, rest, positional, only = [], iter(argv), False, False
+    for arg in rest:
+        name, equals, value = arg.partition('=')
+        if only or not arg.startswith('-') or arg == '-':
+            out.append(arg if positional else path(arg))
             positional = True
-        else:
-            out.append(arg)
+            continue
+        if arg == '--':  # left out: FILE is an absolute path now, and options may be added after it
+            only = True
+            continue
+        if name.startswith('--') and name not in options:
+            begun = [option for option in options if option.startswith(name)]
+            name = begun[0] if len(begun) == 1 else name
+        action = options.get(name)
+        if action is None or action.nargs == 0:
+            out.append(name + equals + value)
+            continue
+        if not equals:
+            value = next(rest, None)
+        if value is not None and name in ('--inputs', '--save'):
+            value = path(value)
+        out += [f'{name}={value}'] if equals else [name] if value is None else [name, value]
     return out
 
 
@@ -775,7 +817,7 @@ def channel_run(argv, options):
     channel = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(channel)
     cwd, root = os.getcwd(), channel.WORKSPACE
-    argv = workspace_arguments(argv, cwd)
+    argv = full_arguments(argv, cwd)
     file = Path(os.path.normpath(os.path.join(cwd, options.file)))
     wanted = [file] + sorted(p for p in file.parent.glob('*.py') if p != file)
     if options.inputs:
@@ -800,7 +842,8 @@ def channel_run(argv, options):
         print(f'run_kernel: the files to send exceed {CHANNEL_FILE_LIMIT // 1024**2} MiB')
         return 2
     try:
-        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue())
+        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue(),
+                           ran=lambda: set_earlier_aside(options))
     except channel.Unavailable:
         return None
 
@@ -841,21 +884,27 @@ def running_line(frame, path):
     return f'{path.name}:{frame.f_lineno}' + (f' `{text}`' if text else '')
 
 
-def noted_load(path, entry=None):
-    """load(), with STAGE_NOTE lines on stderr."""
+def noted_load(path, entry=None, prefix=STAGE_NOTE):
+    """load(), with lines on stderr that start with prefix."""
     import signal
     import time
-    started, name = time.monotonic(), Path(path).name
+    started, name, large = time.monotonic(), Path(path).name, []
 
     def note(text):
         try:
-            os.write(2, f'{STAGE_NOTE}{text}\n'.encode())
+            os.write(2, f'{prefix}{text}\n'.encode())
         except OSError:
             pass
 
     def poll(signum, frame):
+        tools = shared()
+        found = tools.checked_expression(frame) if tools and not large else None
+        if found:
+            large.append('; ' + tools.said_expression(*found, path).rstrip('.'))
         note(f'loading {name}, which traces its kernels, had taken {time.monotonic() - started:.0f} s and was at '
-             f'{running_line(frame, path)}')
+             f'{running_line(frame, path)}{"".join(large)}')
+        if prefix != STAGE_NOTE:  # every line is shown, not only the last
+            large[:] = [''] * len(large)
 
     try:
         previous = signal.signal(signal.SIGALRM, poll)
@@ -868,7 +917,8 @@ def noted_load(path, entry=None):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-    note(f'{name} was loaded after {time.monotonic() - started:.0f} s and its kernel was being compiled')
+    if prefix == STAGE_NOTE:
+        note(f'{name} was loaded after {time.monotonic() - started:.0f} s and its kernel was being compiled')
     return loaded
 
 
@@ -1286,7 +1336,7 @@ def canary_stage(stdout):
 # here with the message the GPU run would print, and nothing goes to the GPU. The check follows the GPU
 # stages' own steps in their order, on CPU arrays of the declared shapes, and refuses only at a step
 # that fails whatever the kernel computes. At anything it cannot decide (an expression that may read
-# files, the environment or the clock; a kernel file that does not load here for a reason that may
+# files, the environment or the clock; a helper file or a kernel file that does not load here for a reason that may
 # differ on the GPU machine, _certain_load_failure; a step whose outcome depends on the values the kernel writes) it stops, and the run goes to the GPU.
 
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
@@ -1312,18 +1362,53 @@ class _Fails(Exception):
     """A step that fails on the GPU with an error other than RunError; args[0] is (text, exit code)."""
 
 
+def _check_syntax(options):
+    """RunError when an expression does not compile, or --set, --expect or --save-only is not NAME=EXPR."""
+    for flag, texts in (('--set', options.assignments), ('--expect', options.expect), ('--save-only', options.save_only),
+                        ('--show', options.show)):
+        for text in texts:
+            name, expression = ('', text) if flag == '--show' else save_only(text) if flag == '--save-only' else assignment(text, flag)
+            what = flag if flag in ('--show', '--save-only') else f'{flag} {name}='
+            try:
+                compile(expression.lstrip(' \t'), '<string>', 'eval')  # as eval() compiles it (it drops leading blanks)
+            except SyntaxError as error:
+                if sys.version_info[:2] == GPU_PYTHON:
+                    raise RunError(syntax_text(expression, what, error)) from None
+            except (ValueError, MemoryError, RecursionError):
+                pass
+
+
+def _check_names(options, entry, params):
+    """RunError when --set or --expect names no parameter that it can take."""
+    names = [name for name, _, _ in params]
+    unknown = sorted({assignment(text, '--set')[0] for text in options.assignments} - set(names))
+    if unknown:
+        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    tensors = [name for name, shape, _ in params if shape is not None]
+    for text in options.expect:
+        name = assignment(text, '--expect')[0]
+        if name not in tensors:
+            raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(tensors) or "none"}')
+
+
 def _check_expression(expression, values, what):
-    """evaluate(), where anything that could differ on the GPU machine is undecided rather than failed."""
+    """evaluate(), where anything that could differ on the GPU machine is undecided rather than failed. A helper file goes
+    to the GPU machine with the run: its error is certain there when it is one of its own Python (LOAD_FAILURES)."""
     try:
-        compile(expression.lstrip(' \t'), '<string>', 'eval')  # as eval() compiles it (it drops leading blanks)
-    except SyntaxError as error:
-        if sys.version_info[:2] != GPU_PYTHON:
-            raise _Undecided('another Python than the GPU machine\'s') from None
-        raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
-    except (ValueError, MemoryError, RecursionError):
-        raise _Undecided('expression does not compile here') from None
-    if OUTSIDE.search(expression) or helpers(expression, values):
+        compile(expression.lstrip(' \t'), '<string>', 'eval')
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        raise _Undecided('expression does not compile here') from None  # _check_syntax had its say
+    if OUTSIDE.search(expression):
         raise _Undecided('expression may read files, the environment or the clock')
+    if helpers(expression, values):
+        import io
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return evaluate(expression, values, what)
+        except RunError as error:
+            if sys.version_info[:2] == GPU_PYTHON and type(error.__context__).__name__ in LOAD_FAILURES:
+                raise
+            raise _Undecided('a helper file fails here for a reason that may differ on the GPU machine') from None
     try:
         return eval(expression, {**namespace(values), '__builtins__': __builtins__})
     except (MemoryError, RecursionError):
@@ -1398,13 +1483,16 @@ def _check_steps(options, signature=None):
         raise RunError('--check and --ctas apply to --cpu runs only')
     if not 1 <= options.reps <= 1000:
         raise RunError('--reps must be between 1 and 1000')
+    _check_syntax(options)
     if options.task_case:
         check_task_case(options)
         import public_case
+        signature = _check_signature(options, signature)
         try:
-            public_case.check_parameters(public_case.task_entry(), *_check_signature(options, signature))
+            public_case.check_parameters(public_case.task_entry(), *signature)
         except public_case.CaseError as error:
             raise RunError(f'--task-case: {error}') from None
+        _check_names(options, *signature)
         return  # the case, and what reads it, are made on the GPU machine
     try:
         fill = float(options.fill)
@@ -1414,6 +1502,12 @@ def _check_steps(options, signature=None):
         signature = _check_signature(options, signature)
         if times_task_case(options, signature):
             return True
+    unloaded = None
+    try:  # before the expressions: with a helper file they can take long
+        signature = _check_signature(options, signature)
+        _check_names(options, *signature)
+    except _Undecided as undecided:
+        unloaded = undecided
     values = {}
     if options.inputs:
         try:
@@ -1424,8 +1518,9 @@ def _check_steps(options, signature=None):
     for text in options.assignments:
         name, expression = assignment(text, '--set')
         values[name] = _check_expression(expression, values, f'--set {name}=')
+    if unloaded is not None:
+        raise unloaded
     if not values and not options.expect and not options.show and not options.save_only:
-        _check_signature(options, signature)
         return  # every parameter filled with --fill: only loading the kernel can fail for certain
     try:
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
@@ -1433,7 +1528,7 @@ def _check_steps(options, signature=None):
         raise _Undecided('memory or recursion') from None
     except Exception as error:
         raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
-    entry, params = _check_signature(options, signature)
+    entry, params = signature
     # host_values: the parameters, then each value as it is copied to the GPU.
     names = [name for name, _, _ in params]
     unknown = sorted(set(values) - set(names))
@@ -1484,8 +1579,10 @@ def _check_steps(options, signature=None):
             kind, text = failures.pop()
             raise RunError(text) if kind is RunError else _Fails((text, 1))
 
+    # One of these that is undecided leaves the others to be checked.
     for text in options.save_only:
-        output_expression(save_only(text)[1], '--save-only', lambda value: widened(np.asarray(value)))
+        with contextlib.suppress(_Undecided):
+            output_expression(save_only(text)[1], '--save-only', lambda value: widened(np.asarray(value)))
     try:
         before = {**given, **before_launch(options.expect, params, values, fill, options.raw)}
     except RunError:
@@ -1496,7 +1593,10 @@ def _check_steps(options, signature=None):
         name, expression = assignment(text, '--expect')
         if name not in outputs:
             raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
-        expected = _check_expression(expression, before, f'--expect {name}=')
+        try:
+            expected = _check_expression(expression, before, f'--expect {name}=')
+        except _Undecided:
+            continue
         try:
             compare(Printer(), name, outputs[name], expected, options.atol, options.rtol)
         except RunError:
@@ -1506,7 +1606,8 @@ def _check_steps(options, signature=None):
         except Exception as error:
             raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
     for expression in options.show:
-        output_expression(expression, '--show', formatted)
+        with contextlib.suppress(_Undecided):
+            output_expression(expression, '--show', formatted)
 
 
 def _check_result(options, signature):
@@ -1639,6 +1740,20 @@ def command_line():
     return parser
 
 
+def set_earlier_aside(options):
+    """Rename the earlier run's file at the default --save path to PREVIOUS, so that a run that saves nothing leaves none to
+    be read as its own (gqa_varlen_prefill 5498018.531 episode 5). Only for a run that took place: one refused before it
+    leaves the last output where it is. A file under a name the model chose stays, and so does one that this run's own
+    arguments name."""
+    path = Path(DEFAULT_SAVE)
+    read = [options.inputs or '', *options.assignments, *options.expect, *options.show, *options.save_only]
+    if Path(os.path.abspath(options.save)) == path and not any(path.name in text for text in read):
+        try:
+            path.replace(path.with_name(PREVIOUS))
+        except OSError:  # there is none
+            pass
+
+
 def main(argv=None, stdout=None):
     stdout = stdout or sys.stdout
     parser = command_line()
@@ -1766,7 +1881,8 @@ def main(argv=None, stdout=None):
                     raise RunError(f'--ctas takes comma-separated CTA ids, got {options.ctas!r}') from None
             outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
                                  raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report,
-                                 expressions=options.expect)
+                                 expressions=options.expect, load=functools.partial(noted_load, prefix='run_kernel: '),
+                                 starting=lambda: set_earlier_aside(options) if options.stage is None else None)
             before = report['before']
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
@@ -1789,10 +1905,15 @@ def main(argv=None, stdout=None):
             kept[name] = np.asarray(evaluate(expression, shown, '--save-only'))
         saved(kept or outputs, options.save)
         size = Path(options.save).stat().st_size
-        if options.stage is not None and size > SAVE_LIMIT:
+        if options.stage is not None and size > SAVE_LIMIT + SAVE_HEADERS:
             Path(options.save).unlink()
+            if not kept:  # never what this run already did, or cannot do
+                advice = '; use --save-only, --show or --expect' + ('' if options.task_case else ', or smaller shapes')
+            else:
+                advice = ('; --save-only NAME=EXPR saves only what EXPR selects' if any(map(str.isidentifier, options.save_only))
+                          else '')
             printer.add(f'not saved: the {"arrays" if kept else "parameters"} take {size / 1024**2:.1f} MiB, over the '
-                        f'{SAVE_LIMIT // 1024**2} MiB limit; use --save-only, --show or --expect, or smaller shapes')
+                        f'{SAVE_LIMIT // 1024**2} MiB limit{advice}')
         else:
             printer.add(f'saved to {options.save} ({", ".join(kept or outputs) or "none"}; narrow floats as float32)')
         if case is not None:

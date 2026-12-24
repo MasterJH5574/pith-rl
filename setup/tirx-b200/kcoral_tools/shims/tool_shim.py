@@ -59,6 +59,7 @@ WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of
 PROFILERS = {'kcoral_ncu': 'ncu', 'kcoral_nsys': 'nsys'}
 PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')  # python, python3, /opt/venv/bin/python, ...
 RUN_KERNEL = '/workspace/.tirx/run_kernel.py'
+RUN_KERNEL_MISSING = re.compile(r"[/'\"]run_kernel\.py['\"]")  # a missing file of exactly this name
 RUN_KERNEL_PATHS = ('.tirx/run_kernel.py', 'tk/run_kernel.py')  # other paths the model gives it by
 # A run's limit on the GPU (remote_runner.RUN_SECONDS). The harness's --timeout is the kcoral request's
 # limit and never extends it.
@@ -567,12 +568,14 @@ def refusal(tool, request, send, archive):
         return None
     text, code = refused.args
     lines = [*request.get('notes', []), text]
-    if 'No such file or directory' in text:
+    if 'No such file or directory' in text and tool == 'kcoral_python' and RUN_KERNEL_MISSING.search(text):
+        # Without the line about --send: a SwiGLU episode went on wrapping it in kcoral_python.
+        lines.append(f'{tool}: do not run run_kernel.py with {tool}. Run it directly: python {RUN_KERNEL} FILE ... '
+                     '(it sends the kernel to the GPU itself).')
+    elif 'No such file or directory' in text:
         names = ', '.join(sorted(local)) if local else None
         lines.append(f'{tool}: the files sent with --send are in /work, the directory the command runs in, under '
                      f'their own names: {names}' if names else f'{tool}: no files were sent with --send')
-        if tool == 'kcoral_python' and 'run_kernel.py' in text:
-            lines.append(f'{tool}: run_kernel.py runs on the GPU as its own command: python {RUN_KERNEL} FILE ...')
     elif text.startswith('ModuleNotFoundError'):
         lines.append(f'{tool}: a module in the workspace reaches the GPU only when it is sent with --send')
     lines.append(f'{tool}: {gpu_precheck.NOT_RUN}')

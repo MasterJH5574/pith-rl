@@ -36,8 +36,12 @@ MIN_LEN, MAX_LEN, TOKENS = 256, 4096, 32768
 # KV_LEN of the timed case (cases() yields it last), the same for every seed, so every timing is of the
 # same work: 16 evenly spaced lengths in a fixed mixed order.
 TIMED_LENGTHS = (364, 1444, 2524, 3604, 1012, 2092, 3172, 580, 1660, 2740, 796, 1876, 2956, 1228, 2308, 3388)
-# Lengths at and next to the bounds and to page boundaries.
-EXTREME_LENGTHS = (256, 4096, 257, 4095, 300, 320, 319, 4033, 1000, 256, 4096, 2048, 2049, 511, 512, 513)
+# Lengths at and next to the bounds and to page boundaries. A longest one is last: past its row of PAGE_TABLE the buffer ends,
+# so that a kernel that reads past a row is stopped by the checks (5498018.522, `PAGE_TABLE[b, it]` for `[b, it // 2]`).
+EXTREME_LENGTHS = (256, 4096, 257, 4095, 300, 320, 319, 4033, 1000, 256, 513, 2048, 2049, 511, 512, 4096)
+# The same with 513 last, for positional_key_dominates alone: how much of the seed's stream it draws depends on this order, and
+# the timed case after it must keep the bytes that reference_ms was measured on.
+MARKED_LENGTHS = (256, 4096, 257, 4095, 300, 320, 319, 4033, 1000, 256, 4096, 2048, 2049, 511, 512, 513)
 SCALE = 192 ** -0.5
 TASK_ID = 'mla_decode_bf16_b200_16_128_512_64_p64_v1'
 ENTRY = 'mla_decode'
@@ -160,7 +164,7 @@ def cases(seed):
     q = normal(B, H, D, scale=0.25)
     q[:, :, DC:] = 0.0
     q[:, np.arange(H), DC + np.arange(H) % DP] = 256.0
-    yield 'positional_key_dominates', _case(rng, EXTREME_LENGTHS, q, marks)
+    yield 'positional_key_dominates', _case(rng, MARKED_LENGTHS, q, marks)
     # Every score near -16 * 576 / sqrt(192): a running maximum that starts at 0 instead of -inf underflows.
     # The workers time the candidate on this last case: only its values and page order are seeded.
     yield 'negative_scores', _case(rng, TIMED_LENGTHS, 4 + normal(B, H, D, scale=0.5),

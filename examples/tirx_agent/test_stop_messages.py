@@ -165,13 +165,52 @@ class SimulatorErrorTests(Checks):
         long = DEADLOCK + '; warp 3 awaits x' * 400
         sites = {82088: [INIT]}
         printed = self.run_main('numsim', {'numsim': RuntimeError(long)}, sites=sites)[1]
-        start = ('No thread can continue in the simulation: 3 warps were blocked. For example, warp 0 waits for '
-                 f'phase value 0 on the mbarrier at shared-memory byte 82088 of CTA 0 (initialized at {INIT}) (recorded: 1 of 1 '
-                 'arrivals, 0 of 0 transaction bytes); warp 2 waits for phase value 1 on the mbarrier at shared-memory byte 72 '
+        start = ("No thread can continue in the simulation: 3 warps were blocked in the kernel's own waits. For example, warp 0 "
+                 f'waits for phase value 0 on the mbarrier at shared-memory byte 82088 of CTA 0 (initialized at {INIT}) (recorded: '
+                 'the last completed phase has value 1, with 1 of 1 arrivals and 0 of 0 transaction bytes; no arrive since then for '
+                 'the next phase, which has value 0). Warp 2 waits for phase value 1 on the mbarrier at shared-memory byte 72 '
                  'of CTA 0 (recorded: 0 of 1 arrivals, 0 of 16 transaction bytes).\nNumSim artifact execution failed: ')
         self.assertEqual(printed['error'][:len(start)], start)
         self.assertEqual(printed['reason'][:200], start[:200])
         self.assertIn('characters left out] ...', printed['error'])
+
+    def test_the_counts_of_a_blocked_wait_are_given_with_their_phase(self):
+        def said(phase, arrived, expected, done, bytes_expected):
+            return self.run_main('numsim', {'numsim': RuntimeError(
+                'executor deadlock after 9 polls; blocked warps: [0]; warp 0 awaits mbarrier.try_wait key mbarrier[allocation#0+72]'
+                f'[op=0]@cta[0]#path=[72] phase {phase}; arrived=[0], missing=[], expected=[], '
+                f'arrival_count={arrived}/{expected}, transactions={done}/{bytes_expected}')})[1]['error'].split('(recorded: ')[1].split(').')[0]
+
+        completed = ('the last completed phase has value {}, with {} of {} arrivals and {} of {} transaction bytes; no arrive since '
+                     'then for the next phase, which has value {}')
+        for wait, text in (
+                ((0, 1, 1, 0, 0), completed.format(1, 1, 1, 0, 0, 0)),  # arrive; wait(0); arrive; wait(0): the value is wrong
+                ((1, 1, 1, 0, 0), completed.format(0, 1, 1, 0, 0, 1)),  # arrive; wait(1), or a missing second arrive
+                ((1, 1, 1, 64, 64), completed.format(0, 1, 1, 64, 64, 1)),
+                ((1, 2, 2, 0, 0), completed.format(0, 2, 2, 0, 0, 1)),  # one of two arrivals dropped out: still 2 in that phase
+                ((1, 1, 2, 0, 0), '1 of 2 arrivals, 0 of 0 transaction bytes'),  # initialized for 3, one dropped out, one arrived since
+                ((0, 1, 1, 0, 64), '1 of 1 arrivals, 0 of 64 transaction bytes'),
+                ((0, 0, 1, 0, 0), '0 of 1 arrivals, 0 of 0 transaction bytes'),
+                ((0, 3, 4, 0, 0), '3 of 4 arrivals, 0 of 0 transaction bytes'),
+                ((1, 0, 0, 0, 0), '0 of 0 arrivals, 0 of 0 transaction bytes')):  # no counts to tell a completed phase by
+            with self.subTest(wait=wait):
+                self.assertEqual(said(*wait), text)
+
+    def test_a_barrier_without_an_initialization_has_no_phase(self):
+        raw = "mbarrier.try_wait used uninitialized physical barrier 72"
+        printed = self.run_main('numsim', {'numsim': RuntimeError(raw)})[1]
+        self.assertIn(raw, printed['error'])
+        self.assertNotIn('completed phase', json.dumps(printed))
+
+    def test_a_long_reason_ends_with_a_sentence(self):
+        from . import finding_feedback as ff
+        cr = ff.check_record
+        first, second = 'One `a. b` ' + 'x' * 300 + '.', 'Two ' + 'y' * 300 + '.'
+        self.assertEqual(cr.clip_sentences(f'{first} {second}', 700), f'{first} {second}')
+        cut = cr.clip_sentences(f'{first} {second} `c. ' + 'z' * 300, 700)
+        self.assertEqual(cut, f'{first} {second} (more in next_step)')
+        self.assertEqual(cr.clip_sentences(first + ' `c. ' + 'z' * 600, 700), f'{first} (more in next_step)')
+        self.assertLessEqual(len(cr.clip_sentences('x' * 900, 700)), 700)
 
     def test_scale_copies_that_differ(self):
         raw = 'NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 5 failed: raw TCGEN block-scale replicas disagree'

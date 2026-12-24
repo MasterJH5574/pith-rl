@@ -28,6 +28,7 @@ import asyncio
 import base64
 import contextvars
 import hashlib
+import importlib.util
 import io
 import json
 import posixpath
@@ -44,12 +45,14 @@ from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JU
                                check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import api_hints
 from . import run_tool
+from .judge_build import PREPARE_CPU
 from .kcoral_evaluator import RequestCancelled, precheck_judge
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
            'harness_benchmark_common.py': BASE / 'upstream/benchmark_common.py',
-           'tool_launcher.py': BASE / 'tool_launcher.py', 'gpu_check.py': BASE / 'gpu_check.py'}
+           'tool_launcher.py': BASE / 'tool_launcher.py', 'gpu_check.py': BASE / 'gpu_check.py',
+           'endless_iteration.py': BASE / 'endless_iteration.py'}
 # The RL config's "precompile_python" (default false: no part of a request changes). "files" compiles the kernels
 # of the Python files sent with a kcoral_python request in its cpu_only step, "script" also runs the script there
 # until it needs the GPU; the script's compiles under the lease then find them (setup/tirx-b200/precompile.py).
@@ -66,7 +69,6 @@ WRITE_CHUNK = 1024 * 1024
 WORKSPACE = '/workspace'
 JUDGE_WORK = '/work'
 SAVED = '/work/.out/run-output.npz'
-DEFAULT_SAVE = '/workspace/run-output.npz'
 FILE_LIMIT = 32 * 1024**2
 DEFAULT_LIMIT = 40  # GPU runs per episode (config "gpu_run_limit")
 PROFILE_COST = 2
@@ -110,7 +112,12 @@ SHOWN_ABOVE = ' The output above is what it had printed by then.'
 PRINTED_NOTHING = ' It had printed nothing by then.'
 # run_kernel's compile (remote_runner.compile_user and prepare_profile) has its own limits and precedes any launch.
 COMPILE_STOPPED = ('{tool}: the compile was stopped at its time limit (' + f'{CPU_SECONDS} s of CPU time or 120 s of '
-                   'wall-clock time); the kernel was not launched. ' + NOT_THE_QUEUE)
+                   'wall-clock time); the kernel was not launched. This says nothing about whether the kernel is correct. '
+                   '{evaluate}' + NOT_THE_QUEUE)
+# Left out for a kernel chosen with --entry, which evaluate does not compile. The limit is higher for a verified unrolled
+# loop (judge_build.PREPARE_CPU).
+EVALUATE_COMPILE = (f"evaluate compiles the task's kernel, once its CPU checks have passed, with a longer limit: at least "
+                    f'{PREPARE_CPU[False][0]} s of CPU time. ')
 # run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
 STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
 # What Compute Sanitizer said first about the device (remote_runner._device_errors). Causal prefill episode 4 ran it five
@@ -166,10 +173,11 @@ def first_device_error(tool, found):
             NO_LINE_INFO if re.fullmatch(r'\S+\+0x[0-9a-f]+', found['at']) else '')
 
 
-def compile_stopped(tool, stderr):
-    """COMPILE_STOPPED with the last thing the compile said it was doing."""
+def compile_stopped(tool, stderr, argv):
+    """COMPILE_STOPPED for the run with these arguments, with the last thing the compile said it was doing."""
+    evaluate = '' if any(arg.startswith('--en') for arg in argv) else EVALUATE_COMPILE
     notes = STAGE_NOTES.findall(stderr)
-    return COMPILE_STOPPED.format(tool=tool) + (f' At its last report, {notes[-1]}.' if notes else '')
+    return COMPILE_STOPPED.format(tool=tool, evaluate=evaluate) + (f' At its last report, {notes[-1]}.' if notes else '')
 
 
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
@@ -273,38 +281,35 @@ def _tool_shaped(gpu):
     return posixpath.basename(posixpath.dirname(tokens[1])) == '.tirx' and name in ('run_kernel', *TOOLS)
 
 
+def _run_kernel_module():
+    """run_kernel.py, for its argument parser: one list of options for the tool and this side of it."""
+    import sys
+    spec = importlib.util.spec_from_file_location('_tirx_run_kernel', TRUSTED['run_kernel.py'])
+    module = importlib.util.module_from_spec(spec)
+    path = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = path  # it adds the sandbox's directory
+    return module
+
+
+RUN_KERNEL = _run_kernel_module()
+
+
 def absolute_arguments(argv, cwd):
-    """run_kernel's FILE, --inputs and --save as workspace paths seen from `cwd`."""
-    if cwd == WORKSPACE:
-        return list(argv)
-    valued = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
-              '--save-only', '--reps', '--ctas'}
-    out, expect, positional = [], None, False
-    for arg in argv:
-        if expect is not None:
-            out.append(posixpath.join(cwd, arg) if expect in ('--inputs', '--save') else arg)
-            expect = None
-        elif arg in valued:
-            out.append(arg)
-            expect = arg
-        elif arg.split('=', 1)[0] in ('--inputs', '--save') and '=' in arg:
-            option, value = arg.split('=', 1)
-            out.append(f'{option}={posixpath.join(cwd, value)}')
-        elif not arg.startswith('-') and not positional:
-            out.append(posixpath.join(cwd, arg))
-            positional = True
-        else:
-            out.append(arg)
-    return out
+    """run_kernel's arguments with every option under its full name, and FILE, --inputs and --save as absolute paths seen
+    from `cwd`."""
+    return RUN_KERNEL.full_arguments(argv, cwd)
 
 
-def _parser():
-    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
-    parser.add_argument('file')
-    parser.add_argument('--inputs')
-    parser.add_argument('--save', default=DEFAULT_SAVE)
-    parser.add_argument('--task-case', action='store_true')
-    return parser
+def _options(argv):
+    """run_kernel's arguments, parsed as run_kernel.py does; ValueError with argparse's message."""
+    def refuse(message):
+        raise ValueError(message)
+    parser = RUN_KERNEL.command_line()
+    parser.error = refuse
+    return parser.parse_known_args(argv)[0]
 
 
 def workspace_path(path):
@@ -473,7 +478,8 @@ class GpuRunner:
     async def __call__(self, environment, argv):
         """run_kernel as a whole command: its files from a workspace snapshot."""
         try:
-            options, _ = _parser().parse_known_args(argv)
+            argv = absolute_arguments(argv, WORKSPACE)
+            options = _options(argv)
             file = workspace_path(options.file)
             inputs = workspace_path(options.inputs) if options.inputs else None
             save = workspace_path(options.save)
@@ -595,7 +601,8 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {envelope.get("stderr")}', flush=True)
             return self.refused(no_case('run_kernel', envelope), code=1), []
-        if results_lost(envelope) and service.get('status') == 'COMPLETED':
+        lost = results_lost(envelope) and service.get('status') == 'COMPLETED'
+        if lost:
             self.used -= cost
             if mark is not None:
                 clock.exclude_since('judge_infra_failure', mark)
@@ -613,7 +620,8 @@ class GpuRunner:
         if arrays is not None:
             writes.append({'path': save, 'data': base64.b64decode(arrays), 'overwrite': True,
                            'failed': f'(the arrays could not be written to {save}: {{error}})'})
-        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text}, writes
+        # 'ran': a counted run, whose tool sets the earlier run's saved arrays aside (run_kernel.set_earlier_aside).
+        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text, 'ran': not lost}, writes
 
     async def tool(self, environment, tool, argv, cwd=WORKSPACE):
         """A harness tool request as a whole command: the shim parses and packs it in the workspace
@@ -720,7 +728,7 @@ class GpuRunner:
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
         limit = 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
         if limit in ('wall', 'cpu') and outcome.get('step') == 'compile':
-            lines.append(compile_stopped(tool, said))
+            lines.append(compile_stopped(tool, said, argv))
         elif limit:
             wall = outcome.get('wall_seconds')
             lines.append(STOPPED[limit].format(
@@ -782,14 +790,14 @@ class GpuRunner:
             return {'exit_code': 2, 'output': f'GPU request refused: {error}'}
         if tool == 'run_kernel':
             try:
-                options, _ = _parser().parse_known_args(argv)
-                file = workspace_path(posixpath.join(cwd, options.file))
-                inputs = workspace_path(posixpath.join(cwd, options.inputs)) if options.inputs else None
-                save = workspace_path(posixpath.join(cwd, options.save))
+                argv = absolute_arguments(argv, cwd)
+                options = _options(argv)
+                file = workspace_path(options.file)
+                inputs = workspace_path(options.inputs) if options.inputs else None
+                save = workspace_path(options.save)
                 files = selected_files(archive, file, inputs)
             except (argparse.ArgumentError, ValueError, SystemExit, tarfile.TarError) as error:
                 return {'exit_code': 2, 'output': f'run_kernel: {error}'}
-            argv = absolute_arguments(argv, cwd)
             async with self.lock:
                 result, writes = await self._run(argv, files, file, inputs, save)
         else:
@@ -799,7 +807,7 @@ class GpuRunner:
             async with self.lock:
                 result, writes = await self._tool(tool, argv, parsed, archive)
         return {'exit_code': result['exit_code'], 'output': result['output'],
-                **({'cancelled': True} if result.get('cancelled') else {}),
+                **{key: True for key in ('cancelled', 'ran') if result.get(key)},
                 'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
 
     async def _attempts(self, call, record):
@@ -830,7 +838,7 @@ class GpuRunner:
         what = 'compile' if envelope.get('step') == 'compile' else 'expression' if envelope.get('shown') else 'GPU launch'
         # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
         # than the run's time limit: the same outcome, so the same text.
-        stopped = (compile_stopped('run_kernel', said) if what == 'compile' else
+        stopped = (compile_stopped('run_kernel', said, argv) if what == 'compile' else
                    EXPRESSIONS_STOPPED if what == 'expression' else
                    f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         if envelope.get('timed_out') or envelope.get('launch_deadline'):
@@ -863,7 +871,7 @@ class GpuRunner:
         manifest = {'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
         if self.launch_deadline:
             manifest['launch_deadline'] = True  # remote_runner.compile_user
-        trusted, case = self.trusted, self.case is not None and _parser().parse_known_args(args)[0].task_case
+        trusted, case = self.trusted, self.case is not None and _options(args).task_case
         if case:
             manifest['task_case'] = True  # remote_runner.run_user
             trusted = {**trusted, **self.case}

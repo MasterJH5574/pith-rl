@@ -1575,7 +1575,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
     with self.subTest(bad=bad), self.assertRaises(ValueError):
      worker.check_loader(bad,rootfs,worker.TOOL_LOADER_NAMES)
   source=Path(worker.__file__).read_text()
-  self.assertIn("['/bin/bash', '-c', request['command']]",source)
+  self.assertIn("'/bin/bash', '-c', request['command']]",source)
   self.assertIn("'LD_LIBRARY_PATH=/run/tirx-loader'",source)
 
  def test_docker_build_matches_the_judge_sandbox_layout(self):

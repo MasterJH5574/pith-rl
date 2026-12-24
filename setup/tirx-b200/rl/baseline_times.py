@@ -36,8 +36,8 @@ from examples.tirx_agent.performance_reward import COMPILER, DEVICE, HARNESS_CAL
 from examples.tirx_agent.task_registry import find_task_id  # noqa: E402
 
 # Oracles (reference_sha256) before cases other than the timed one were added, before more kernels were accepted
-# (mxfp8_quantize), or before the NumSim case changed (all others): torch_reference is the same, and
-# test_oracle_timed_case.py holds the timed case to the same bytes.
+# (mxfp8_quantize), before other cases changed (mla_decode, paged_gqa_decode, rope_kv_append), or before the NumSim case changed (all others):
+# torch_reference is the same, and test_oracle_timed_case.py holds the timed case to the same bytes.
 EARLIER = {
     'grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2': ('35e938da', '96654aa3'),
     'gemm_mlp_bf16_b200_256_8192_4096_v2': ('c98a5b25', 'a1acf76b'),
@@ -64,12 +64,13 @@ EARLIER = {
     'gemma_add_rmsnorm_bf16_b200_768_7168_v1': '487dcac0',
     'mxfp8_gemm_e4m3_b200_2048_4096_2048_v1': '7f5d5539',
     'nvfp4_gemm_e2m1_b200_2048_4096_4096_v1': '40161635',
-    'paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1': '5a5f83b8',
+    'paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1': ('5a5f83b8', '0b19ff58'),
+    'paged_gqa_decode_bf16_b200_64_32_8_128_p16_v1': 'de869b1e',
     'moe_routing_fp32_b200_32768_256_g8_4_k8_v1': ('64686356', '30fc749d'),
     'gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1': '1122d619',
-    'mla_decode_bf16_b200_16_128_512_64_p64_v1': '714ca61e',
+    'mla_decode_bf16_b200_16_128_512_64_p64_v1': ('714ca61e', 'fbcde046'),
     'top_k_top_p_fp32_b200_64_32000_v1': 'c364462b',
-    'rope_kv_append_bf16_b200_32_8192_8_128_p64_v1': '7ba894df',
+    'rope_kv_append_bf16_b200_32_8192_8_128_p64_v1': ('7ba894df', 'b1cba043'),
 }
 # Shown at their calibration time: the CPUs of the judge's host were saturated during most of their recorded requests,
 # which slows PyTorch on these tasks, while the calibration ran on an unloaded host.

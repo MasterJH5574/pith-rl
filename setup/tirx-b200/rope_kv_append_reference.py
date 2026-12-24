@@ -138,9 +138,10 @@ def cases(seed):
     yield 'empty_sequences', _case(rng, new, rng.integers(0, 640, size=B))
     # One new token in all, for a sequence in the middle.
     yield 'one_new_token', _case(rng, (np.arange(B) == 13).astype('int64'), rng.integers(0, 640, size=B))
-    # Two sequences fill their caches from the first position to the last.
-    yield 'full_sequences', _case(rng, np.where(np.isin(np.arange(B), (4, 27)), MAXL, 0),
-                                  np.where(np.isin(np.arange(B), (4, 27)), 0, rng.integers(0, 640, size=B)))
+    # Two sequences fill their caches from the first position to the last. One is the last sequence, which gets only its
+    # first pages in the other cases: past its row of PAGE_TABLE the buffer ends.
+    yield 'full_sequences', _case(rng, np.where(np.isin(np.arange(B), (4, B - 1)), MAXL, 0),
+                                  np.where(np.isin(np.arange(B), (4, B - 1)), 0, rng.integers(0, 640, size=B)))
     # Magnitudes from 2^-20 to 2^20 and pairs whose rotation nearly cancels.
     exponents = rng.integers(-20, 21, size=(T, HKV, D)).astype('float32')
     k = _normal(rng, (T, HKV, D)).astype('float32') * np.exp2(exponents)
@@ -152,10 +153,18 @@ def cases(seed):
 
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
-    mistakes (examples/tirx_agent, assert_rejected). The timed lengths, but one sequence in the middle and the last
-    one get no new token: K_NEW and V_NEW end in padding."""
-    new = np.where(np.isin(np.arange(B), (3, B - 1)), 0, TIMED_NEW)
-    return 'mixed', _case(np.random.default_rng(0), new, TIMED_POS)
+    mistakes (examples/tirx_agent, assert_rejected). The timed lengths, but sequences 3 and B - 2 get no new token,
+    and the last one gets the tokens of B - 2 and uses its whole row of PAGE_TABLE: a read past it leaves the buffer.
+    K_NEW and V_NEW end in padding, and the last sequence ends as many positions before MAXL: padding appended to it
+    changes the cache. Sequence 10 fills its cache to the last position; 25 is shorter, for the pages. Sequence 5 appends
+    more than 2048 tokens (a kernel of 5498018.801 episode 14 took no more), and 8 and 22 fewer, for the total.
+    empty_sequences has empty sequences at the end."""
+    new, pos = np.array(TIMED_NEW), np.array(TIMED_POS)
+    new[-1], new[[3, B - 2]] = new[B - 2], 0
+    new[[5, 8, 22]] = 2100, 442, 1
+    pos[-1] = MAXL - (T - new.sum()) - new[-1]
+    pos[10], pos[25] = MAXL - new[10], 1476
+    return 'mixed', _case(np.random.default_rng(0), new, pos)
 
 
 def assess(before, after, expected):

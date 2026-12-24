@@ -129,6 +129,12 @@ PREBUILT = Path('opt/tirx-numsim-build')
 # (core.read_kernel).
 ARTIFACT_MISSING = 66
 ARTIFACT_SECONDS = 60  # its wall-clock limit; it takes 0.1 s
+# A load that takes longer is left to the CPU gate (load_check.py). Of 2,984 kernels, 99% loaded within 6 s and all within
+# 82 s; an iteration that never ends reaches the load's memory limit (harness_check.TRACE_BYTES) after about 55 s.
+LOAD_CHECK_SECONDS = 90
+LOAD_CHECK_ARGV = ['/usr/bin/env', '-C', '/', '/opt/venv/bin/python', '/opt/load_check.py']
+NO_LOAD_CHECK_ARGV = ['/bin/echo', '{}']  # the executor does not pin it: undecided
+REQUEST_SECONDS = {'artifact': ARTIFACT_SECONDS, 'load_check': LOAD_CHECK_SECONDS}
 ARTIFACT_ARGV = ['/bin/sh', '-c', 'p=$(readlink -f /workspace/kernel.py) && '
                  'case $p in /proc/*|/sys/*|/dev/*) false;; esac && test -f "$p" && test -r "$p" && cat "$p"; '
                  f's=$?; test $s = 1 && exit {ARTIFACT_MISSING}; exit $s']
@@ -152,7 +158,7 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'check_record.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
-                    'checker_compat.py', 'public_case.py', 'tirx-exec.py'}
+                    'checker_compat.py', 'public_case.py', 'load_check.py', 'endless_iteration.py', 'tirx-exec.py'}
 
 
 # Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
@@ -436,9 +442,11 @@ def opt_view(image_opt, view, files, binds=None, masks=()):
 # contract (factory_contract.py and the exploration_contract.py it imports) is pinned with them, so a
 # contract message can change by re-promoting an executor instead of rebuilding the image. An
 # executor promoted before gate pins existed pins none, and one promoted before the contracts were
-# pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest.
+# pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest. Only an executor that
+# pins load_check.py has the load check; the CPU gate alone decides for the others.
 GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'check_record.py', 'factory_contract.py',
-              'exploration_contract.py', 'public_case.py')
+              'exploration_contract.py', 'public_case.py', 'endless_iteration.py', 'load_check.py')
+GATE_FILES_WITHOUT_LOAD_CHECK = tuple(name for name in GATE_FILES if name not in ('endless_iteration.py', 'load_check.py'))
 LEGACY_GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
 
 
@@ -446,11 +454,11 @@ def gate_files(pins, root=SPEC_ROOT):
     """{sandbox path: verified bytes} of the pinned gate files; empty when the executor pins none."""
     if pins == {}:
         return {}
-    accepted = [{f'/opt/{name}': name for name in names} for names in (GATE_FILES, LEGACY_GATE_FILES)]
+    accepted = [{f'/opt/{name}': name for name in names} for names in (GATE_FILES, GATE_FILES_WITHOUT_LOAD_CHECK, LEGACY_GATE_FILES)]
     expected = next((names for names in accepted if isinstance(pins, dict) and set(pins) == set(names)), None)
     if expected is None:
         raise RuntimeError(f'The executor must pin exactly the gate files {sorted(accepted[0])} '
-                           f'(or, promoted earlier, {sorted(accepted[1])}); re-validate and re-promote it')
+                           f'(or, promoted earlier, {sorted(accepted[1])} or {sorted(accepted[2])}); re-validate and re-promote it')
     files = {}
     for destination, source in expected.items():
         pin = pins[destination]
@@ -462,6 +470,10 @@ def gate_files(pins, root=SPEC_ROOT):
                                're-validate and re-promote the executor')
         files[destination] = data
     return files
+
+
+# On PYTHONPATH in the model's commands only: run_tool.py seeds a sitecustomize.py there (endless_iteration.py).
+COMMAND_PYTHON = '/workspace/.tirx/python'
 
 
 def sandbox_environment(task, cpus):
@@ -1364,7 +1376,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/bin/bash', '-c', request['command']], 16000
+                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, '/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
@@ -1373,13 +1385,16 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             elif method == 'cpu_gate':
                 argv = ['/bin/sh', '-c', GATE_COMMAND]
                 limit = 1_000_000
+            elif method == 'load_check':  # from /, where no file of the model can be imported
+                argv = LOAD_CHECK_ARGV if LOAD_CHECK_ARGV[-1] in spec_files else NO_LOAD_CHECK_ARGV
+                limit = 1_000_000
             else:
                 raise ValueError('Unknown RPC method')
             # The CPU time of the request's processes, as judge_prepare reports it: each process runs
             # under RLIMIT_CPU (enroot_entry.py), so a kill at that limit is told apart from other kills
             # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request
-            # but the kernel's read.
-            seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout
+            # but those of REQUEST_SECONDS.
+            seconds = min(args.timeout, REQUEST_SECONDS.get(method, args.timeout))
             cpu_seconds = cpu_time_limit(method, seconds, allotted_cpus)
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
