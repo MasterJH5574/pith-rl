@@ -996,6 +996,18 @@ class KcoralQueueTests(unittest.TestCase):
   self.assertIn(timing['slot_index'],range(module.KCORAL_MAX_IN_FLIGHT))
   self.assertIsInstance(timing['queue_position'],int)
 
+ def test_an_unreadable_report_is_an_infrastructure_error_with_its_first_bytes(self):
+  import tempfile
+  from . import kcoral_evaluator as module
+  for change in (lambda text:'cudnn_handle created for device_id = 0\n'+text,lambda text:'',lambda text:f'[{text}]'):
+   with tempfile.TemporaryDirectory() as root:
+    evaluator,client,src=self.evaluator_and_client(root)
+    envelope=client.execute.return_value.results['evaluation'];envelope['stdout']=change(envelope['stdout'])
+    with patch.object(module,'Client',return_value=client),self.assertRaises(module.EvaluationInfrastructureError) as caught:
+     evaluate(evaluator,src,Path(root)/'evaluation')
+    self.assertIn(repr(envelope['stdout'][:300]),str(caught.exception))
+    self.assertNotIn(str(caught.exception),module.RETRYABLE_JUDGE_ERRORS)
+
  def test_the_retry_window_starts_when_the_request_leaves_the_slot_queue(self):
   # 2026-12-12 v12i: 81 min in the slot queue closed a window counted from the evaluate call.
   import tempfile,time

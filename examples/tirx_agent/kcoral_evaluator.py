@@ -143,6 +143,17 @@ class EvaluationInfrastructureError(RuntimeError):
     pass
 
 
+def printed_report(text, step):
+    """The report a finished worker printed. One that cannot be read is our failure, never the kernel's."""
+    try:
+        report = json.loads(text)
+    except ValueError:
+        report = None
+    if not isinstance(report, dict):
+        raise EvaluationInfrastructureError(f'The {step} worker printed no readable report: {text[:300]!r}')
+    return report
+
+
 JUDGE_BUSY = 'kcoral is busy; retry when idle'
 JUDGE_DISCONNECTED = 'kcoral connection lost before a response; retry'
 # Conditions where the judge returned no result, so resubmitting the identical request is
@@ -1229,10 +1240,7 @@ class KcoralEvaluator:
         expected = set(self.shape.artifacts)
         build['ready'] = False
         if build['exit_code'] == 0:
-            try:
-                build['ready'] = json.loads(build['stdout']) == {'prepared': True}
-            except ValueError:
-                raise EvaluationInfrastructureError('Trusted build returned no report') from None
+            build['ready'] = printed_report(build['stdout'], 'build') == {'prepared': True}
             if build['ready'] and set(build['artifacts']) != expected:
                 raise EvaluationInfrastructureError('Trusted build exported an unexpected artifact set')
         if build['exit_code'] == 0 or build_cpu_limit_reached(build, large_compile):
@@ -1295,7 +1303,7 @@ class KcoralEvaluator:
         if not build['ready']:
             # The worker's own verdict before any GPU work (source contract, compile error).
             # It leaves the GPU's identity fields empty; no judge request is made.
-            report = json.loads(build['stdout'])
+            report = printed_report(build['stdout'], 'build')
             report = self._check_identity(report, source)
             report.update(service_request_id=None, service_instance_id=None, device_uuid=None,
                           isolation=BUILD_ISOLATION, trusted_source_hashes=build['source_hashes'],
@@ -1472,7 +1480,7 @@ class KcoralEvaluator:
                 if kind == 'gpu_execution_error' and in_own_phase(report):
                     report['failure_kind'] = 'execution'  # not the kernel's by itself: _execution_verdict decides
         else:
-            report=json.loads(envelope['stdout'])
+            report = printed_report(envelope['stdout'], 'measure')
             if report.get('failure_kind') == 'execution' and envelope.get('phase'):
                 report['phase'] = envelope['phase']  # where it was raised (refused_tensor_map)
         report = self._check_identity(report, source)
