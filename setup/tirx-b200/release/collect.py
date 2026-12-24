@@ -49,5 +49,5 @@ def collect(spool, results, tries=1, wait=30):
 
 
 if __name__ == '__main__':
-    left = collect(sys.argv[1], sys.argv[2], tries=8)
+    left = collect(sys.argv[1], sys.argv[2], tries=int(os.environ.get('COLLECT_TRIES', 8)))
     print(f'NOT COPIED {len(left)}: {left[:3]}; they stay in {sys.argv[1]}' if left else 'all results copied'); sys.exit(bool(left))

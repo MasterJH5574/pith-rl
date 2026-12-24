@@ -18,7 +18,12 @@ quiet() {  # no check of any run is on this node; a step that just ended may be 
     live=$(grep 'pith-rl/relcheck-' <<< "$live" | grep -vE 'relcheck-(layer|collect)$') || return 0
     sleep 5; done
   echo "a check of a run is still on this node, so nothing is collected: ${live:0:300}"; return 1; }
-collect() { local s; quiet || return 1; for s in /tmp/pith-rl-relcheck-spool-*; do [[ $s == "$spool" && -d $s || -O $s && -f $s/OWNER ]] || continue; into "$s" || [[ $s != "$spool" ]] || return 1; done; }  # of other commits too: a result belongs to its files
+collect() {  # this commit's results; at the start of a run ("all") also what other commits left, unless one of them may be at work here (its layer step included)
+  quiet || return 1; [[ ! -d $spool ]] || into "$spool" || return 1
+  [[ ${1:-} == all ]] || return 0
+  local s live; live=$(squeue -h -s -w "${SLURMD_NODENAME:-$(hostname)}" -o '%i %j') || return 0
+  ! grep 'pith-rl/relcheck-' <<< "$live" | grep -qvE "\.${SLURM_STEP_ID:-none} " || return 0
+  for s in /tmp/pith-rl-relcheck-spool-*; do [[ $s == "$spool" ]] || ! [[ -O $s && -f $s/OWNER ]] || COLLECT_TRIES=1 into "$s"; done; return 0; }
 sweep() {  # what a check left that was killed before it could clean up (part.sh): its sandboxes, then its folder
   local live d s; live=$(squeue -h -s -j "$SLURM_JOB_ID" -o %i) && [[ -n $live ]] || return 0; live=" $(sed 's/.*\.//' <<< "$live" | tr '\n' ' ') "
   for d in /tmp/pith-rl-relcheck-"$SLURM_JOB_ID"-*; do
@@ -30,7 +35,7 @@ sweep() {  # what a check left that was killed before it could clean up (part.sh
 if [[ ${3:-} == collect ]]; then sweep; [[ -d $spool ]] || { echo "the results' folder $spool is gone"; exit 1; }; collect; exit; fi
 exec 8> "$O.lock"; flock 8
 sweep
-quiet || exit 1; collect; [[ -d $spool ]] || make_own "$spool" || exit 1
+quiet || exit 1; collect all; [[ -d $spool ]] || make_own "$spool" || exit 1
 [[ -z ${RELEASE_RUN:-} ]] || { mkdir -p "$spool/.runs" && : >> "$spool/.runs/$RELEASE_RUN"; } || exit 1   # collect.py marks this run as collected
 [[ -f $O/path && -f $(cat "$O/path") ]] && { echo "$(hostname) has it"; exit 0; }
 drop_own "$O"; make_own "$O" || exit 1; chmod 700 "$O"; unset SLURM_IMMEDIATE SLURM_OVERLAP

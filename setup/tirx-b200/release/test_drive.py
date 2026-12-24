@@ -40,7 +40,7 @@ class Drive(unittest.TestCase):
         # layer.sh as it is, but for the image, which is there already
         text = (own / 'layer.sh').read_text(); at = text.index('drop_own "$O"; make_own "$O"'); start = text.index('read -r image path'); end = text.index('if [[ ${3:-} == clean')
         (own / 'layer.sh').write_text(text[:start] + f'O={r}/layer\n' + text[end:at].replace('/tmp/pith-rl', f'{r}/tmp/pith-rl').replace('sleep 5', 'sleep .1') + 'echo made\n'); (own / 'drive.py').write_text((HERE / 'drive.py').read_text().replace("'/tmp/pith-rl-relcheck-spool-'", f"'{r}/tmp/pith-rl-relcheck-spool-'").replace('COPY, END = 5 * 60, 3 * 60', 'COPY, END = 5, 5').replace('time.sleep(5)', 'time.sleep(.2)').replace('time.sleep(30)', 'time.sleep(.1)'))
-        (own / 'collect.py').write_text((HERE / 'collect.py').read_text().replace('tries=8', 'tries=2, wait=.1'))
+        (own / 'collect.py').write_text((HERE / 'collect.py').read_text().replace("tries=int(os.environ.get('COLLECT_TRIES', 8))", 'tries=2, wait=.1'))
         (r / 'site.sh').write_text(f'SITE={r}/site.json; PYTHON={sys.executable}\nmake_own() {{ mkdir "$1" && touch "$1/OWNER"; }}\ndrop_own() {{ [[ ! -d $1 ]] || rm -r "$1"; }}\n'); (r / 'bin/srun').write_text(SRUN); (r / 'bin/srun').chmod(0o755)
         for name, text in (('scancel', SCANCEL), ('squeue', '#!/bin/bash\ncat $STEPS/live 2>/dev/null || true\n')): (r / 'bin' / name).write_text(text); (r / 'bin' / name).chmod(0o755)
         self.logs_mode = 0o755; self.spool = r / f'tmp/pith-rl-relcheck-spool-{self.commit}'
@@ -124,8 +124,10 @@ class Drive(unittest.TestCase):
     def test_checks_of_a_killed_driver_stop_the_next_run(self):
         self.rows({'name': 'a'}); (self.root / 'steps/live').write_text('1.7 pith-rl/relcheck-truth\n1.8 pith-rl/relcheck-layer\n')
         code, log = self.drive(); assert code == 1 and 'still on this node' in log and self.there() == [], log
-        (self.root / 'steps/live').unlink(); other = self.root / 'tmp/pith-rl-relcheck-spool-older'; (other / '.runs').mkdir(parents=True); (other / 'OWNER').touch(); (other / 'z/k').mkdir(parents=True); (other / 'z/k/try-01.json').write_text('{}')
-        (other / '.runs/old--node').write_text('1-5 began\n1-5 stored z/k/try-01.json\n'); code, log = self.drive()
+        other = self.root / 'tmp/pith-rl-relcheck-spool-older'; (other / '.runs').mkdir(parents=True); (other / 'OWNER').touch(); (other / 'z/k').mkdir(parents=True); (other / 'z/k/try-01.json').write_text('{}')
+        (other / '.runs/old--node').write_text('1-5 began\n1-5 stored z/k/try-01.json\n')
+        (self.root / 'steps/live').write_text('1.8 pith-rl/relcheck-layer\n'); code, log = self.drive(); assert code == 0 and other.exists() and not (self.root / 'results/z').exists(), log  # it may be at work
+        (self.root / 'steps/live').unlink(); code, log = self.drive()
         assert code == 0 and self.there() == ['a', 'z'] and (self.root / 'results/z/k/try-01.json').is_file() and (self.root / 'results/_runs/old--node.collected.json').is_file() and not other.exists(), log
 
     def test_a_killed_driver_copies_and_says_so(self):
