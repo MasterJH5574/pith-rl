@@ -38,6 +38,83 @@
    "calibration_ms": 0.76483,
    "calibration_requests": 3
   },
+  "gdn_prefill_fp32_b200_3_4096_16_128_v2": {
+   "baseline_ms": 565.45,
+   "baseline_from": "calibration",
+   "requests": 3,
+   "p10_ms": 533.03,
+   "p90_ms": 591.33,
+   "min_ms": 533.03,
+   "max_ms": 591.33,
+   "calibration_ms": 565.45,
+   "calibration_requests": 3
+  },
+  "gdn_verify_fp32_b200_16_4_16_128_v2": {
+   "baseline_ms": 1.5796,
+   "baseline_from": "calibration",
+   "requests": 3,
+   "p10_ms": 1.0277,
+   "p90_ms": 1.799,
+   "min_ms": 1.0277,
+   "max_ms": 1.799,
+   "calibration_ms": 1.5796,
+   "calibration_requests": 3
+  },
+  "gemm_bf16_b200_open_nt_1024_stable_harness_v13": {
+   "baseline_ms": 0.082496,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.080703,
+   "p90_ms": 0.10765,
+   "min_ms": 0.080703,
+   "max_ms": 0.10765,
+   "calibration_ms": 0.082496,
+   "calibration_requests": 3
+  },
+  "gemm_bf16_b200_open_nt_128_stable_harness_v13": {
+   "baseline_ms": 0.081424,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.073536,
+   "p90_ms": 0.086656,
+   "min_ms": 0.073536,
+   "max_ms": 0.086656,
+   "calibration_ms": 0.081424,
+   "calibration_requests": 3
+  },
+  "gemm_bf16_b200_open_nt_2048_stable_harness_v13": {
+   "baseline_ms": 0.37954,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.36691,
+   "p90_ms": 0.38256,
+   "min_ms": 0.36691,
+   "max_ms": 0.38256,
+   "calibration_ms": 0.37954,
+   "calibration_requests": 3
+  },
+  "gemm_mlp_bf16_b200_128_14336_4096_v1": {
+   "baseline_ms": 0.030288,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.02976,
+   "p90_ms": 0.031024,
+   "min_ms": 0.02976,
+   "max_ms": 0.031024,
+   "calibration_ms": 0.030288,
+   "calibration_requests": 9
+  },
+  "gemm_mlp_bf16_b200_256_8192_4096_v2": {
+   "baseline_ms": 0.021056,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.020944,
+   "p90_ms": 0.021472,
+   "min_ms": 0.020944,
+   "max_ms": 0.021472,
+   "calibration_ms": 0.021056,
+   "calibration_requests": 9
+  },
   "gemm_swiglu_bf16_b200_4096_1024_2048_v2": {
    "baseline_ms": 0.73267,
    "baseline_from": "all requests",
@@ -70,6 +147,28 @@
    "max_ms": 0.36478,
    "calibration_ms": 0.34853,
    "calibration_requests": 3
+  },
+  "gemv_decode_bf16_b200_16_16384_4096_v2": {
+   "baseline_ms": 0.030704,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.030048,
+   "p90_ms": 0.031584,
+   "min_ms": 0.030048,
+   "max_ms": 0.031584,
+   "calibration_ms": 0.030704,
+   "calibration_requests": 9
+  },
+  "gemv_decode_bf16_b200_16_4096_14336_v1": {
+   "baseline_ms": 0.028448,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.0284,
+   "p90_ms": 0.02848,
+   "min_ms": 0.0284,
+   "max_ms": 0.02848,
+   "calibration_ms": 0.028448,
+   "calibration_requests": 9
   },
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": {
    "baseline_ms": 0.87806,
@@ -124,6 +223,61 @@
    "min_ms": 2.1466,
    "max_ms": 2.4518,
    "calibration_ms": 2.1669,
+   "calibration_requests": 3
+  },
+  "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
+   "baseline_ms": 1.8106,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 1.7962,
+   "p90_ms": 1.8134,
+   "min_ms": 1.7962,
+   "max_ms": 1.8134,
+   "calibration_ms": 1.8106,
+   "calibration_requests": 3
+  },
+  "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
+   "baseline_ms": 0.85077,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.7799,
+   "p90_ms": 0.87005,
+   "min_ms": 0.7799,
+   "max_ms": 0.87005,
+   "calibration_ms": 0.85077,
+   "calibration_requests": 3
+  },
+  "grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1": {
+   "baseline_ms": 2.473,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 2.445,
+   "p90_ms": 2.474,
+   "min_ms": 2.445,
+   "max_ms": 2.474,
+   "calibration_ms": 2.473,
+   "calibration_requests": 3
+  },
+  "kda_decode_fp32_b200_32_16_128_v2": {
+   "baseline_ms": 0.80675,
+   "baseline_from": "calibration",
+   "requests": 3,
+   "p10_ms": 0.77014,
+   "p90_ms": 0.91054,
+   "min_ms": 0.77014,
+   "max_ms": 0.91054,
+   "calibration_ms": 0.80675,
+   "calibration_requests": 3
+  },
+  "kda_prefill_fp32_b200_3_4096_16_128_v2": {
+   "baseline_ms": 574.36,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 521.2,
+   "p90_ms": 643.59,
+   "min_ms": 521.2,
+   "max_ms": 643.59,
+   "calibration_ms": 574.36,
    "calibration_requests": 3
   },
   "mla_decode_bf16_b200_16_128_512_64_p64_v1": {
@@ -192,6 +346,50 @@
    "calibration_ms": 2.1679,
    "calibration_requests": 3
   },
+  "nvfp4_quantize_bf16_b200_512_14336_v1": {
+   "baseline_ms": 1.0894,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.97888,
+   "p90_ms": 1.1464,
+   "min_ms": 0.97888,
+   "max_ms": 1.1464,
+   "calibration_ms": 1.0894,
+   "calibration_requests": 3
+  },
+  "nvfp4_quantize_bf16_b200_512_4096_v2": {
+   "baseline_ms": 1.0203,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.70227,
+   "p90_ms": 1.1518,
+   "min_ms": 0.70227,
+   "max_ms": 1.1518,
+   "calibration_ms": 1.0203,
+   "calibration_requests": 3
+  },
+  "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
+   "baseline_ms": 7.3186,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 5.8707,
+   "p90_ms": 8.8548,
+   "min_ms": 5.8707,
+   "max_ms": 8.8548,
+   "calibration_ms": 7.3186,
+   "calibration_requests": 3
+  },
+  "paged_gqa_decode_bf16_b200_64_32_8_128_p16_v1": {
+   "baseline_ms": 32.463,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 32.36,
+   "p90_ms": 33.645,
+   "min_ms": 32.36,
+   "max_ms": 33.645,
+   "calibration_ms": 32.463,
+   "calibration_requests": 3
+  },
   "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": {
    "baseline_ms": 0.48651,
    "baseline_from": "all requests",
@@ -202,6 +400,28 @@
    "max_ms": 0.82123,
    "calibration_ms": 0.48651,
    "calibration_requests": 9
+  },
+  "silu_and_mul_bf16_b200_512_14336_v1": {
+   "baseline_ms": 0.082576,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.077072,
+   "p90_ms": 0.095968,
+   "min_ms": 0.077072,
+   "max_ms": 0.095968,
+   "calibration_ms": 0.082576,
+   "calibration_requests": 3
+  },
+  "silu_and_mul_bf16_b200_768_8192_v4": {
+   "baseline_ms": 0.060352,
+   "baseline_from": "all requests",
+   "requests": 3,
+   "p10_ms": 0.05896,
+   "p90_ms": 0.086256,
+   "min_ms": 0.05896,
+   "max_ms": 0.086256,
+   "calibration_ms": 0.060352,
+   "calibration_requests": 3
   },
   "top_k_top_p_fp32_b200_64_32000_v1": {
    "baseline_ms": 0.44939,

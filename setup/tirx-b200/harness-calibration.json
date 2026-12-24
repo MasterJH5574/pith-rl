@@ -836,108 +836,447 @@
         "cupti",
         "cupti"
       ]
-    }
-  },
-  "pending": {
-    "gemm_bf16_b200_open_nt_128_stable_harness_v13": {
-      "worker": "gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): the first task ID on the shared worker; calibrate with calibrate_registry_task.sh gemm (control rl/controls/gemm.py), then move this entry into tasks"
-    },
-    "gemm_bf16_b200_open_nt_1024_stable_harness_v13": {
-      "worker": "gemm_1024_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): the first task ID on the shared worker; calibrate with calibrate_registry_task.sh gemm --shape 1024 (control rl/controls/gemm_1024.py), then move this entry into tasks"
-    },
-    "gemm_bf16_b200_open_nt_2048_stable_harness_v13": {
-      "worker": "gemm_2048_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): the first task ID on the shared worker; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), then move this entry into tasks"
-    },
-    "nvfp4_quantize_bf16_b200_512_14336_v1": {
-      "worker": "nvfp4_quantize_t512_d14336_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh nvfp4_quantize --shape t512_d14336 (control rl/controls/nvfp4_quantize_t512_d14336.py), then record it with rl/record_calibration.py"
-    },
-    "paged_gqa_decode_bf16_b200_64_32_8_128_p16_v1": {
-      "worker": "paged_gqa_decode_b64_hq32_hkv8_d128_p16_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh paged_gqa_decode --shape b64_hq32_hkv8_d128_p16 (control rl/controls/paged_gqa_decode_b64_hq32_hkv8_d128_p16.py), then record it with rl/record_calibration.py"
-    },
-    "grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1": {
-      "worker": "grouped_mxfp8_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh grouped_mxfp8_gemm (control rl/controls/grouped_mxfp8_gemm.py), then record it with rl/record_calibration.py"
-    },
-    "silu_and_mul_bf16_b200_768_8192_v4": {
-      "worker": "silu_and_mul_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "silu_and_mul_bf16_b200_512_14336_v1": {
-      "worker": "silu_and_mul_t512_d14336_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "nvfp4_quantize_bf16_b200_512_4096_v2": {
-      "worker": "nvfp4_quantize_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
-      "worker": "grouped_fp8_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
-      "worker": "paged_gqa_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "gemm_mlp_bf16_b200_256_8192_4096_v2": {
-      "worker": "gemm_mlp_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "gemm_mlp_bf16_b200_128_14336_4096_v1": {
-      "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "gemv_decode_bf16_b200_16_16384_4096_v2": {
-      "worker": "gemv_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "gemv_decode_bf16_b200_16_4096_14336_v1": {
-      "worker": "gemv_decode_m16_n4096_k14336_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
-      "worker": "grouped_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
-    },
-    "gdn_verify_fp32_b200_16_4_16_128_v2": {
-      "worker": "gdn_verify_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
     },
     "gdn_prefill_fp32_b200_3_4096_16_128_v2": {
+      "reference_ms": 3.0691015,
+      "reference_from": "control",
+      "control_ms": 3.0691015,
+      "pytorch_ms": 565.4546955000001,
+      "pytorch_range_ms": [
+        533.0303655,
+        591.3319779999999
+      ],
+      "requests": 3,
       "worker": "gdn_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
+      "worker_sha256": "71a760b3064b87ef75602e033d10ebc822561bcb4263132ec9b1d814eaf6e044",
+      "reference_sha256": "d7f3697d209c71d1eb885c2501522bf866ce356c19fb56c907766497dca03102",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gdn_verify_fp32_b200_16_4_16_128_v2": {
+      "reference_ms": 0.020912,
+      "reference_from": "control",
+      "control_ms": 0.020912,
+      "pytorch_ms": 1.579631,
+      "pytorch_range_ms": [
+        1.027663,
+        1.799024
+      ],
+      "requests": 3,
+      "worker": "gdn_verify_worker.py",
+      "worker_sha256": "355b550dca6778687131e947c7c5084136458cd7bd8875d7edd514660380a64d",
+      "reference_sha256": "30f6e696a413bc1149eef9511b6821545ae2d52c0313e3b396b6c636725c8575",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_b200_open_nt_1024_stable_harness_v13": {
+      "reference_ms": 0.010624,
+      "reference_from": "control",
+      "control_ms": 0.010624,
+      "pytorch_ms": 0.082496,
+      "pytorch_range_ms": [
+        0.0807035,
+        0.107648
+      ],
+      "requests": 3,
+      "worker": "gemm_1024_worker.py",
+      "worker_sha256": "f6940a6e7551a07c48917dc1dbb50d5655a4e32b8cd99abcb777d3cfdbe5f335",
+      "reference_sha256": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_b200_open_nt_128_stable_harness_v13": {
+      "reference_ms": 0.039968,
+      "reference_from": "control",
+      "control_ms": 0.039968,
+      "pytorch_ms": 0.081424,
+      "pytorch_range_ms": [
+        0.073536,
+        0.08665600000000001
+      ],
+      "requests": 3,
+      "worker": "gemm_worker.py",
+      "worker_sha256": "627a02d1dfc84bc4c869611c22d857d28127e92a29da00157b139c4678385149",
+      "reference_sha256": "3b9423997044fb746e48f7c629c8b5a2eedce28bd0e643c4282b837013565037",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_b200_open_nt_2048_stable_harness_v13": {
+      "reference_ms": 0.017136,
+      "reference_from": "control",
+      "control_ms": 0.017136,
+      "pytorch_ms": 0.379536,
+      "pytorch_range_ms": [
+        0.3669115,
+        0.382559
+      ],
+      "requests": 3,
+      "worker": "gemm_2048_worker.py",
+      "worker_sha256": "c2cf18ca1fc7a251ed685b1a49dcbaafee756c864fdf1ad3a44ba067e4534e59",
+      "reference_sha256": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_mlp_bf16_b200_128_14336_4096_v1": {
+      "reference_ms": 0.030288000000000002,
+      "reference_from": "pytorch",
+      "control_ms": 0.036848,
+      "pytorch_ms": 0.030288000000000002,
+      "pytorch_range_ms": [
+        0.02976,
+        0.031024000000000003
+      ],
+      "requests": 9,
+      "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
+      "worker_sha256": "e3f6fa1c4231058a651b41c9f3c79921daeebbf5db4f912f3090e3a21a880b86",
+      "reference_sha256": "18dc190e2e4d0a2e07a1ce5c445a891f004502770a51d525cd218c0f177e78b9",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_mlp_bf16_b200_256_8192_4096_v2": {
+      "reference_ms": 0.0210565,
+      "reference_from": "pytorch",
+      "control_ms": 0.032848,
+      "pytorch_ms": 0.0210565,
+      "pytorch_range_ms": [
+        0.020944499999999998,
+        0.021471999999999998
+      ],
+      "requests": 9,
+      "worker": "gemm_mlp_worker.py",
+      "worker_sha256": "1c65904b8efe01978faa48f24235a9b6f0ab3837cb746cc0fb69fdf870901b68",
+      "reference_sha256": "8d872f21bb9320de1f27ba67ef568080e8465da0fd87afae6ddbb84a2166b2af",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemv_decode_bf16_b200_16_16384_4096_v2": {
+      "reference_ms": 0.030704000000000002,
+      "reference_from": "pytorch",
+      "control_ms": 0.048864,
+      "pytorch_ms": 0.030704000000000002,
+      "pytorch_range_ms": [
+        0.030048,
+        0.031584
+      ],
+      "requests": 9,
+      "worker": "gemv_decode_worker.py",
+      "worker_sha256": "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
+      "reference_sha256": "6adf625db013f28adc46bd1ae2aa432aa54e74f946d522cd9feb16946d9f865a",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemv_decode_bf16_b200_16_4096_14336_v1": {
+      "reference_ms": 0.0284475,
+      "reference_from": "pytorch",
+      "control_ms": 0.042928,
+      "pytorch_ms": 0.0284475,
+      "pytorch_range_ms": [
+        0.0284,
+        0.02848
+      ],
+      "requests": 9,
+      "worker": "gemv_decode_m16_n4096_k14336_worker.py",
+      "worker_sha256": "fa8cd136150bf41e8f757c3c39a47b76c168c99b4f4ca6ec8be8a62b694f2be7",
+      "reference_sha256": "2c847b4aed75ad5e50da5f769f4a1e5eb144dcd9410787f1511879065f3ed6a5",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
+      "reference_ms": 0.026048,
+      "reference_from": "control",
+      "control_ms": 0.026048,
+      "pytorch_ms": 1.810575,
+      "pytorch_range_ms": [
+        1.796206,
+        1.813408
+      ],
+      "requests": 3,
+      "worker": "grouped_fp8_gemm_worker.py",
+      "worker_sha256": "8f79650b1011d5e51af8bdd1623fcf778b78a745b2e00ac06db0b30047b278fb",
+      "reference_sha256": "8569fec19d58f38baecb3c4eda1fe832780247c5dd971a0e5ede8b5b6dc0d01d",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
+      "reference_ms": 0.057232000000000005,
+      "reference_from": "control",
+      "control_ms": 0.057232000000000005,
+      "pytorch_ms": 0.8507675,
+      "pytorch_range_ms": [
+        0.7799039999999999,
+        0.8700475
+      ],
+      "requests": 3,
+      "worker": "grouped_gemm_worker.py",
+      "worker_sha256": "bddf3c83446126a8dfef18aea6f103a0c374b9b3f8ff86cf48c834c16513c2b0",
+      "reference_sha256": "1cfef9aeba7f20dda695c611b16611cc1da61a869770eb43901a7166465378c5",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1": {
+      "reference_ms": 0.107072,
+      "reference_from": "control",
+      "control_ms": 0.107072,
+      "pytorch_ms": 2.4730065000000003,
+      "pytorch_range_ms": [
+        2.4450200000000004,
+        2.4740165
+      ],
+      "requests": 3,
+      "worker": "grouped_mxfp8_gemm_worker.py",
+      "worker_sha256": "dc9288c8cda1c73d7fe7f2273d869fc9aca2fa8292d3c92adef418542d38417d",
+      "reference_sha256": "787341bce6b6027d59e1c4186cc4b74e653946d60ecffcf10f0850140d24ee47",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     },
     "kda_decode_fp32_b200_32_16_128_v2": {
+      "reference_ms": 0.0187685,
+      "reference_from": "control",
+      "control_ms": 0.0187685,
+      "pytorch_ms": 0.8067519999999999,
+      "pytorch_range_ms": [
+        0.7701439999999999,
+        0.9105435
+      ],
+      "requests": 3,
       "worker": "kda_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
+      "worker_sha256": "5e2bfa98b47c7926f22d44e74c80a9d73f964a866f8040f54b01525caa8a8256",
+      "reference_sha256": "0fe97e52d3169ba11367ca1ed0ab6749792b0d1f2e5c1f2c0a3c0c97332f318c",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     },
     "kda_prefill_fp32_b200_3_4096_16_128_v2": {
+      "reference_ms": 2.3660935,
+      "reference_from": "control",
+      "control_ms": 2.3660935,
+      "pytorch_ms": 574.362344,
+      "pytorch_range_ms": [
+        521.1985745,
+        643.5913545000001
+      ],
+      "requests": 3,
       "worker": "kda_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): timed before gpu_timing.Copies; time it with rl/time_kernels.py --references, then rl/record_calibration.py"
+      "worker_sha256": "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
+      "reference_sha256": "74594b5739ad76cd31668c3d8586026e91921cf2fa359a383b0d899431795192",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "nvfp4_quantize_bf16_b200_512_14336_v1": {
+      "reference_ms": 0.007393,
+      "reference_from": "control",
+      "control_ms": 0.007393,
+      "pytorch_ms": 1.0894400000000002,
+      "pytorch_range_ms": [
+        0.9788795,
+        1.146369
+      ],
+      "requests": 3,
+      "worker": "nvfp4_quantize_t512_d14336_worker.py",
+      "worker_sha256": "e5202b22afbe46a06103d3c4a131c8009c17d4b697f5f683f30206bf7def34bc",
+      "reference_sha256": "000302ab2e91e40461f36f77f40b547de0fb79fa0edaf310d3b290f700cfa9c3",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "nvfp4_quantize_bf16_b200_512_4096_v2": {
+      "reference_ms": 0.00384,
+      "reference_from": "control",
+      "control_ms": 0.00384,
+      "pytorch_ms": 1.0202870000000002,
+      "pytorch_range_ms": [
+        0.702272,
+        1.15176
+      ],
+      "requests": 3,
+      "worker": "nvfp4_quantize_worker.py",
+      "worker_sha256": "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
+      "reference_sha256": "3967205bce9d000368238d8ab99974def5be0ded8b8228d341c41f809ef2f7ca",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
+      "reference_ms": 0.24944,
+      "reference_from": "control",
+      "control_ms": 0.24944,
+      "pytorch_ms": 7.318649000000001,
+      "pytorch_range_ms": [
+        5.8707165,
+        8.8548415
+      ],
+      "requests": 3,
+      "worker": "paged_gqa_decode_worker.py",
+      "worker_sha256": "3e49da9af1095499f97f9fad70d38e33cd840901888533d8b97d4014bdf18667",
+      "reference_sha256": "0b19ff5840c0c4fbf2e35e16b21d823b5ebde4fef1b4b1d44ea69f1d7fc89343",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "paged_gqa_decode_bf16_b200_64_32_8_128_p16_v1": {
+      "reference_ms": 0.16705599999999998,
+      "reference_from": "control",
+      "control_ms": 0.16705599999999998,
+      "pytorch_ms": 32.463063500000004,
+      "pytorch_range_ms": [
+        32.3601265,
+        33.6454655
+      ],
+      "requests": 3,
+      "worker": "paged_gqa_decode_b64_hq32_hkv8_d128_p16_worker.py",
+      "worker_sha256": "46f9df4898dc6dc53220c58400829a5dbe533f648cd4252a484056a4e870fc95",
+      "reference_sha256": "de869b1efc4273cc845432eb2393237a033aba6c9e7e05e4fbf4296adaaf8d12",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "silu_and_mul_bf16_b200_512_14336_v1": {
+      "reference_ms": 0.01104,
+      "reference_from": "control",
+      "control_ms": 0.01104,
+      "pytorch_ms": 0.082576,
+      "pytorch_range_ms": [
+        0.077072,
+        0.095968
+      ],
+      "requests": 3,
+      "worker": "silu_and_mul_t512_d14336_worker.py",
+      "worker_sha256": "409bb32d94c685726a2129296aa2cf407bb7c592376d7137e90e257a6911cd0b",
+      "reference_sha256": "741d546bc72dafe07ce455047750df43a8a570912064e9d8467794d4d16382b1",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "silu_and_mul_bf16_b200_768_8192_v4": {
+      "reference_ms": 0.009696,
+      "reference_from": "control",
+      "control_ms": 0.009696,
+      "pytorch_ms": 0.060352,
+      "pytorch_range_ms": [
+        0.05896,
+        0.086256
+      ],
+      "requests": 3,
+      "worker": "silu_and_mul_worker.py",
+      "worker_sha256": "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
+      "reference_sha256": "f5c5422f6f904a10dea0b25e1e93559388c0553d910f7a1ebaec6ab1fb810585",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
-  }
+  },
+  "pending": {}
 }
