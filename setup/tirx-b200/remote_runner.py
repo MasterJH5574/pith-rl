@@ -36,7 +36,7 @@ affected by the marker.
 import time as _time
 
 LOADED = _time.monotonic()
-TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
+TRUSTED = ('run_kernel.py', 'endless_iteration.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py', 'gpu_check.py')
 # A run_kernel request with --task-case (manifest task_case) brings the task's public case as well: this
 # file and what it reads, all of which the task's own sandbox shows the model.
 TASK_CASE = 'public_case.py'

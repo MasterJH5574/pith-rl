@@ -28,7 +28,9 @@ def tool_files():
     """{path under DIRECTORY: source file} of everything seeded."""
     files = {'run_kernel.py': SOURCE, 'tool_shim.py': BASE / 'kcoral_tools/shims/tool_shim.py',
              'gpu_channel.py': BASE / 'kcoral_tools/shims/gpu_channel.py',
-             'gpu_precheck.py': BASE / 'kcoral_tools/shims/gpu_precheck.py'}
+             'gpu_precheck.py': BASE / 'kcoral_tools/shims/gpu_precheck.py',
+             # Loaded by every Python of a command: its directory is on their PYTHONPATH (enroot_worker.COMMAND_PYTHON).
+             'python/sitecustomize.py': BASE / 'endless_iteration.py'}
     files.update({f'{tool}.py': BASE / f'kcoral_tools/shims/{tool}.py' for tool in TOOLS})
     for path in sorted((BASE / 'kcoral_tools/evolution').rglob('*.py')):
         files[path.relative_to(BASE / 'kcoral_tools').as_posix()] = path

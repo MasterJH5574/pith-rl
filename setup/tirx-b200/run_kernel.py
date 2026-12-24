@@ -200,6 +200,11 @@ def load(path, entry=None):
     path = Path(path)
     if not path.is_file():
         raise RunError(f'{path} is not a file')
+    try:
+        import endless_iteration
+        endless_iteration.install()
+    except ImportError:  # the sandbox's copy is its sitecustomize.py
+        pass
     import tvm_tirx  # noqa: F401  (the DSLs register their types on import)
     name = 'run_kernel_' + re.sub(r'\W', '_', path.stem)
     spec = importlib.util.spec_from_file_location(name, path)

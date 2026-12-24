@@ -464,6 +464,10 @@ def gate_files(pins, root=SPEC_ROOT):
     return files
 
 
+# On PYTHONPATH in the model's commands only: run_tool.py seeds a sitecustomize.py there (endless_iteration.py).
+COMMAND_PYTHON = '/workspace/.tirx/python'
+
+
 def sandbox_environment(task, cpus):
     """The exact environment of every sandbox command; NumSim's build identity depends on it."""
     # /run/tirx-loader is the worker's read-only CUDA stub directory; the image-build prebuild has
@@ -1364,7 +1368,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/bin/bash', '-c', request['command']], 16000
+                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, '/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
