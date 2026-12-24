@@ -159,6 +159,17 @@
    "calibration_ms": 1.1193,
    "calibration_requests": 9
   },
+  "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": {
+   "baseline_ms": 5.9102,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 3.5791,
+   "p90_ms": 7.088,
+   "min_ms": 3.5791,
+   "max_ms": 7.088,
+   "calibration_ms": 5.9102,
+   "calibration_requests": 9
+  },
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": {
    "baseline_ms": 2.2042,
    "baseline_from": "all requests",
@@ -212,6 +223,17 @@
    "min_ms": 238.1,
    "max_ms": 267.91,
    "calibration_ms": 254.11,
+   "calibration_requests": 9
+  },
+  "mla_decode_bf16_b200_16_128_512_64_p64_v1": {
+   "baseline_ms": 5.6243,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 4.952,
+   "p90_ms": 6.0628,
+   "min_ms": 4.952,
+   "max_ms": 6.0628,
+   "calibration_ms": 5.6243,
    "calibration_requests": 9
   },
   "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {

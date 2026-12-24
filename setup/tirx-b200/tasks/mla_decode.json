@@ -1,6 +1,6 @@
 {
   "name": "mla_decode",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Paged MLA decode attention, 128 heads: 16 sequences of one BF16 query token (Q_NOPE [16, 128, 512], Q_PE [16, 128, 64]) against a BF16 paged latent cache (CKV [576, 64, 512], key and value, and KPE [576, 64, 64], key only; page table, lengths 256..4096), BF16 O [16, 128, 512].",
   "entry": "mla_decode",
   "parameters": ["Q_NOPE", "Q_PE", "CKV", "KPE", "PAGE_TABLE", "KV_LEN", "O"],

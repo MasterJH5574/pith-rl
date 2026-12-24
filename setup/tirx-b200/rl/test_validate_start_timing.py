@@ -10,7 +10,8 @@ from unittest import mock
 import validate_start_timing as validate
 
 Result = make_dataclass('Result', ['status', 'request_id', 'error', 'lease_held_ms', 'results'])
-TASKS = {'gemm_swiglu', 'gqa_causal_prefill', 'fp8_blockwise_gemm', 'grouped_fp8_gemm', 'mxfp8_gemm', 'nvfp4_gemm'}
+TASKS = {'gemm_swiglu', 'gqa_causal_prefill', 'fp8_blockwise_gemm', 'grouped_fp8_gemm', 'mxfp8_gemm', 'nvfp4_gemm',
+         'gqa_varlen_prefill'}
 
 
 def result(only, latency=.1, baseline=.2, lease=None):
@@ -56,7 +57,7 @@ class ValidateStartTimingTests(unittest.TestCase):
             validate.chosen(['gemm'])
         sent, message, printed = self.run_main('--plan')
         self.assertEqual((sent, message), ([], None))
-        self.assertIn('60 requests to send, about 600 GPU seconds', printed)
+        self.assertIn('68 requests to send, about 680 GPU seconds', printed)
         self.assertFalse(self.output.exists())
 
     def test_it_continues_where_it_stopped(self):
