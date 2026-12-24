@@ -5,6 +5,7 @@ of log2e-scaled scores, BF16 weights before the P.V product), run through task_w
 like the judge's measure step runs the real candidate. Switches select one deviation each.
 """
 import os
+import shutil
 import unittest
 from unittest import mock
 
@@ -727,6 +728,8 @@ class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
             tensors = [worker.to_torch(state[buffer], 'cpu') for buffer, *_ in o.BUFFERS[:-1]]
             for form in (o._by_query_block, o._by_flex_attention):
                 with self.subTest(case=name, form=form.__name__), torch.no_grad():
+                    if form is o._by_flex_attention and not shutil.which(os.environ.get('CXX', 'g++')):
+                        self.skipTest('torch.compile needs a C++ compiler on the CPU, and none is found')
                     out = {**state, 'O': worker.from_torch(form(*tensors), 'bfloat16')}
                     self.assertTrue(o.assess(state, out, expected)['ok'])
 
@@ -771,7 +774,8 @@ class BlockSparseAttentionTests(AttentionContract, unittest.TestCase):
         for name in ('list_extremes', 'mixed'):
             lengths = [len(x) for x in lists[name]]
             with self.subTest(case=name):
-                self.assertEqual((lengths[0], lengths[4:6], lengths[3], lengths[-1]), (0, [0, 0], o.KN, o.KN))
+                self.assertEqual((lengths[0], lengths[4:6], lengths[3], lengths[-1]),
+                                 (0, [0, 0], o.KN, 0 if name == 'list_extremes' else o.KN))
                 self.assertLessEqual({0, 1, 2, 3, 4, 5, 6, 7}, set(lengths))
         self.assertEqual(sum(map(len, lists['random_peaked'])), o.CAP)  # BLOCK_INDICES is full
         # One listed token holds nearly all the weight, and it lies at an edge of the first, middle or last block.

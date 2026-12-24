@@ -153,7 +153,8 @@ def cases(seed):
     # Peaked softmax and large score magnitudes (score deviations 16 and 64); the first fills BLOCK_INDICES.
     yield 'random_peaked', _case(_random_lists(rng, CAP), *unit(4), normal(T, H, D))
     yield 'random_large', _case(_random_lists(rng, work), *unit(8), normal(T, H, D, scale=8))
-    yield 'list_extremes', _case(_extreme_lists(rng), *unit(), normal(T, H, D))
+    # The last query block, which lacks rows, has no block here and every block in the NumSim case.
+    yield 'list_extremes', _case(_extreme_lists(rng)[:-1] + [[]], *unit(), normal(T, H, D))
     # One token at an edge of each list holds nearly all the weight; dropping or misplacing it fails.
     lists = _random_lists(rng, work)
     yield 'list_edge_peaks', _case(lists, *_spikes(normal, [_edges(m, b) for m, b in enumerate(lists)], 16.0))

@@ -74,8 +74,8 @@ def issue_pv(it, tmem, v_desc, v_tile, bars):
         txl.ptx[MMA](tmem + txl.uint32(O_COL), tmem + txl.uint32(P_COL + ki * 8),
                      v_desc.desc + txl.cast(ki * 128, "uint64"), txl.uint32(IDESC_PV),
                      txl.uint32(0), txl.uint32(0), txl.uint32(0), txl.uint32(0), txl.Or(it > 0, ki > 0))
-    txl.ptx[COMMIT](o_done.ptr_to([0]))
     txl.ptx[COMMIT](v_empty.ptr_to([stage]))
+    txl.ptx[COMMIT](o_done.ptr_to([0]))
 
 
 @txl.kernel()

@@ -416,7 +416,8 @@ until synccheck and racecheck run on its lists and its first 20 rollouts are in.
 - 8160 is a multiple of neither block: the last query block has 96 rows, the last key block 32 tokens. An empty list
   makes O zero, which is also what all-zero inputs mean; so on zeros a check would see no attention at all. This
   checkout's gate with image v12u runs the checks on the public case's lists (public_case.control_inputs): it refuses a
-  kernel whose race only lists of one block cause.
+  kernel whose race only lists of one block cause. One gap is left: a write past the last row that only a separate branch
+  for empty lists makes is seen by no check, since the last query block of the public case has a full list.
 - The timed case (`negative_scores`, last) has the same lists for every seed: 749 blocks, 7 to 13 a query block, 9% of
   all pairs: 5 blocks around the query block's place in its frame, 3 in each frame beside it, 1 two frames away.
 - The oracle is `attention_oracle.attend` over the listed tokens, with its tolerance unchanged (n = listed tokens).

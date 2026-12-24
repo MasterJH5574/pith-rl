@@ -211,7 +211,7 @@ class IntegerInputTests(unittest.TestCase):
     def test_block_lists_include_the_awkward_ones(self):
         found = dict(self.cases('block_sparse_attention'))
         self.assertLessEqual({0, 1, 2, 3, 128}, set(found['list_extremes'].tolist()))
-        self.assertEqual([found['list_extremes'][i] for i in (0, 63)], [0, 128])  # the first list and the last one
+        self.assertEqual([found['list_extremes'][i] for i in (0, 3, 63)], [0, 128, 0])  # the first and the last list are empty
         self.assertEqual(found['random_peaked'].sum(), 1024)  # BLOCK_INDICES is full
 
     def test_top_k_includes_its_bounds(self):
