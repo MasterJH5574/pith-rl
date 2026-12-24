@@ -8,6 +8,7 @@ failure kind.
 import asyncio
 import contextlib
 import hashlib
+import importlib
 import importlib.util
 import io
 import json
@@ -24,10 +25,10 @@ from . import task_registry
 from .finding_feedback import check_record
 
 # Loaded once, before tool()'s patch of sys.modules: a module first imported inside it is dropped and imported
-# again by the next test, which NumPy refuses.
-with contextlib.suppress(ImportError):
-    import numpy  # noqa: F401
-    import ml_dtypes  # noqa: F401
+# again by the next test, which NumPy refuses and which crashes the process at times with torch's CUDA bindings.
+for _name in ('numpy', 'ml_dtypes', 'torch'):
+    with contextlib.suppress(ImportError):
+        importlib.import_module(_name)
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 
