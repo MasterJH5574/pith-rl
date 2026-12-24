@@ -855,6 +855,22 @@ class KcoralAvailabilityTests(unittest.TestCase):
     self.assertIn(str(caught.exception),module.RETRYABLE_JUDGE_ERRORS)
     client.execute.assert_not_called()
 
+ def test_only_a_closed_judge_is_retryable_when_its_health_check_fails(self):
+  import tempfile
+  from unittest.mock import MagicMock
+  from kcoral.errors import KCoralError
+  from . import kcoral_evaluator as module
+  for status,raised in ((503,module.EvaluationInfrastructureError),(500,KCoralError)):
+   with self.subTest(status=status),tempfile.TemporaryDirectory() as directory:
+    evaluator=make_evaluator(directory);client=MagicMock()
+    client.health.side_effect=KCoralError(status_code=status,message=f'HTTP {status}')
+    with patch.object(module,'Client') as cls:
+     cls.return_value.__enter__.return_value=client
+     with self.assertRaises(raised) as caught:
+      evaluate(evaluator,'source',Path(directory)/'evaluation')
+    self.assertEqual(str(caught.exception) in module.RETRYABLE_JUDGE_ERRORS,status==503)
+    client.execute.assert_not_called()
+
  def test_busy_retry_window_must_be_positive(self):
   from . import kcoral_evaluator as module
   with patch.dict(module.os.environ,{'PITH_TIRX_JUDGE_WAIT_SECONDS':'3600'}):

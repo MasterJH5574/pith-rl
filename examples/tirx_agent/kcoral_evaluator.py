@@ -1518,7 +1518,9 @@ class KcoralEvaluator:
             try:
                 try:
                     health = check_judge(client)
-                except TransportError as error:  # e.g. the server is restarting
+                except (TransportError, KCoralError) as error:  # e.g. the server is restarting
+                    if isinstance(error, KCoralError) and error.status_code != 503:  # 503: it has closed
+                        raise
                     raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
                 timing['health_checked'] = time.time()
                 try:
