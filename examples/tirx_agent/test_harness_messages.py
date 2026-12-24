@@ -649,6 +649,17 @@ class If:
             for text in (*tool.NEXT_STEPS.values(), tool.PASSED_STEP):
                 self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    def test_an_access_past_a_buffer_names_the_parameters_of_its_size(self):
+        import numpy as np
+        error = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 762 failed: out-of-bounds access: buffer '
+                 'physical_pointer: pointer byte range [{0}, {1}) exceeds {0} bytes on lane 1')
+        inputs = {'Q': np.zeros((4, 8), 'uint16'), 'N': np.zeros(4, 'int32'), 'S': np.zeros(16, 'float32')}
+        with self.tool() as tool:
+            self.assertEqual(tool.past_parameters(error.format(64, 66), inputs), 'The error records no kernel.py line and no '
+                             'buffer name. If the buffer is a parameter, it is one with exactly 64 bytes: Q, S.')
+            self.assertIsNone(tool.past_parameters(error.format(65, 66), inputs))
+            self.assertIsNone(tool.past_parameters('another error', inputs))
+
     def test_the_lines_of_a_tensor_memory_access_are_named(self):
         error = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 16 failed: synchronization error: collective '
                  'tcgen05.access[op=0]@cta[2]#path=[] publication failed: TMEM access columns [24944, 24948) are outside [0, 512)')

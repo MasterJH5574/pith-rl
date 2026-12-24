@@ -2281,6 +2281,20 @@ def check_declared(func, spec):
     task_worker.check_parameters(oracle, func.params)
 
 
+# numsim's error for a raw pointer past the end of a buffer names neither: two GDN prefill episodes read
+# "buffer physical_pointer: pointer byte range [16777216, 16777220) exceeds 16777216 bytes".
+PAST_BUFFER = re.compile(r'buffer physical_pointer: pointer byte range \[\d+, \d+\) exceeds (\d+) bytes')
+PAST_PARAMETERS = ('The error records no kernel.py line and no buffer name. If the buffer is a parameter, it is one '
+                   'with exactly {size} bytes: {names}.')
+
+
+def past_parameters(error, inputs):
+    """PAST_PARAMETERS for that error, from the arrays the kernel ran on; None when no parameter has the size."""
+    found = PAST_BUFFER.search(error)
+    names = [name for name, array in inputs.items() if found and array.nbytes == int(found[1])]
+    return PAST_PARAMETERS.format(size=found[1], names=', '.join(names)) if names else None
+
+
 def check_registry_task(path, mode, spec):
     """One check of a kernel: the task's entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
@@ -2321,7 +2335,9 @@ def check_registry_task(path, mode, spec):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return with_checked_inputs(failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path)), exc)
+        said = explain(source, entry, parameters, stage, exc, path=path)
+        past = past_parameters(str(exc), inputs) if mode == 'numsim' and stage == 'checker_execution' else None
+        return with_checked_inputs(failure(identity, stage, exc, f'{said}\n{past}' if past else said), exc)
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
