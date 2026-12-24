@@ -486,10 +486,12 @@ class RequestTests(unittest.TestCase):
                      for op in ops if op['op'] == 'run']
 
     def test_only_a_task_case_request_brings_the_case(self):
-        for args in (['/work/k.py'], ['/work/k.py', '--show', 'task-case', '--save', 'x']):
+        # --show is evaluated after the lease, by the same function and without the case.
+        for args, after in ((['/work/k.py'], []), (['/work/k.py', '--show', 'task-case', '--save', 'x'], [('compare_case', True)])):
             ops, runs = self.program(args, task='silu_and_mul')
             self.assertEqual(ops, self.program(args)[0])  # as for a runner that knows no task
-            self.assertEqual([run[:2] for run in runs], [('compile_user', True), ('run_user', False)])
+            self.assertEqual([run[:2] for run in runs], [('compile_user', True), ('run_user', False), *after])
+            self.assertEqual(runs[0][2][1].get('shown_later', False), bool(after))
             self.assertEqual(set(runs[0][2][0]), set(self.gpu_run.TRUSTED))
             self.assertNotIn('task_case', runs[0][2][1])
         ops, runs = self.program(['/work/k.py', '--task-case'], task='silu_and_mul')

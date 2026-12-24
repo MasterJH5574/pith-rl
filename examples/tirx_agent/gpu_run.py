@@ -127,6 +127,9 @@ COMPILE_CUDA_WARNING = re.compile(
 # A --task-case run whose comparison (remote_runner.compare_case) did not finish: ours, not the kernel's.
 NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
                 'says nothing about the kernel.')
+# The same for a run whose --save-only, --expect and --show are evaluated after it (remote_runner._show_later).
+NOT_SHOWN = ('run_kernel: the launch finished, but its results could not be shown because of a problem in the GPU service; '
+             'this says nothing about the kernel.')
 
 
 def first_device_error(tool, found):
@@ -302,6 +305,13 @@ def judge_arguments(argv, save):
             continue
         out.append(arg.replace(WORKSPACE + '/', JUDGE_WORK + '/'))
     return out + ['--save', SAVED]
+
+
+def shown_later(args):
+    """Whether a run's expressions are evaluated after the GPU lease (run_kernel.show_later, which can still decide
+    otherwise). Options may be shortened as argparse allows."""
+    given = lambda *flags: any(arg.startswith(flags) for arg in args)
+    return given('--e', '--sh', '--save-') and not given('--task', '--b', '--p')
 
 
 def selected_files(archive, file, inputs):
@@ -791,6 +801,8 @@ class GpuRunner:
             code = 1
         if envelope.get('step') == 'compile':
             stderr = COMPILE_CUDA_WARNING.sub('', stderr)
+        if envelope.get('shown_later') and not envelope.get('shown'):
+            lines.append(NOT_SHOWN)  # the exit code stays the launch's
         if code not in (0, 2) and stderr.strip():
             lines.append('stderr (last lines):\n' + '\n'.join(stderr.strip().splitlines()[-15:]))
         return '\n'.join(filter(None, lines)), (code if isinstance(code, int) and 0 <= code < 128 else 1)
@@ -805,6 +817,9 @@ class GpuRunner:
         if case:
             manifest['task_case'] = True  # remote_runner.run_user
             trusted = {**trusted, **self.case}
+        later = not case and shown_later(args)
+        if later:
+            manifest['shown_later'] = True
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)
@@ -813,7 +828,7 @@ class GpuRunner:
         run = p.get_function(module=m, name='run_user')
         prepared = p.run(fn=compile_, args=[trusted, manifest, args])
         p.return_(key='run', value=p.run(fn=run, args=[prepared, trusted, manifest, args]))
-        if case:  # after the lease, and after the launch's own result is returned
+        if case or later:  # after the lease, and after the launch's own result is returned
             compare = p.get_function(module=m, name='compare_case', cpu_only=True)
             p.return_(key='rendered', value=p.run(fn=compare, args=[trusted, prepared, args]))
         return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'],
