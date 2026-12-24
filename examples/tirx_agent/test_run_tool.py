@@ -1079,7 +1079,7 @@ HARNESS = r'''
 extern const CUlaunchConfig *seen_config; extern CUlaunchConfig seen; extern CUlaunchAttribute seen_attrs[8];
 extern int set_calls, set_value, set_attribute, set_result; extern CUfunction seen_function; extern void **seen_params;
 int main(int argc, char **argv) {
-  CUlaunchAttribute attrs[8]; unsigned n = 0;
+  CUlaunchAttribute attrs[8] = {{0}}; unsigned n = 0;  /* all of a value is printed, also what its kind leaves unset */
   set_result = atoi(argv[1]);
   for (int i = 2; i < argc && n < 8; ++i, ++n) {
     if (argv[i][0] == 'c') {
