@@ -22,11 +22,11 @@ SCANCEL = '''#!/bin/bash
 CORE = '''import json, sys
 from pathlib import Path
 R = Path(json.load(open(sys.argv[3]))['results']); rows = json.load(open(R.parent / 'rows.json'))
-for r in rows: r['state'] = 'passed' if list((R / r['name'] / 'k').glob('try-*.json')) else 'none'
+for r in rows: r['key'] = 'k'; r['state'] = 'passed' if list((R / r['name'] / 'k').glob('try-*.json')) else 'none'
 print(json.dumps(rows))
 '''
 PART = '''echo "== $3 on node step 1.$SLURM_STEP_ID now"; n=$3; trap 'echo cleaned > "$RELEASE_SPOOL/../cleaned-$n"; exit 143' TERM
-d=$RELEASE_SPOOL/$3/k; mkdir -p $d/try-01; echo row > $d/kept; source $(dirname $1)/act $3; echo evidence > $d/try-01/log; echo '{"ok": true}' > $d/try-01.json
+d=$RELEASE_SPOOL/$3/k; mkdir -p $d/try-01; echo row > $d/kept; source $(dirname $1)/act $3; echo evidence > $d/try-01/log; echo '{"ok": true}' > $d/try-01.json; echo $n/k/try-01.json >> $RELEASE_SPOOL/.runs/$RELEASE_RUN
 '''
 
 
@@ -34,7 +34,7 @@ class Drive(unittest.TestCase):
     def setUp(self):
         self.root = r = Path(tempfile.mkdtemp()); self.addCleanup(subprocess.run, ['chmod', '-R', 'u+rwX', str(r)]); self.tree = r / 'tree'; own = self.tree / 'setup/tirx-b200/release'; own.mkdir(parents=True)
         for f in ('drive.py', 'collect.py', 'layer.sh'): shutil.copy(HERE / f, own / f)
-        for d in ('bin', 'results', 'logs', 'tmp', 'steps'): (r / d).mkdir()
+        for d in ('bin', 'results', 'tmp', 'steps'): (r / d).mkdir()
         self.commit = os.urandom(6).hex(); (self.tree / '.source-commit').write_text(self.commit + '0' * 28 + '\n'); (own / 'core.py').write_text(CORE); (own / 'part.sh').write_text(PART)
         (r / 'site.json').write_text(json.dumps({'results': str(r / 'results')})); (r / 'act').write_text('')
         # layer.sh as it is, but for the image, which is there already
@@ -43,17 +43,25 @@ class Drive(unittest.TestCase):
         (own / 'collect.py').write_text((HERE / 'collect.py').read_text().replace('tries=8', 'tries=2, wait=.1'))
         (r / 'site.sh').write_text(f'SITE={r}/site.json; PYTHON={sys.executable}\nmake_own() {{ mkdir "$1"; }}\ndrop_own() {{ [[ ! -d $1 ]] || rm -r "$1"; }}\n'); (r / 'bin/srun').write_text(SRUN); (r / 'bin/srun').chmod(0o755)
         for name, text in (('scancel', SCANCEL), ('squeue', '#!/bin/bash\n')): (r / 'bin' / name).write_text(text); (r / 'bin' / name).chmod(0o755)
-        self.spool = r / f'tmp/pith-rl-relcheck-spool-{self.commit}'
+        self.logs_mode = 0o755; self.spool = r / f'tmp/pith-rl-relcheck-spool-{self.commit}'
 
     def rows(self, *rows):
         base = {'phase': 'cpu', 'tier': 1, 'cpus': 1, 'mem': 1, 'lanes': 1, 'gate': [0, 0], 'minutes': 0, 'resumes': None}
         (self.root / 'rows.json').write_text(json.dumps([{**base, **r} for r in rows]))
 
     def drive(self, *more, room='4:4', during=None):
-        env = {**os.environ, 'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'TMPDIR': str(self.root / 'tmp'), 'STEPS': str(self.root / 'steps')}
-        p = subprocess.Popen([sys.executable, str(self.tree / 'setup/tirx-b200/release/drive.py'), str(self.root / 'site.sh'), str(self.tree), '--on', f'1:node:{room}', '--logs', str(self.root / 'logs'), '--keep-going', *more], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        env = {**os.environ, 'PATH': f"{self.root / 'bin'}:{os.environ['PATH']}", 'TMPDIR': str(self.root / 'tmp'), 'STEPS': str(self.root / 'steps'), 'ROOT': str(self.root)}
+        p = subprocess.Popen([sys.executable, str(self.tree / 'setup/tirx-b200/release/drive.py'), str(self.root / 'site.sh'), str(self.tree), '--on', f'1:node:{room}', '--logs', str(self.logs()), '--keep-going', *more], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if during: during(p)
         out = p.communicate(timeout=60)[0]; self.assertEqual(out, ''); return p.returncode, max((self.root / 'tmp').glob('pith-rl-relcheck-drive-*/drive'), key=os.path.getmtime).read_text()
+
+    def logs(self):
+        """A folder for each run, as release.sh makes; logs/ itself is the newest."""
+        n = len(list(self.root.glob('run-*'))); new = self.root / f'run-{n}'; new.mkdir(); link = self.root / 'logs'; link.unlink(missing_ok=True); link.symlink_to(new); new.chmod(self.logs_mode); return new
+
+    def open_runs(self): return [p for p in (self.root / 'results/_runs').glob('*.started.json') if not p.with_name(p.name.replace('started', 'collected')).is_file()]
+
+    def runs(self, what): return len(list((self.root / 'results/_runs').glob(f'*.{what}.json')))
 
     def there(self): return sorted(p.parts[-3] for p in (self.root / 'results').glob('*/k/try-01.json'))
 
@@ -86,11 +94,14 @@ class Drive(unittest.TestCase):
         code, log = self.drive('--until', '00:00'); assert code == 1 and 'the time given ends' in log and 'cut     long' in log and self.there() == [], log
 
     def test_a_disk_that_refuses_writes(self):
-        self.rows({'name': 'a'}, {'name': 'b'})
-        for d in ('results', 'logs'): (self.root / d).chmod(0o555)
-        code, log = self.drive(); assert code == 1 and 'NOT COPIED' in log and 'ok     a' in log and self.there() == [] and self.spool.exists(), log
-        for d in ('results', 'logs'): (self.root / d).chmod(0o755)
+        self.rows({'name': 'a'}, {'name': 'b'}); results = self.root / 'results'
+        self.logs_mode = 0o555; results.chmod(0o555); code, log = self.drive()
+        assert code == 1 and 'NOT STARTED' in log and 'start ' not in log and self.runs('started') == 0, log  # nothing runs that the verdict would not know of
+        results.chmod(0o755); (self.root / 'act').write_text('sleep 1; chmod 555 $ROOT/results $ROOT/results/_runs\n'); code, log = self.drive(); (self.root / 'act').write_text('')
+        assert code == 1 and 'NOT COPIED' in log and 'ok     a' in log and self.there() == [] and self.spool.exists() and len(self.open_runs()) == 1, log
+        self.logs_mode = 0o755; results.chmod(0o755); (results / '_runs').chmod(0o755)
         code, log = self.drive(); assert code == 0 and '0 to run' in log and self.there() == ['a', 'b'] and not self.spool.exists(), log
+        assert not self.open_runs()
 
     def test_no_pass_without_its_evidence(self):
         self.rows({'name': 'a'}); d = self.root / 'results/a/k/try-01'; d.mkdir(parents=True); d.chmod(0o555)
@@ -101,6 +112,10 @@ class Drive(unittest.TestCase):
         (shared / 'a/k/kept').mkdir(parents=True); (shared / 'a/k/kept/x.json').write_text('[1, 2]'); (shared / 'a/k/try-02').mkdir(); (shared / 'a/k/try-02').chmod(0o555)
         assert len(collect.collect(spool, shared)) == 3 and (shared / 'a/k/kept/x.json').read_text() == '[1, 2]' and not (shared / 'a/k/try-02.json').exists()
         (shared / 'a/k/try-02').chmod(0o755); assert collect.collect(spool, shared) == [] and (shared / 'a/k/kept/x.json').read_text() == '[]' and (shared / 'a/k/try-02.json').is_file()
+
+    def test_a_spool_that_is_gone_is_not_collected(self):
+        self.rows({'name': 'a'}); (self.root / 'act').write_text(''); part = self.tree / 'setup/tirx-b200/release/part.sh'; part.write_text(part.read_text() + 'rm -r "$RELEASE_SPOOL"\n')
+        code, log = self.drive(); assert self.runs('started') == 1 and self.runs('collected') == 0 and self.there() == [] and 'is gone' in log and code == 1, log
 
     def test_a_killed_driver_copies_and_says_so(self):
         self.rows({'name': 'a'}, {'name': 'long'}); (self.root / 'act').write_text('[[ $1 == a ]] || sleep 300\n')

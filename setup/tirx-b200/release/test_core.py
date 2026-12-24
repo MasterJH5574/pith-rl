@@ -205,6 +205,18 @@ class Reuse(unittest.TestCase):
         for x in (version, small): assert x.state(items['recorded-first'])[0] == 'failed'  # a failure counts for both
         self.place.store(version, items['recorded-first']); assert version.state(items['recorded-first'])[0] == 'passed' and core.verdict(small)['passed_on_retry']
 
+    def test_a_run_that_was_not_collected_blocks(self):
+        tree = self.place.copy('runs', '8'); write(tree / S / 'harness_check.py', (tree / S / 'harness_check.py').read_text() + '\n# r\n'); version = self.place.version(tree); items = version.items()
+        for i in items: self.place.store(version, i)
+        runs = Path(version.site['results']) / '_runs'; self.addCleanup(shutil.rmtree, runs, True); say = lambda: core.verdict(version)
+        assert say()['result'] == 'PASS'
+        write(runs / 'r1--n1.started.json', json.dumps({'run': 'r1--n1', 'node': 'n1', 'checks': {'truth': 'an older key'}})); assert say()['result'] == 'PASS'  # of files that this version does not have
+        truth = next(i for i in items if i['name'] == 'truth'); write(runs / 'r2--n1.started.json', json.dumps({'run': 'r2--n1', 'node': 'n1', 'checks': {'truth': version.key(truth)}}))
+        v = say(); assert v['result'] == 'INCOMPLETE' and 'results of run r2--n1 on node n1 were not collected' in core.show(v) and '1 runs not collected' in core.show(v).splitlines()[0]
+        write(runs / 'r2--n1.collected.json', ''); assert say()['result'] == 'INCOMPLETE'
+        write(runs / 'r2--n1.collected.json', '{"collected": "r2--n1"}'); assert say()['result'] == 'PASS'
+        write(runs / 'r3--n1.started.json', ''); assert say()['result'] == 'INCOMPLETE'
+
     def test_a_waiver_covers_its_reason_only(self):
         allowed, problems, _ = core.waivers(self.place.version()); assert not problems
         stop = '{0} passed, error: {0} ERROR (2 findings, native execution) {{"kind": "{1}", "message": "x; y"}}'; known, other = 'completion_source_operation_failed', 'out_of_memory'

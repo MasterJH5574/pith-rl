@@ -19,10 +19,11 @@ sweep() {  # what a check left that was killed before it could clean up (part.sh
     for w in "$d/state" "$d/out"; do timeout 60 python3 setup/tirx-b200/rl/cancel_sandbox_steps.py --job "$SLURM_JOB_ID" --state-root "$w" > /dev/null; done
     drop_own "$d"; echo "cleaned up after killed step $s"
   done; }
-if [[ ${3:-} == collect ]]; then sweep; collect; exit; fi
+if [[ ${3:-} == collect ]]; then sweep; [[ -d $spool ]] || { echo "the results' folder $spool is gone"; exit 1; }; collect; exit; fi
 exec 8> "$O.lock"; flock 8
 sweep
 collect; [[ -d $spool ]] || make_own "$spool" || exit 1
+[[ -z ${RELEASE_RUN:-} ]] || { mkdir -p "$spool/.runs" && : >> "$spool/.runs/$RELEASE_RUN"; } || exit 1   # collect.py marks this run as collected
 [[ -f $O/path && -f $(cat "$O/path") ]] && { echo "$(hostname) has it"; exit 0; }
 drop_own "$O"; make_own "$O" || exit 1; chmod 700 "$O"; unset SLURM_IMMEDIATE SLURM_OVERLAP
 "$PYTHON" -c 'import json,sys; json.dump({"image_path": sys.argv[1], "tasks": {"gemm": {"source_image": "sha256:" + sys.argv[2]}}}, open(sys.argv[3], "w"))' "$path" "$image" "$O/image.json"

@@ -37,7 +37,7 @@ def share():
 
 class Node:
     def __init__(self, text):
-        self.job, self.name, cpus, gb = text.split(':'); assert self.job.isdigit(); self.cpus, self.gb = int(cpus), int(gb); self.ready = False
+        self.job, self.name, cpus, gb = text.split(':'); self.run = f'{logs.resolve().name}--{text.split(":")[1]}'; assert self.job.isdigit(); self.cpus, self.gb = int(cpus), int(gb); self.ready = False
 
     def start(self, label, cpus, gb, command, log):
         return subprocess.Popen(['srun', f'--jobid={self.job}', '--exact', '--immediate=600', '-N1', '-n1', '-w', self.name, '-c', str(cpus), f'--mem={gb}G', '--gres=none', f'--job-name=pith-rl/relcheck-{label}'[:120], *command],
@@ -46,7 +46,8 @@ class Node:
     def layer(self, *what):
         """layer.sh as a step: the image and its simulator, or with "collect" the results to the shared folder."""
         label = what[0] if what else 'layer'; log = f'{label}-{self.name}.log'; cpus, gb = (1, 2) if what else (min(8, self.cpus), min(32, self.gb))
-        s = self.start(label, cpus, gb, ['bash', str(HERE / 'layer.sh'), a.site_sh, a.tree, *what], log).wait(); return s, (here / log).read_text(errors='replace')[-400:]
+        env = ['env', f'RELEASE_RUN={self.run}'] if not what else []
+        s = self.start(label, cpus, gb, [*env, 'bash', str(HERE / 'layer.sh'), a.site_sh, a.tree, *what], log).wait(); return s, (here / log).read_text(errors='replace')[-400:]
 
 
 def plan():
@@ -99,6 +100,11 @@ def run(nodes, running):
     if bad and not a.keep_going: say('a check has failed: --retry NAME, or --keep-going to run the others'); return bad
     for r in list(todo):
         if not any(need(r)[0] <= n.cpus and need(r)[1] <= n.gb for n in nodes): todo.remove(r); failed.append(r['name']); say('NO ROOM', r['name'], need(r)[:2])
+    runs = Path(json.loads(Path(SITE).read_text())['results']) / '_runs'  # core.py: no PASS while a run that may have a result of these checks was not collected
+    try: runs.mkdir(parents=True, exist_ok=True)
+    except OSError: pass
+    for n in nodes if todo else []:
+        if not put(runs / f'{n.run}.started.json', json.dumps({'run': n.run, 'node': n.name, 'job': n.job, 'commit': Path(SPOOL).name, 'checks': {r['name']: r['key'] for r in todo}}).encode()): say('NOT STARTED: the shared disk refuses the record of this run'); return ['the record of this run']
     while todo and not stop and not halt or running:
         if not stop and (logs / 'stop').exists(): stop = f'stopped by {logs}/stop'  # written by whoever stops the run, on any login node
         if not stop and until and time.time() > until - COPY - END: stop = f'the time given ends at {a.until}Z'
@@ -122,7 +128,7 @@ def run(nodes, running):
             node = next((n for n in nodes if need(r)[0] <= n.cpus and need(r)[1] <= n.gb), None)
             if not node: continue
             todo.remove(r); node.cpus -= need(r)[0]; node.gb -= need(r)[1]; name = log_of(r)[:-4]
-            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb and r['gate'][1] == 64 and not r.get('own_gate') else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
+            env = ['env', f'RELEASE_LANES={need(r)[2]}', f'RELEASE_SPOOL={SPOOL}', f'RELEASE_RUN={node.run}', *([f'RELEASE_GATE_GB={a.gate_gb}'] if a.gate_gb and r['gate'][1] == 64 and not r.get('own_gate') else []), *([f"RELEASE_DRY={os.environ['RELEASE_DRY']}"] if os.environ.get('RELEASE_DRY') else [])]
             running.append((r, node, node.start(name, r['cpus'], r['mem'], [*env, 'bash', str(HERE / 'part.sh'), a.site_sh, a.tree, r['name'], *([a.base] if a.base else [])], log_of(r)), time.time()))
             say('start ', r['name'], 'on', node.name)
         time.sleep(5)

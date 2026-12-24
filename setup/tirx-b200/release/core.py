@@ -230,6 +230,20 @@ def excused(allowed, name, why):
     return name in allowed and bool(re.search(allowed[name].get('only', '.'), why))
 
 
+def not_collected(version, items):
+    """Runs that may have left a result of these very checks on their node: started (drive.py, before the first check) and never marked by collect.py. A result nobody
+    has seen may be a failure."""
+    keys, out = {i['name']: {version.key(i), version.key(i, plain=True)} for i in items}, []
+    for p in sorted((Path(version.site['results']) / '_runs').glob('*.started.json')):
+        run = p.name[:-len('.started.json')]
+        try: done = json.loads(p.with_name(f'{run}.collected.json').read_text())['collected'] == run
+        except (OSError, ValueError, KeyError, TypeError): done = False
+        try: record = json.loads(p.read_text()); node, mine = record['node'], sorted(n for n, k in record['checks'].items() if k in keys.get(n, ()))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError): node, mine = 'unknown', ['unreadable record']
+        if not done and mine: out.append((run, f"results of run {run} on node {node} were not collected ({len(mine)} checks of this version: {' '.join(mine[:4])})"))
+    return out
+
+
 def verdict(version, base=None):
     """The answer, as a dict with "result" and every reason."""
     allowed, failed, waived, open_, reused, judge, retried, warn, less_memory = *waivers(version)[:2], [], [], [], [], [], [], {}
@@ -271,20 +285,24 @@ def verdict(version, base=None):
             dropped(f'cases:{c}', f'case {c} of the version in use is gone')
         less = sorted(evidence(base) - evidence(version.tree))
         if less: dropped('evidence', f'{len(less)} wrong or recorded kernels of the version in use are gone: {less[:5]}')
+    open_runs = []
+    for run, what in not_collected(version, items):
+        if excused(allowed, f'run:{run}', what): waived.append(f"run:{run}: {what} | WAIVED until version {allowed[f'run:{run}']['expires']}: {allowed[f'run:{run}']['reason']}")
+        else: open_runs.append(what)
     for w in allowed:
         if not any(x.startswith(w + ': ') for x in waived): warn.append(f'waiver {w} is not needed: nothing fails for its reason')
     if len(waived) > 3: warn.append(f'{len(waived)} waivers in force: more than a few')
-    result = 'FAILED' if failed_now else 'INCOMPLETE' if open_ or judge else 'PASS'
+    result = 'FAILED' if failed_now else 'INCOMPLETE' if open_ or judge or open_runs else 'PASS'
     return {'result': result, 'commit': version.commit, 'image': version.inputs['image'], 'files': digest(version.files), 'inputs': digest(version.inputs), 'checks': len(items),
-            'failed': failed_now, 'waived': waived, 'not_run': open_, 'judge_not_run': judge, 'reused': reused, 'passed_on_retry': retried, 'warnings': warn, 'gate_gb': version.gate_gb, 'less_memory': less_memory,
+            'failed': failed_now, 'waived': waived, 'not_run': open_, 'not_collected': open_runs, 'judge_not_run': judge, 'reused': reused, 'passed_on_retry': retried, 'warnings': warn, 'gate_gb': version.gate_gb, 'less_memory': less_memory,
             'blocked_starts': blocked, 'additive': version.additive and {k: v for k, v in version.additive.items() if k != 'proven'}}
 
 
 def show(v):
-    first = {'PASS': 'PASS', 'FAILED': f"FAILED: {len(v['failed'])}", 'INCOMPLETE': f"INCOMPLETE: {len(v['not_run'])} checks not run" + (f", judge part not run ({len(v['judge_not_run'])} checks)" if v['judge_not_run'] else '')}[v['result']]
+    first = {'PASS': 'PASS', 'FAILED': f"FAILED: {len(v['failed'])}", 'INCOMPLETE': f"INCOMPLETE: {len(v['not_run'])} checks not run" + (f", {len(v['not_collected'])} runs not collected" if v['not_collected'] else '') + (f", judge part not run ({len(v['judge_not_run'])} checks)" if v['judge_not_run'] else '')}[v['result']]
     lines = [f"{first} | commit {v['commit'][:12]} image {v['image'][:12]} | {v['checks']} checks" + ('' if v['gate_gb'] >= GATE_GB else f" | ACCEPTED WITH {v['gate_gb']} GB PER CPU GATE, NOT THE {GATE_GB} GB THAT SHIP: not a release")]
     lines += [f'RAN WITH {gb} GB PER CPU GATE, NOT {GATE_GB} ({len(names)}): {" ".join(names)}' for gb, names in v['less_memory'].items()]
-    for title, key in (('FAILED', 'failed'), ('WAIVED', 'waived'), ('NOT RUN', 'not_run'), ('JUDGE NOT RUN', 'judge_not_run'), ('PASSED ONLY ON A RETRY', 'passed_on_retry'), ('WARNING', 'warnings')):
+    for title, key in (('FAILED', 'failed'), ('WAIVED', 'waived'), ('NOT COLLECTED', 'not_collected'), ('NOT RUN', 'not_run'), ('JUDGE NOT RUN', 'judge_not_run'), ('PASSED ONLY ON A RETRY', 'passed_on_retry'), ('WARNING', 'warnings')):
         lines += [f'{title}  {x}' for x in v[key]]
     by = {}
     for r in v['reused']: by.setdefault(r['from'], []).append(r['check'])
