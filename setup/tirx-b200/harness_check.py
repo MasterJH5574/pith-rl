@@ -424,7 +424,7 @@ def with_next_steps(result, entry=None, source=''):
         result['next_step'] = say(stop, 'stop') or race_next_step(result, source) or NEXT_STEPS.get(
             result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
         if say(stop, 'stop_reason') and result.get('tool') != 'probe' and 'error' not in result:
-            result['reason'] = clip(' '.join(say(stop, 'stop_reason').split()), REASON_CHARS)
+            result['reason'] = check_record.clip_sentences(' '.join(say(stop, 'stop_reason').split()), EXPLAINED_CHARS)
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
             result['next_step'] += TEST_KERNEL_STEP
@@ -2671,7 +2671,9 @@ def reason_of(result):
     for name, step in reversed((report.get('steps') or {}).items()):  # the last that did not pass (check)
         reason = reason_of(step) if isinstance(step, dict) else None
         if reason:
-            return clip(f'{name}: {reason}', REASON_CHARS if len(reason) <= REASON_CHARS else len(name) + 2 + len(reason))
+            # What stopped the check (check_record: stop_reason) stays whole, as in the step.
+            whole = len(reason) > REASON_CHARS or reason.startswith('no verdict: ')
+            return clip(f'{name}: {reason}', len(name) + 2 + len(reason) if whole else REASON_CHARS)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         reason = result['error'].strip()

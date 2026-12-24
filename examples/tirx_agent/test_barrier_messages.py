@@ -33,7 +33,7 @@ SEEN = {
     'phase value': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 32 at kernel.py:114 '
                    '`line_114 = 114` waits on the mbarrier at shared-memory byte 8192 of CTA 4 with phase value 2. The '
                    'checker accepts only 0 or 1. ',
-    'deadlock': 'No thread can continue in the simulation: 1024 warps were blocked. For example, warp 0 at kernel.py:76 `line_76 = 76` waits '
+    'deadlock': 'No thread can continue in the simulation: 1024 warps were blocked in the kernel\'s own waits. For example, warp 0 at kernel.py:76 `line_76 = 76` waits '
                 'for phase value 0 on the mbarrier at shared-memory byte 72 of CTA 0 (recorded: 0 of 1 arrivals, 0 of 0 '
                 'transaction bytes). synccheck gives no verdict on it. ',
     'initialization order': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 39 at '
@@ -46,6 +46,11 @@ SEEN = {
                          'the checker expected 129. The check stopped at the first arrive past that count, so more may '
                          'follow. An arrive executed by several threads of a warp counts for each of them. ',
 }
+
+
+def undecided(case):
+    """The last sentences of the text of this case."""
+    return cr.DEADLOCK_UNDECIDED if case == 'deadlock' else cr.UNDECIDED
 
 
 def differing(old, new, path=''):
@@ -97,9 +102,9 @@ class BarrierMessageTests(HarnessTool):
                 with self.subTest(case=case):
                     result = self.result(tool, case)
                     self.assertEqual(result['failure_kind'], 'checker_execution')
-                    self.assertEqual(self.own(tool, result), seen + cr.UNDECIDED)
+                    self.assertEqual(self.own(tool, result), seen + undecided(case))
                     # evaluate's text of the same report.
-                    self.assertEqual(ff.no_verdict_stop({REPORTS[case]['tool']: result}, SOURCE), seen + cr.UNDECIDED)
+                    self.assertEqual(ff.no_verdict_stop({REPORTS[case]['tool']: result}, SOURCE), seen + undecided(case))
 
     def test_only_the_text_of_the_models_own_check_differs(self):
         with self.tool() as tool:
@@ -116,8 +121,20 @@ class BarrierMessageTests(HarnessTool):
                             changed = differing(before, after)
                             self.assertTrue(changed)
                             self.assertLessEqual({p.rsplit('/', 1)[1] for p in changed}, {'next_step', 'reason', 'summary'})
-                            self.assertIn(cr.UNDECIDED, after['next_step'])
+                            self.assertIn(undecided(case), after['next_step'])
                             self.assertNotIn(tool.INCOMPLETE, json.dumps(after))
+
+    def test_the_reason_alone_says_what_the_checker_saw(self):
+        # A SwiGLU episode printed only the reason of each step and read "kept the checker from a verdict (see next_step)".
+        with self.tool() as tool:
+            for case in REPORTS:
+                for probe in (False, True):
+                    with self.subTest(case=case, probe=probe):
+                        tool_name = REPORTS[case]['tool']
+                        printed = self.printed(tool, 'probe' if probe else tool_name, self.result(tool, case, probe))[1]
+                        seen = SEEN[case].split('simulated kernel. ')[-1].split(f' {tool_name} gives no verdict')[0].strip()
+                        self.assertEqual(printed['reason'], (f'{tool_name}: ' if probe else '') + 'no verdict: ' + seen)
+                        self.assertNotIn('see next_step', printed['reason'])
 
     def test_the_text_displaces_no_finding_of_a_full_result(self):
         with self.tool() as tool:
@@ -141,7 +158,7 @@ class BarrierMessageTests(HarnessTool):
                     new = tool_result(report, 1, None, messages='v11', next_steps='v2', source=SOURCE)
                     with mock.patch.object(ff, 'no_verdict_stop', lambda *args: None):
                         old = tool_result(report, 1, None, messages='v11', next_steps='v2', source=SOURCE)
-                    self.assertEqual(new['details'].pop('cpu_check'), SEEN[case] + cr.UNDECIDED)
+                    self.assertEqual(new['details'].pop('cpu_check'), SEEN[case] + undecided(case))
                     self.assertEqual({'details': {}, **old}, new)
                     self.assertEqual((report, failure_credit(report)), (before, -1))
 
@@ -206,7 +223,7 @@ class BarrierMessageTests(HarnessTool):
                 self.assertEqual(ff.no_verdict_stop({'synccheck': result}, SOURCE), seen + cr.ACCESS_UNDECIDED)
                 code, printed, saved = self.printed(tool, 'synccheck', result)
                 self.assertEqual((code, printed['next_step'], printed['reason']),
-                                 (1, seen + cr.ACCESS_UNDECIDED, cr.NOTES['access']))
+                                 (1, seen + cr.ACCESS_UNDECIDED, 'no verdict: ' + seen.split('simulated kernel. ')[1].strip()))
                 self.assertEqual(printed['report']['summary'], 'error: 1 finding(s). ' + cr.NOTES['access'])
                 # Another form of the message, or an access with a proven bound, keeps its text.
                 finding['message'] = message.split(':')[0] + ': out-of-bounds access: ' + (

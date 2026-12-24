@@ -81,8 +81,8 @@ class RecordTests(unittest.TestCase):
             message = f'executor deadlock after 2 polls; blocked warps: {warps}; no more'
             return cr.say(cr.finding_record({'kind': 'deadlock', 'message': message}, cr.Kernel()), 'deadlock')
 
-        self.assertIn(': 1 warp was blocked.', blocked([0]))
-        self.assertIn(': 2 warps were blocked.', blocked([0, 1]))
+        self.assertIn(": 1 warp was blocked in the kernel's own waits.", blocked([0]))
+        self.assertIn(": 2 warps were blocked in the kernel's own waits.", blocked([0, 1]))
         shown = [f'kernel.py:{n}' for n in range(cr.MBARRIER_SITES + 2)]
         self.assertTrue(cr._initialized(shown[:-1]).endswith(' and at 1 more place'))
         self.assertTrue(cr._initialized(shown).endswith(' and at 2 more places'))
