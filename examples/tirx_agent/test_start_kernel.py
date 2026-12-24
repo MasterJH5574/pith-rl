@@ -26,6 +26,9 @@ LOW_PRECISION = {'mxfp8_gemm': 'mxfp8_gemm__start_slow_9dcae04b', 'nvfp4_gemm': 
 SLOW_MEDIAN = {'gqa_varlen_prefill', 'gemm_mlp', 'gqa_prefill_d256', 'gqa_window_attention', 'gdn_decode', 'gdn_verify',
                'kda_decode'}
 WITH_BEST = {'gqa_prefill_d256', 'gqa_window_attention', 'gdn_verify'}
+# Tasks with one start too, less far from the reference (LOW_PRECISION's are over 5x): the least start / reference time.
+ONE_START = {'top_k_top_p': ('top_k_top_p__start_slow_22103e2e', 2.5),
+             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5)}
 # The exact model-facing prompt of one variant at the v12q long-context budget.
 FP8_MEDIAN_PROMPT = """\
 Implement a dense FP8 GEMM with blockwise scales (DeepGEMM style) on B200 (sm_100a),
@@ -53,7 +56,8 @@ Budget: 180 turns, 131072 context tokens.
 
 class VariantRegistrationTests(unittest.TestCase):
     def test_probe_set_is_three_rungs_of_four_tasks_and_one_control(self):
-        variants = {k: v for k, v in start_kernel.variants().items() if v.task not in {*LOW_PRECISION, *SLOW_MEDIAN}}
+        others = {*LOW_PRECISION, *SLOW_MEDIAN, *ONE_START}
+        variants = {k: v for k, v in start_kernel.variants().items() if v.task not in others}
         self.assertEqual(len(variants), 13)
         self.assertEqual({v.task for v in variants.values()}, PROBE)
         for task in PROBE:
@@ -70,7 +74,7 @@ class VariantRegistrationTests(unittest.TestCase):
 
     def test_low_precision_tasks_start_from_their_one_rollout_kernel(self):
         variants = start_kernel.variants()
-        self.assertEqual({v.task: v.id for v in variants.values() if v.task not in PROBE | SLOW_MEDIAN},
+        self.assertEqual({v.task: v.id for v in variants.values() if v.task not in {*PROBE, *SLOW_MEDIAN, *ONE_START}},
                          LOW_PRECISION)
         for task, variant_id in LOW_PRECISION.items():
             with self.subTest(task=task):
@@ -86,6 +90,17 @@ class VariantRegistrationTests(unittest.TestCase):
                 for word in ('reward', 'verdict', 'judge', 'kcoral', 'episode', 'reference', 'latency', 'correct',
                              'graded', 'verified', 'weka', '/mnt', '/home', '/opt', 'http'):
                     self.assertNotIn(word, variant.source.lower())
+
+    def test_the_two_new_tasks_start_from_one_rollout_kernel(self):
+        for task, (variant_id, factor) in ONE_START.items():
+            with self.subTest(task=task):
+                [variant] = [v for v in start_kernel.variants().values() if v.task == task]
+                self.assertEqual((variant.id, variant.rung), (variant_id, 'slow'))
+                task_id = task_registry.get_task(task).shape().task_id
+                self.assertGreater(variant.latency_ms, factor * task_registry.calibration(task_id)['reference_ms'])
+                control = (ROOT / f'setup/tirx-b200/rl/controls/{task}.py').read_text()
+                self.assertNotEqual(ast.dump(ast.parse(start_kernel.strip_comments(control))),
+                                    ast.dump(ast.parse(variant.source)))
 
     def test_control_variant_is_the_control_without_comments(self):
         [variant] = [v for v in start_kernel.variants().values() if v.rung == 'control']

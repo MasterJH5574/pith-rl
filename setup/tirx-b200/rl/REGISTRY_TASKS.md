@@ -339,6 +339,8 @@ NumSim with 78-99% of the output wrong.
 Production gate on fs-mbz-cpu-003, 4 CPUs, one run (5494337): 143 s.
 Calibration (5486805.1406): nine correct requests, median 256.9 µs, spread 0.07%, PyTorch 5.62 ms (5.0-6.1); the kernel
 that assumes consecutive pages was rejected on the GPU.
+Its starting kernel, `mla_decode__start_slow_d77aa394`, is the one correct kernel of its first 20 episodes: 389.9 µs,
+1.52x the reference, `mma.sync` with 32 heads per CTA.
 
 MoE routing (`moe_routing`, `moe_routing_fp32_b200_32768_256_g8_4_k8_v1`, active December 24): DeepSeek-V3's
 MoE gate, 32768 tokens x 256 experts, 4 of 8 groups by the sum of their two largest scores, then 8 experts, FP32
@@ -367,6 +369,8 @@ Step 4 does not apply. Calibration (step 5486805.1439): nine correct requests, m
 - The probabilities steer the kernel: a planted race that depends on the drawn token is clean on a full launch of
   zero probabilities, and found on the public case. A full launch of the control on the public case takes 165 s in
   racecheck (93 s on zeros, peak 1.5 GiB) and 90 s in synccheck, with 4 CPUs of a GPU node.
+- Its starting kernel, `top_k_top_p__start_slow_22103e2e`, is a correct kernel of its first 20 episodes: 108.5 µs, 2.59x
+  the reference, binary searches over the values instead of histograms. The other correct one has a real race.
 - 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
 
 New shapes, a new task and new references (December 23; timed on the judge December 24):
