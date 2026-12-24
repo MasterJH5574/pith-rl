@@ -1,6 +1,7 @@
 """public_case.py: where a kernel's outputs differ from the task's public NumSim case, in numsim's report
 and in run_kernel.py --task-case, whose GPU launch is the only step left out here."""
 import importlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -422,7 +423,7 @@ class CompareStageTests(unittest.TestCase):
 
     def test_options_it_does_not_go_with(self):
         kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
-        for extra in (['--set', 'X=1'], ['--inputs', 'x.npz'], ['--fill', '1'], ['--raw', 'X'], ['--profile']):
+        for extra in (['--set', 'X=1'], ['--inputs', 'x.npz'], ['--fill', '1'], ['--raw', 'X']):
             with self.subTest(extra=extra):
                 options = kernel.command_line().parse_args(['k.py', '--task-case', *extra])
                 refused = kernel.check_arguments(options, signature=('k', []))
@@ -446,6 +447,77 @@ class CompareStageTests(unittest.TestCase):
             with mock.patch.object(cases, 'task_entry', side_effect=RuntimeError('no task')):
                 self.assertIsNone(kernel.check_arguments(options, signature=('k', params[1:])))
 
+    def test_a_timed_run_without_inputs_takes_the_task_case(self):
+        # MXFP8 quantization episodes 4 and 15: --bench on zeros said 10.9 and 6.9 us, evaluate 25.4 and 9.4 us.
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        with mock.patch.object(sys, 'path', [str(BASE), *sys.path]):
+            cases = importlib.import_module('public_case')
+            entry = entry_of('silu_and_mul')
+            buffers = cases.registry_buffers(entry, importlib.import_module(entry['oracle']['module'].removesuffix('.py')))
+            params = [(name, shape, dtype) for name, shape, dtype, _ in buffers]
+            def check(*argv, params=params):
+                return kernel.check_arguments(kernel.command_line().parse_args(['k.py', *argv]), signature=('k', params))
+            takes = (kernel.TAKES_TASK_CASE, 0)
+            with mock.patch.object(cases, 'task_entry', return_value=entry):
+                for argv in (['--bench'], ['--profile'], ['--bench', '--profile', '--reps', '5', '--show', 'X']):
+                    self.assertEqual(check(*argv), takes, argv)
+                # No timing, inputs of the model's own (also a given --fill 0), or another kernel: as before.
+                for argv in ([], ['--show', 'X[0]'], ['--bench', '--fill', '0'], ['--bench', '--fill=0'],
+                             ['--bench', '--set', 'X=1'], ['--profile', '--fill', '1'], ['--bench', '--task-case']):
+                    self.assertIsNone(check(*argv), argv)
+                self.assertIsNone(check('--bench', params=params[1:]))
+                self.assertIsNone(check('--bench', params=[('X', (4, 8), 'float32')]))
+                self.assertEqual(check('--bench', '--reps', '0')[1], 2)
+            with mock.patch.object(cases, 'task_entry', side_effect=RuntimeError('no task')):
+                self.assertIsNone(check('--bench'))
+        # The run that is sent gets the option; --check-args says so.
+        for argv, sent in ((['k.py', '--bench'], ['k.py', '--bench', '--task-case']), (['k.py'], ['k.py'])):
+            with mock.patch.object(kernel, 'check_arguments', return_value=takes if '--bench' in argv else None), \
+                    mock.patch.object(kernel, 'channel_run', return_value=0) as channel:
+                out = io.StringIO()
+                self.assertEqual((kernel.main(argv, stdout=out), out.getvalue()), (0, ''))
+                self.assertEqual(channel.call_args.args[0], sent)
+                self.assertEqual(kernel.main([*argv, '--check-args'], stdout=out), 0)
+                self.assertEqual(out.getvalue(), kernel.TAKES_TASK_CASE + '\n' if '--bench' in argv else '')
+                channel.assert_called_once()
+
+    def test_the_case_is_made_with_the_compile_and_read_by_the_run(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        params = [['X', [2, 4], 'bfloat16'], ['Y', [3], 'float32'], ['n', None, 'int32']]
+        values = {'n': np.asarray(7, np.int32), 'Y': np.array([0.0, -0.0, np.nan], np.float32),
+                  'X': kernel.from_storage((2, 4), 'bfloat16', np.arange(8, dtype=np.uint16).reshape(2, 4))}
+        with tempfile.TemporaryDirectory() as directory:
+            kernel.keep_task_case(directory, params, values)
+            found = kernel.kept_task_case(directory, params)
+        self.assertEqual(list(found), ['X', 'Y', 'n'])
+        for name, value in values.items():
+            self.assertEqual((found[name].dtype, found[name].shape, found[name].tobytes()),
+                             (value.dtype, value.shape, value.tobytes()))
+
+    def test_the_run_stage_times_the_kept_values(self):
+        # The run reads the compile's values, never public_case; only a run with --out leaves outputs to compare.
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        params = [['X', [4], 'float32'], ['Y', [4], 'float32']]
+        values = {'X': np.arange(4, dtype=np.float32), 'Y': np.ones(4, np.float32)}
+        for out in (True, False):
+            with self.subTest(out=out), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / 'kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': params}))
+                kernel.keep_task_case(directory, params, values)
+                launched = []
+                def gpu_stage(options, entry, params, host, given, printer):
+                    launched.append({name: np.asarray(value).tolist() for name, value in given.items()})
+                    return None, None, {**given, 'Y': given['X'] * 2}, ['Y']
+                argv = ['--stage', 'run', '--compiled', directory, 'k.py', '--task-case', '--bench', '--profile',
+                        *(['--out', directory + '/case'] if out else [])]
+                with mock.patch.multiple(kernel, gpu_stage=gpu_stage, bench=mock.DEFAULT, profile=mock.DEFAULT,
+                                         open_task_case=mock.DEFAULT, _mark=mock.DEFAULT) as mocks:
+                    self.assertEqual(kernel.main(argv, stdout=io.StringIO()), 0)
+                self.assertEqual(launched, [{'X': [0, 1, 2, 3], 'Y': [1, 1, 1, 1]}])
+                mocks['bench'].assert_called_once()
+                mocks['profile'].assert_called_once()
+                mocks['open_task_case'].assert_not_called()
+                self.assertEqual((Path(directory) / 'case/outputs.npz').is_file(), out)
+
     def test_an_input_that_does_not_fit_ends_the_run_before_ready(self):
         with tempfile.TemporaryDirectory() as directory:
             compiled = Path(directory) / 'compiled'
@@ -467,7 +539,7 @@ class CompareStageTests(unittest.TestCase):
             done = subprocess.run([sys.executable, 'run_kernel.py', '--stage', 'compile', 'missing.py', '--task-case'],
                                   capture_output=True, text=True, cwd=directory)
         self.assertEqual(done.returncode, 2, done.stderr)
-        self.assertIn('--task-case works only when run_kernel.py is run by itself', done.stdout)
+        self.assertIn("--task-case works only in a task's workspace", done.stdout)
 
 
 class RequestTests(unittest.TestCase):
@@ -498,6 +570,22 @@ class RequestTests(unittest.TestCase):
         self.assertEqual([op['key'] for op in ops if op['op'] == 'return'], ['run', 'rendered'])
         returned = next(i for i, op in enumerate(ops) if op['op'] == 'return')
         self.assertEqual(ops[returned + 1]['op'], 'get_function')  # the launch's result is returned first
+
+    def test_a_profiled_run_kernel_with_the_task_case_brings_the_case(self):
+        run = ['python', '/workspace/.tirx/run_kernel.py', 'k.py']
+        requests = {'kcoral_ncu': {'application': run, 'ncu_args': [], 'export': 'r', 'force_overwrite': False},
+                    'kcoral_nsys': {'application': run, 'nsys_args': [], 'export': 'r', 'force_overwrite': False},
+                    'kcoral_compute_sanitizer': {'arguments': run, 'fetch': []}, 'kcoral_iket': {'arguments': run}}
+        for tool, fields in requests.items():
+            for case in (False, True):
+                with self.subTest(tool=tool, case=case), tempfile.TemporaryDirectory() as directory:
+                    key = 'application' if 'application' in fields else 'arguments'
+                    request = {'tool': tool, 'env': {}, **fields, key: run + ['--task-case'] * case}
+                    runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, task='silu_and_mul')
+                    with mock.patch.object(runner, 'execute', return_value=({}, {})) as execute:
+                        runner.tool_request(request, b'')
+                    runs = [op['args'] for op in execute.call_args.args[0].instructions if op['op'] == 'run']
+                    self.assertEqual(set(runs[0][0]), set(self.gpu_run.TRUSTED) | (set(runner.case) if case else set()))
 
     def test_the_case_is_only_what_the_tasks_sandbox_shows(self):
         for task, shape in [*SHAPES, ('gemm', None), ('attention', None)]:
@@ -546,6 +634,28 @@ class RemoteRunnerTests(unittest.TestCase):
                                    (extra, ValueError), ({**base, **extra, '../x.py': ''}, ValueError)):
                 with self.subTest(trusted=list(trusted)), self.assertRaises(error):
                     self.runner._command(trusted, {}, [], gpu=False)
+
+    def test_the_compiles_files_are_kept_only_when_regular(self):
+        with tempfile.TemporaryDirectory() as directory:
+            box = types.SimpleNamespace(workspace=Path(directory))
+            (box.workspace / '.compiled').mkdir()
+            for name in ('kernel.so', 'kernel.json'):
+                (box.workspace / '.compiled' / name).write_bytes(name.encode())
+            names = lambda kept: sorted(path.name for path in kept.iterdir())
+            with mock.patch.object(tempfile, 'tempdir', directory):
+                self.assertEqual(names(self.runner._keep_compiled(box)), ['kernel.json', 'kernel.so'])
+                case = box.workspace / '.compiled' / self.runner.TASK_CASE_VALUES
+                case.write_bytes(b'npz')
+                kept = self.runner._keep_compiled(box)
+                self.assertEqual((names(kept), (kept / case.name).read_bytes()),
+                                 (['kernel.json', 'kernel.so', case.name], b'npz'))
+                case.unlink()
+                case.symlink_to('/etc/hostname')
+                before = set(Path(directory).iterdir())
+                with self.assertRaises(OSError):
+                    self.runner._keep_compiled(box)
+                self.assertEqual(set(Path(directory).iterdir()), before)  # nothing left behind
+        self.assertEqual(self.runner.TASK_CASE_VALUES, load(BASE / 'run_kernel.py', 'run_kernel_under_test').TASK_CASE_VALUES)
 
     def run_user(self, code, outputs=None, limit=1000):
         """(result, prepared) of run_user on a --task-case run that ended with `code` (None: a timeout)."""

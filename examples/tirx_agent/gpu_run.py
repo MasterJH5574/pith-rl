@@ -81,6 +81,8 @@ SHELL_SYNTAX = set('|&;<>()')
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
 # The first line of what run_kernel.py says about imports before a run (run_kernel.IMPORT_NOTE).
 IMPORT_NOTE = 'run_kernel accepts these imports; evaluate refuses them in kernel.py:'
+# In the check's answer: the run takes the task case, since it is timed and gives no inputs (run_kernel.times_task_case).
+TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 # The channel request being served (serve): its RequestControl, read in the request's thread by execute.
 # A tool killed by a signal while its request waits for a slot withdraws it (gpu_channel.py); the
 # controller can stop it only until the program is sent, after which it runs and is counted.
@@ -442,9 +444,11 @@ class GpuRunner:
             return self.refused(f'run_kernel: {error}')
         if self.used + run_cost(argv) > self.limit:
             return self.refused(self.no_runs_left('run_kernel', run_cost(argv)))
-        checked, note = await self.check_arguments(environment, argv)
+        checked, note, task_case = await self.check_arguments(environment, argv)
         if checked is not None:
             return checked
+        if task_case and self.case is not None:
+            argv = [*argv, '--task-case']
         with tempfile.TemporaryDirectory() as scratch:
             tar = Path(scratch) / 'workspace.tar'
             try:
@@ -461,14 +465,15 @@ class GpuRunner:
     async def check_arguments(self, environment, argv):
         """run_kernel's own check of its arguments, in the sandbox before the GPU run (run_kernel.py
         --check-args): (its result when the run is certain to fail on the GPU, which then does not run and
-        is not counted, else None; what it says about FILE's imports). A check that does not finish or ends
-        otherwise lets the run go ahead."""
+        is not counted, else None; what it says about FILE's imports; whether the run takes the task case). A check
+        that does not finish or ends otherwise lets the run go ahead."""
         result = await environment.run(f'python {TOOL_DIR}/run_kernel.py {shlex.join([*argv, "--check-args"])}')
         output = str(result.get('output') or '')
         if result.get('timed_out') or not result.get('exit_code') or CHECKED not in output:
-            return None, output[output.index(IMPORT_NOTE):].strip() if IMPORT_NOTE in output else ''
+            return (None, output[output.index(IMPORT_NOTE):].strip() if IMPORT_NOTE in output else '',
+                    TAKES_TASK_CASE in output.splitlines())
         return {'exit_code': result['exit_code'], 'timed_out': False, 'truncated': bool(result.get('truncated')),
-                'output': output}, ''
+                'output': output}, '', False
 
     def no_runs_left(self, tool, cost):
         left = self.limit - self.used
@@ -823,6 +828,10 @@ class GpuRunner:
         """One kcoral program for a harness tool request (blocking; run in a thread)."""
         from kcoral.client import Program
         tool, env = request['tool'], request.get('env') or {}
+        trusted, application = self.trusted, request.get('application') or request.get('arguments') or []
+        if (self.case is not None and tool != 'kcoral_python' and '--task-case' in application
+                and any(posixpath.basename(token) == 'run_kernel.py' for token in application)):
+            trusted = {**trusted, **self.case}  # for the compile, which makes the case's values
         p = Program()
         m = p.upload(kind='module', source=self.module)
         inputs = p.upload(kind='bytes', value=archive)
@@ -837,7 +846,7 @@ class GpuRunner:
             # rendering the report: they run in cpu_only runs before and after, so the lease is held for
             # the capture only. The capture is returned before the rendering, which then cannot lose it.
             prepare = p.get_function(module=m, name='prepare_profile', cpu_only=True)
-            prepared = p.run(fn=prepare, args=[self.trusted, inputs, request['application'], tool == 'kcoral_ncu'])
+            prepared = p.run(fn=prepare, args=[trusted, inputs, request['application'], tool == 'kcoral_ncu'])
             name, options = ('ncu', request['ncu_args']) if tool == 'kcoral_ncu' else ('nsys', request['nsys_args'])
             capture = p.get_function(module=m, name=name)
             render = p.get_function(module=m, name='render_profile', cpu_only=True)
@@ -845,7 +854,7 @@ class GpuRunner:
         else:
             name = 'sanitizer' if tool == 'kcoral_compute_sanitizer' else 'iket'
             prepare = p.get_function(module=m, name='prepare_' + name, cpu_only=True)
-            prepared = p.run(fn=prepare, args=[self.trusted, inputs, request['arguments']])
+            prepared = p.run(fn=prepare, args=[trusted, inputs, request['arguments']])
             if name == 'sanitizer':
                 r = p.run(fn=p.get_function(module=m, name='compute_sanitizer'),
                           args=[self.trusted, inputs, request['fetch'], env, prepared])

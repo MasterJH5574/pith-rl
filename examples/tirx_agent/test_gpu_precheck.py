@@ -365,18 +365,44 @@ class ShimPrecheckTest(unittest.TestCase):
                                     'kernel.py', '--set', 'X=np.zeros(4', '--bench')
         self.assertIn("run_kernel: --set X= 'np.zeros(4': SyntaxError", output)
 
-    def test_a_profiled_run_kernel_with_the_task_case(self):
-        # Blockwise FP8 episode 0, turn 16: two counted runs, then the same text from the GPU machine.
-        for tool, *options in (('kcoral_ncu', '-o', 'r', '--'), ('kcoral_nsys', '-o', 'r.nsys-rep', '--'),
-                               ('kcoral_compute_sanitizer', '--', '--tool', 'memcheck'),
-                               ('kcoral_iket', '--output-dir', 'o', '--', 'profile', '--')):
-            code, output = self.refused(tool, *options, 'python', '.tirx/run_kernel.py', 'kernel.py', '--task-case')
-            self.assertEqual(code, 2)
-            self.assertIn("run_kernel: --task-case works only when run_kernel.py is run by itself, from a task's "
-                          'workspace', output)
-        kernel = (BASE / 'run_kernel.py').read_text()
-        self.assertIn("NO_TASK_CASE = '--task-case works only when run_kernel.py is run by itself, from a task\\'s "
-                      "workspace'", kernel)
+    def test_a_profiled_run_kernel_takes_the_task_case(self):
+        # Asked for, or in place of zeros when its launch is timed or profiled without inputs; ncu's options
+        # after the application stay after it.
+        precheck = _module(BASE / 'kcoral_tools/shims/gpu_precheck.py', 'gpu_precheck_under_test')
+        run = ['python', '/workspace/.tirx/run_kernel.py', 'kernel.py']
+        for said, code, takes in ((precheck.TAKES_TASK_CASE + '\n', 0, True), ('', 0, False)):
+            done = subprocess.CompletedProcess([], code, said, '')
+            for tool, key, profiled in (('kcoral_ncu', 'application', True), ('kcoral_nsys', 'application', True),
+                                        ('kcoral_iket', 'arguments', True),
+                                        ('kcoral_compute_sanitizer', 'arguments', False)):
+                request = {'tool': tool, key: list(run), 'env': []}
+                options = {'kcoral_ncu': {'ncu_args': []}, 'kcoral_nsys': {'nsys_args': []}}.get(tool, {})
+                if tool == 'kcoral_iket':
+                    request[key] = ['profile', '--', *run]
+                with mock.patch.object(precheck.subprocess, 'run', return_value=done) as ran, \
+                        mock.patch.object(Path, 'is_file', return_value=True), \
+                        mock.patch.object(precheck, 'archive_files', return_value={}):
+                    self.assertIsNone(precheck.check(tool, {**request, **options}, b'', local={}, cwd='/'), tool)
+                self.assertEqual('--profile' in ran.call_args.args[0], profiled, tool)
+                self.assertEqual(request[key][-1] == '--task-case', takes, tool)
+        kernel = _module(BASE / 'run_kernel.py', 'run_kernel_marker')
+        self.assertEqual(precheck.TAKES_TASK_CASE, kernel.TAKES_TASK_CASE)
+
+    def test_the_channel_request_names_the_task_case(self):
+        shim = _module(BASE / 'kcoral_tools/shims/tool_shim.py', 'tool_shim_under_test')
+        def refusal(tool, request, send, archive):
+            request['task_case'] = True
+        channel = mock.MagicMock()
+        argv = ['tool', '-o', 'r', '--', 'python', '/workspace/.tirx/run_kernel.py', 'k.py', '--', '--set', 'full']
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(shim, 'request_for', return_value=({}, [], [])), \
+                mock.patch.multiple(shim, check_output=mock.DEFAULT, pack=mock.DEFAULT, use_sent_paths=mock.DEFAULT,
+                                    archive_names=mock.DEFAULT, refusal=refusal), \
+                mock.patch.object(shim, 'resolved_environment', side_effect=list), \
+                mock.patch.object(sys, 'stderr', io.StringIO()), mock.patch.dict(sys.modules, gpu_channel=channel):
+            channel.Unavailable = KeyError
+            shim.main('kcoral_ncu')
+        self.assertEqual(channel.run.call_args.args[0]['argv'], [
+            '-o', 'r', '--', 'python', '/workspace/.tirx/run_kernel.py', '--task-case', 'k.py', '--', '--set', 'full'])
 
     def test_borderline_requests_go_to_the_gpu(self):
         # Modules the GPU machine may have, imports after other statements or under try, paths outside
@@ -634,6 +660,27 @@ class GpuRunnerCheckTest(unittest.TestCase):
                 result = asyncio.run(runner(sandbox, ['/workspace/k.py']))
                 self.assertEqual(sandbox.snapshots, 1, other)
                 self.assertIn('could not read the workspace', result['output'])
+
+    def test_the_check_adds_the_task_case(self):
+        kernel = _module(BASE / 'run_kernel.py', 'run_kernel_marker')
+        self.assertEqual(self.gpu_run.TAKES_TASK_CASE, kernel.TAKES_TASK_CASE)
+        async def snapshot(path):
+            Path(path).write_bytes(b'')
+
+        ran = []
+        async def run(argv, files, file, inputs, save):
+            ran.append(argv)
+            return {'exit_code': 0, 'timed_out': False, 'truncated': False, 'output': 'ran k once'}, []
+        for said, task, added in ((kernel.TAKES_TASK_CASE + '\n', 'silu_and_mul', ['--task-case']), ('', 'silu_and_mul', []),
+                                  (kernel.TAKES_TASK_CASE + '\n', None, [])):
+            with tempfile.TemporaryDirectory() as directory:
+                runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3, task=task)
+                sandbox = self.Sandbox({'exit_code': 0, 'timed_out': False, 'output': said})
+                sandbox.snapshot = snapshot
+                with (mock.patch.object(self.gpu_run, 'selected_files', return_value={}),
+                      mock.patch.object(runner, '_run', run)):
+                    result = asyncio.run(runner(sandbox, ['/workspace/k.py', '--bench']))
+            self.assertEqual((result['output'], ran.pop()), ('ran k once', ['/workspace/k.py', '--bench', *added]))
 
     def test_the_import_note_leads_the_result_of_the_run(self):
         async def snapshot(path):

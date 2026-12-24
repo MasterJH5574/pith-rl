@@ -16,7 +16,7 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        numsim runs), made on the GPU machine rather than sent with the run. The kernel must have the task's
                        parameters. The outputs are compared with the case's expected values: the result
                        says MATCH, or MISMATCH with, for each output, the failed elements per axis and a
-                       sample of them. Not with the other input options or --profile.
+                       sample of them. Not with the other input options.
   --set NAME=EXPR      a NumPy expression for parameter NAME, e.g. --set 'X=np.arange(64).reshape(8, 8)'.
                        `np` and `ml_dtypes` are available, and so are the parameters set before it. In every
                        EXPR a Python file beside FILE is available by its name: helper.f(X) calls f of
@@ -47,6 +47,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   Timing and profiling:
   --bench              after the checked launch, time the kernel: the median time per launch over
                        repeated launches on the same buffers (they keep the values the launches leave).
+                       With none of --inputs, --set, --raw and --fill, a kernel that has the task's
+                       parameters runs as with --task-case; so it does with --profile and as the
+                       application of kcoral_ncu.py, kcoral_nsys.py or kcoral_iket.py.
   --profile            after the checked launch, profile one more launch and print its hardware
                        counters (duration, throughput, occupancy). For a full Nsight Compute or Nsight
                        Systems report, run this command as kcoral_ncu.py's or kcoral_nsys.py's
@@ -95,13 +98,16 @@ class RunError(Exception):
     """A problem with the request (file, entry, inputs); reported without a traceback."""
 
 
-NO_TASK_CASE = '--task-case works only when run_kernel.py is run by itself, from a task\'s workspace'
+NO_TASK_CASE = ('--task-case works only in a task\'s workspace, when run_kernel.py is run by itself or as the application of '
+                'kcoral_ncu.py, kcoral_nsys.py, kcoral_compute_sanitizer.py or kcoral_iket.py')
+# In a --check-args answer, which the controller and gpu_precheck.py read: the run they send gets --task-case.
+TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 
 
 def check_task_case(options):
     """Refuse the options --task-case does not go with."""
     given = [flag for flag, value in (('--inputs', options.inputs), ('--set', options.assignments), ('--raw', options.raw),
-                                      ('--fill', options.fill != '0'), ('--profile', options.profile)) if value]
+                                      ('--fill', options.fill != '0')) if value]
     if given:
         raise RunError(f'--task-case gives every parameter its value and does not go with {", ".join(given)}')
 
@@ -119,6 +125,21 @@ def open_task_case(options, entry, params):
         return case, case.values(entry, params)
     except public_case.CaseError as error:
         raise RunError(f'--task-case: {error}') from None
+
+
+def times_task_case(options, signature):
+    """Whether a timed or profiled run that gives no inputs takes the task's public case: when its kernel, of this
+    (entry, parameters), has the task's parameters. Filled with zeros, a kernel can run at another speed: two MXFP8
+    quantization kernels timed at 10.9 and 6.9 us took 25.4 and 9.4 us in evaluate."""
+    if options.task_case or not (options.bench or options.profile) or options.fill_given or \
+            options.inputs or options.assignments or options.raw:
+        return False
+    try:
+        import public_case
+        public_case.check_parameters(public_case.task_entry(), *signature)
+        return True
+    except Exception:  # another kernel, or no task here
+        return False
 
 
 def _numpy():
@@ -834,6 +855,24 @@ def noted_load(path, entry=None):
     return loaded
 
 
+TASK_CASE_VALUES = 'task-case.npz'
+
+
+def keep_task_case(directory, params, values):
+    """The task case's values as bits, in the parameters' order: made with the compile, before the GPU is taken, for every
+    process that launches the kernel (the run, --profile's child, a profiler's application)."""
+    np = _numpy()
+    np.savez(Path(directory) / TASK_CASE_VALUES,
+             *(values[name].view(f'uint{8 * values[name].dtype.itemsize}') for name, *_ in params))
+
+
+def kept_task_case(directory, params):
+    """{parameter: value} from keep_task_case's file."""
+    with _numpy().load(Path(directory) / TASK_CASE_VALUES) as archive:
+        return {name: from_storage(archive[f'arr_{i}'].shape, dtype, archive[f'arr_{i}'])
+                for i, (name, _, dtype) in enumerate(params)}
+
+
 def compile_stage(options, stdout):
     """Compile FILE's entry for sm_100a into OUT/kernel.so, with OUT/kernel.json describing it."""
     if options.task_case:
@@ -855,6 +894,9 @@ def compile_stage(options, stdout):
     out.mkdir(parents=True, exist_ok=True)
     executable.export_library(str(out / 'kernel.so'))
     (out / 'kernel.json').write_text(json.dumps({'entry': entry, 'parameters': params}))
+    if options.task_case:
+        os.write(2, f'{STAGE_NOTE}the kernel was compiled and the task case was being made\n'.encode())
+        keep_task_case(out, params, open_task_case(options, entry, params)[1])
     print(f'compiled {entry}', file=stdout)
     return 0
 
@@ -1232,8 +1274,8 @@ def _certain_load_failure(error, path):
 
 
 def _check_steps(options, signature=None):
-    """The GPU run's steps in order: raises RunError or _Fails at the first certain failure. `signature`:
-    (entry, parameters) instead of loading FILE (for tests and replays)."""
+    """The GPU run's steps in order: raises RunError or _Fails at the first certain failure; True when the run takes
+    the task case (times_task_case). `signature`: (entry, parameters) instead of loading FILE (for tests and replays)."""
     np = _numpy()
     if options.check or options.ctas is not None:
         raise RunError('--check and --ctas apply to --cpu runs only')
@@ -1251,6 +1293,10 @@ def _check_steps(options, signature=None):
         fill = float(options.fill)
     except ValueError:
         raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+    if (options.bench or options.profile) and not (options.fill_given or options.inputs or options.assignments or options.raw):
+        signature = _check_signature(options, signature)
+        if times_task_case(options, signature):
+            return True
     values = {}
     if options.inputs:
         try:
@@ -1349,20 +1395,19 @@ def _check_steps(options, signature=None):
 def _check_result(options, signature):
     """check_arguments' answer, computed in this process."""
     try:
-        _check_steps(options, signature)
+        return (TAKES_TASK_CASE, 0) if _check_steps(options, signature) else None
     except RunError as error:
         return f'run_kernel: {error}', 2
     except _Fails as failed:
         return failed.args[0]
     except Exception:  # _Undecided, and anything unexpected here
         return None
-    return None
 
 
 def check_arguments(options, seconds=CHECK_SECONDS, signature=None):
-    """None when a GPU run with these options may go ahead; else (text, exit code) of a run certain to
-    fail on the GPU, as the GPU run prints it. The check runs in a child process with the GPU run's
-    memory limit, and one that has not answered within `seconds` is undecided: the run goes ahead."""
+    """None when a GPU run with these options may go ahead, (TAKES_TASK_CASE, 0) when it does so with --task-case; else
+    (text, exit code) of a run certain to fail on the GPU, as the GPU run prints it. The check runs in a child process
+    with the GPU run's memory limit, and one that has not answered within `seconds` is undecided: the run goes ahead."""
     import json
     import select
     import signal
@@ -1434,6 +1479,13 @@ def import_note(path):
         return ''
 
 
+class _Fill(argparse.Action):
+    """--fill, noting that it was given: `--fill 0` asks for zeros (times_task_case)."""
+
+    def __call__(self, parser, options, value, flag=None):
+        options.fill, options.fill_given = value, True
+
+
 def command_line():
     """run_kernel.py's argument parser (the GPU stages parse their arguments with the same one)."""
     parser = argparse.ArgumentParser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
@@ -1443,7 +1495,8 @@ def command_line():
     parser.add_argument('--entry')
     parser.add_argument('--set', action='append', default=[], dest='assignments')
     parser.add_argument('--inputs')
-    parser.add_argument('--fill', default='0')
+    parser.add_argument('--fill', default='0', action=_Fill)
+    parser.set_defaults(fill_given=False)
     parser.add_argument('--raw', action='append', default=[])
     parser.add_argument('--show', action='append', default=[])
     parser.add_argument('--expect', action='append', default=[])
@@ -1490,6 +1543,10 @@ def main(argv=None, stdout=None):
             return canary_stage(stdout)
         if options.stage is None and not options.cpu:
             refused = check_arguments(options)
+            if refused == (TAKES_TASK_CASE, 0):
+                refused, arguments = None, [*arguments, '--task-case']
+                if options.check_args:
+                    print(TAKES_TASK_CASE, file=stdout)
             if refused is not None:
                 print(refused[0] + '\n' + CHECKED, file=stdout)
                 return refused[1]
@@ -1504,7 +1561,7 @@ def main(argv=None, stdout=None):
             import shlex
             where = os.getcwd()
             command = ('' if where == '/workspace' else f'cd {shlex.quote(where)} && ') + \
-                'python /workspace/.tirx/run_kernel.py ' + shlex.join(sys.argv[1:] if argv is None else argv)
+                'python /workspace/.tirx/run_kernel.py ' + shlex.join(arguments)
             print(GPU_ONLY_HERE.format(command=command), file=stdout)
             return 2
         if not options.cpu and (options.check or options.ctas is not None):
@@ -1535,7 +1592,11 @@ def main(argv=None, stdout=None):
             else:
                 entry, func = load(options.file, options.entry)
                 params = parameters(func)
-            case, values = open_task_case(options, entry, params)
+            if options.stage == 'run':
+                check_task_case(options)
+                values = kept_task_case(options.compiled, params)
+            else:
+                case, values = open_task_case(options, entry, params)
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
         if options.stage == 'compare':
             # The rest of a --task-case run, in a sandbox without the GPU once the launch gave it up.
@@ -1545,7 +1606,7 @@ def main(argv=None, stdout=None):
         elif options.stage == 'run':
             entry, params = compiled_signature(options)
             # With --task-case the compare stage evaluates --expect.
-            before = ({} if options.profiled or case is not None else
+            before = ({} if options.profiled or options.task_case else
                       before_launch(options.expect, params, values, fill, options.raw))
             host = host_values(options, entry, params, values, fill)
             if options.wait_go:
@@ -1557,10 +1618,13 @@ def main(argv=None, stdout=None):
             executable, args, outputs, changed = gpu_stage(options, entry, params, host, values, printer)
             if options.profiled:
                 return 0
-            if case is not None:
-                keep_outputs(options.out, outputs, changed)
+            if options.task_case:
+                if options.out:  # not as a profiler's application, which has no compare stage
+                    keep_outputs(options.out, outputs, changed)
                 if options.bench:
                     bench(printer, executable, args, options.reps)
+                if options.profile:
+                    profile(printer, options)
                 print(printer.text(), file=stdout)
                 return 0
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
