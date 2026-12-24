@@ -1144,9 +1144,10 @@ class KcoralEvaluator:
 
         A CUDA error raised in one of our own phases (in_own_phase) is never the kernel's by itself: every
         worker syncs after the kernel before such a phase begins, so the kernel's own fault is raised
-        before it. It is run once more too. When that complete run passes, its report is the evaluation's, with the
-        first error in execution_rerun (`used`), for our own reports only; otherwise only a kernel fault in the
-        kernel's own phase of that run is graded."""
+        before it. It is run once more too: a complete evaluation, on inputs of its own. When that ends in an
+        ordinary verdict, a pass or a wrong result, its report is the evaluation's, with the first error in
+        execution_rerun (`used`), for our own reports only; otherwise only a kernel fault in the kernel's own
+        phase of that run is graded."""
         kind = execution_kind(report.get('error'))
         ours = in_own_phase(report)
         if ours and kind == 'gpu_execution_error':
@@ -1161,8 +1162,10 @@ class KcoralEvaluator:
             again = await self._evaluate_once(source, stem.with_name(f'{stem.name}-rerun'), large_compile, retry=True,
                                               launch_deadline=None if proven else self.launch_deadline)
             same = again.get('failure_kind') == 'execution' and same_error(report.get('error'), again.get('error'))
-            if ours and again.get('numerically_correct') is True and not again.get('failure_kind'):
-                rerun = {'used': f'{stem.name}-rerun', 'failure_kind': None, 'phase': again.get('phase'),
+            passed = again.get('numerically_correct') is True and not again.get('failure_kind')
+            wrong = again.get('numerically_correct') is False and again.get('failure_kind') == 'correctness'
+            if ours and (passed or wrong):
+                rerun = {'used': f'{stem.name}-rerun', 'failure_kind': again.get('failure_kind'), 'phase': again.get('phase'),
                          'service_request_id': again.get('service_request_id'),
                          'service_instance_id': again.get('service_instance_id'),
                          'first': {'failure_kind': report.get('failure_kind'), 'phase': report.get('phase'),
@@ -1173,7 +1176,8 @@ class KcoralEvaluator:
                         if key.endswith('_retries') or key in ('kernel_phase_limits', 'proven_budget')}
                 report = {**again, **kept, 'execution_rerun': rerun}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
-                print(f'{stem}: an error in our phase {rerun["first"]["phase"]}, and the repeat passed: '
+                print(f'{stem}: an error in our phase {rerun["first"]["phase"]}, and the repeat '
+                      f'{"passed" if passed else "found a wrong result"}: '
                       f'{rerun["first"]["error"][:200]}', flush=True)
                 return report
             if ours:
