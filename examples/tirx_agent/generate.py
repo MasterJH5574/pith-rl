@@ -292,13 +292,18 @@ def one_gate_run_setting(config):
 
 
 def long_check_setting(config):
-    """"long_check_from_probe" (default false): evaluate checks bytes whose check in a command of this episode took longer
-    than the gate's budget once, with the retry's CPUs and time limit (checked_evaluator.long_check)."""
+    """"long_check_from_probe" (default false): evaluate checks bytes whose check in a command of this episode seems to have
+    taken longer than the gate's budget once, with the retry's CPUs and time limit (checked_evaluator.long_check). It
+    needs commands that may run longer than the budget ("sandbox_command_seconds")."""
+    from .checked_evaluator import CPU_GATE_SECONDS
     known = config.get('long_check_from_probe', False)
     if not isinstance(known, bool):
         raise ValueError('long_check_from_probe must be true or false')
     if known and config.get('gpu_before_cpu_retry', False):
         raise ValueError('long_check_from_probe and gpu_before_cpu_retry exclude each other')
+    if known and sandbox_limits(config)[0] <= CPU_GATE_SECONDS:
+        raise ValueError(f'long_check_from_probe needs sandbox_command_seconds above {CPU_GATE_SECONDS}: no shorter '
+                         "command can show a check over the gate's budget")
     return known
 
 

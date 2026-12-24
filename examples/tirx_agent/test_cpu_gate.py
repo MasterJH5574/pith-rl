@@ -1204,6 +1204,15 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         # A crash is still repeated once, with the same resources.
         report, count, _ = await one(killed_gate(exit_code=134, checks_seconds=244.), killed_gate(clean=True))
         self.assertEqual((report['correct'], count), (True, 2))
+        self.assertEqual(report['cpu_gate_one_run'], 'one_cpu_gate_run')
+
+    async def test_a_short_one_run_that_crashed_with_an_oom_kill_is_repeated(self):
+        """As without the option: only a crash beyond the budget ends without a repeat, as one of the escalated run does."""
+        for option in ({'one_gate_run': True}, {'known_long': lambda sha256: True}):
+            for seconds, kind, runs in ((244., None, 2), (900., 'cpu_check_memory_exceeded', 1)):
+                report, count, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=seconds, oom_kills=1),
+                                                          killed_gate(clean=True), **option)
+                self.assertEqual((report['correct'], report.get('failure_kind'), count), (kind is None, kind, runs))
 
     async def test_bytes_known_to_overrun_have_the_retrys_resources_at_once(self):
         from . import episode_clock
@@ -1220,10 +1229,13 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             call = self.made.call_args
             self.assertEqual((call.kwargs['command_timeout'], call.kwargs['runtime']['sandbox_cpus']), wanted)
             self.assertEqual((report['correct'], count, asked), (True, 1, [report['sha256']]))
+            self.assertEqual(report.get('cpu_gate_one_run'), 'long_check_from_probe' if known else None)
+            from .core import tool_result
+            self.assertNotIn('one_run', json.dumps(tool_result(report, 1, None, next_steps='v2')))
             # As a retry costs the model's clock: the budget at most.
             self.assertEqual({k: round(v) for k, v in clock.waits.items()}, {'cpu_gate_overrun': 300} if known else {})
 
-    def test_a_long_check_is_the_controllers_own_record_of_the_same_bytes(self):
+    def test_a_long_check_is_guessed_from_a_command_on_the_same_bytes(self):
         from .checked_evaluator import CPU_GATE_SECONDS, long_check
 
         def call(command='python /opt/harness_check.py probe kernel.py 2>&1 | tail -4', seconds=CPU_GATE_SECONDS + 1, sha='a'):
@@ -1245,7 +1257,8 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'must be true or false'):
             one_gate_run_setting({'one_cpu_gate_run': 1})
         self.assertEqual([long_check_setting(c) for c in ({}, {'long_check_from_probe': True})], [False, True])
-        for config in ({'long_check_from_probe': True, 'gpu_before_cpu_retry': True}, {'long_check_from_probe': 1}):
+        for config in ({'long_check_from_probe': True, 'gpu_before_cpu_retry': True}, {'long_check_from_probe': 1},
+                       {'long_check_from_probe': True, 'sandbox_command_seconds': 600}):
             with self.assertRaises(ValueError):
                 long_check_setting(config)
 
