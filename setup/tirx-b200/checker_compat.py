@@ -7,6 +7,7 @@ original function. Unknown aliasing, effects and layouts remain unsupported.
 import hashlib
 import itertools
 import json
+import math
 import re
 import time
 
@@ -2294,8 +2295,10 @@ def _by_dimension(analysis, reps, rep_of, backing, sites, written):
 
     Such an index is free of the CTA index, so it is the same in a CTA and its representative at the same
     thread and iteration. Every access of CTA c is then its representative's moved by the known move of the
-    other indices (_Shift). Bounds: with every inner index inside its dimension, an address is inside the
-    tensor when the first index is, and that one is the representative's, which the checker watches.
+    other indices (_Shift). Indices speak for bytes only while every access counts them alike, so each one names the
+    same shape and that shape covers exactly the tensor's bytes, which leaves one element size. Bounds: with every
+    inner index inside its dimension, an address is then inside the tensor when the first index is, and that one is the
+    representative's, which the checker watches.
     Contact, reads included, for every two CTAs of the launch:
     - their ranges in one dimension that is known at every access are apart: they share no byte; or
     - they move by the same amount and have different representatives: they meet exactly when their
@@ -2318,7 +2321,8 @@ def _by_dimension(analysis, reps, rep_of, backing, sites, written):
             raise CtaRefuse(f'{name}: translation breaks alignment')
         if not move.any() and not written:
             continue  # the representative's own bytes
-        if site['indices'] is None or site['info']['offset'] or site['info']['shape'] != shape or len(shape) < 2:
+        if (site['indices'] is None or site['info']['offset'] or site['info']['shape'] != shape or len(shape) < 2
+                or math.prod(shape) * site['info']['esize'] != analysis.backing_bytes[backing]):
             raise CtaRefuse(f'{name}: views or byte offsets with an unknown index')
         ranges = _index_ranges(analysis, site, shift, reps, rep_of)
         if ranges[-1] is not None:  # an access of several elements covers the ones after its index

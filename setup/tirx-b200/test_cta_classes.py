@@ -492,6 +492,46 @@ class CtaClassTests(unittest.TestCase):
                     if reduced is not None:
                         self.assertEqual(said(reduced), full)
 
+    def test_a_view_that_counts_other_elements_checks_the_full_launch(self):
+        """Index ranges prove blocks apart and in bounds only where every access counts the tensor's own elements."""
+        store = 'txl.ptx.st.global_.b16(O.ptr_to([txl.cast(first + i, "int64"), HEAD, lane]), word)'
+        word = '    word = txl.local_scalar("uint16")\n'
+        def view(heads, shape, dtype, access):
+            source = VARLEN.replace('grid=96', f'grid={12 * heads}').replace('cta // 8', f'cta // {heads}').replace(
+                'cta % 8', f'cta % {heads}')
+            for old, new in ((word, f'{word}    V = txl.decl_tensor({shape}, "{dtype}", '
+                                    f'data=txl.reinterpret(O.data, ty=txl.Ptr("{dtype}")))\n'), (store, access)):
+                self.assertEqual(source.count(old), 1)
+                source = source.replace(old, new)
+            return source
+        gap = '\n' + ' ' * 16
+        head = {'HEAD': 'head + 1'}
+        cases = {
+            # The same shape in bytes: a block's V row lies in the other head's O row. It hides a race.
+            'a view of smaller elements': (view(2, (64, 8, 32), 'uint8', store + gap + (
+                'txl.ptx.ld.global_.b8(word, V.ptr_to([txl.cast((first + i) * 2, "int64"), head * 2, lane]))')), head),
+            # One more head than O holds: only the ninth block of the last rows writes past O.
+            'a view larger than its tensor': (view(9, (64, 9, 32), 'uint16', store.replace('O.ptr_to', 'V.ptr_to')),
+                                              {'SOURCE': 'Q.ptr_to([txl.cast(first + i, "int64"), 0, lane])'}),
+            # The control: the same view with the tensor's own shape and element size still reduces.
+            'a view of the same elements': (view(8, (64, 8, 32), 'uint16', store.replace('O.ptr_to', 'V.ptr_to')), {}),
+        }
+        lengths = {'a view of smaller elements': (9, 1, 0, 20), 'a view larger than its tensor': (17, 1, 0, 39)}
+        for name, (source, changes) in cases.items():
+            with self.subTest(name):
+                for key, value in {**VARLEN_CLEAN, **changes}.items():
+                    source = source.replace(key, value)
+                func = self.normalized(source, 'varlen', ('Q', 'CU', 'O'))
+                offsets = np.concatenate([[0], np.cumsum(lengths.get(name, _LENGTHS))]).astype('int32')
+                if name not in lengths:
+                    self.assertEqual(analyze_ctas(func, {'CU': offsets})['classes'], 12)
+                    continue
+                with self.assertRaisesRegex(CtaRefuse, 'views or byte offsets with an unknown index'):
+                    analyze_ctas(func, {'CU': offsets})
+                inputs = {'Q': np.zeros((64, 8, 32), dtype='uint16'), 'CU': offsets,
+                          'O': np.zeros((64, 8, 32), dtype='uint16')}
+                self.assertIsNone(representative_check('racecheck', func, inputs, {}))
+
     def test_random_data_is_never_reduced(self):
         func = self.normalized(varlen(), 'varlen', ('Q', 'CU', 'O'))
         inputs = {'Q': np.ones((64, 8, 32), dtype='float32'), 'O': np.zeros((64, 8, 32), dtype='uint16'),
