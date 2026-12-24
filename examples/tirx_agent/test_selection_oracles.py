@@ -190,6 +190,19 @@ class MoeRoutingTests(SelectionContract, unittest.TestCase):
         chosen = np.take_along_axis(s, ids['ties'], axis=1)
         self.assertGreater((np.diff(chosen, axis=1) == 0).any(axis=1).mean(), 0.5)
 
+    def test_every_seed_draws_a_bias_that_separates_the_groups(self):
+        o, redrawn = self.oracle, 0
+        logits = np.random.default_rng(0).uniform(-28, -14, size=(4, o.E)).astype('float32')
+        for seed in range(1000):
+            bias = o._separating_bias(np.random.default_rng(seed))
+            self.assertTrue(o._choose(logits, bias)[2].all(), seed)
+            first = np.random.default_rng(seed).permutation(o.E) / 256
+            if o._choose(logits, first)[2].all():
+                np.testing.assert_array_equal(bias, first)  # the seeds that never needed it keep their cases
+            else:
+                redrawn += 1
+        self.assertGreater(redrawn, 0)
+
     def test_scores_that_rounding_could_reorder_are_outside_the_contract(self):
         o = self.oracle
         good, _ = self.prepared['random']

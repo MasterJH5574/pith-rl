@@ -102,6 +102,16 @@ def _case(bias, draw):
     raise RuntimeError('The case keeps drawing scores that are too close')
 
 
+def _separating_bias(rng):
+    """A random order of the biases 0/256 .. 255/256 that alone decides every choice. Group scores are sums of two
+    multiples of 1/256: an order whose 4th and 5th groups are equal is drawn again, since no small probabilities
+    can separate them."""
+    while True:
+        bias = (rng.permutation(E) / 256).astype('float32')
+        if _choose(np.full((1, E), -LOGIT_LIMIT), bias)[2].all():
+            return bias
+
+
 def _chosen_groups(rng, n):
     """[n, G] booleans, KG of them true in each row."""
     return np.argsort(rng.random((n, G)), axis=1) < KG
@@ -145,7 +155,7 @@ def cases(seed):
         return x.reshape(n, E)
     yield 'first_and_last_of_each_group', _case(normal(E) * 0.01, group_edges)
     # Probabilities from 1e-12 to 1e-6: the bias alone orders the experts, the weights span the whole range.
-    yield 'small_probabilities', _case(rng.permutation(E) / 256, lambda n: rng.uniform(-28, -14, size=(n, E)))
+    yield 'small_probabilities', _case(_separating_bias(rng), lambda n: rng.uniform(-28, -14, size=(n, E)))
     # The workers time the candidate on the last case.
     yield 'random', _case(normal(E) * 0.05, lambda n: normal(n, E) * 2)
 
