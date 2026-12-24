@@ -217,7 +217,19 @@ def cases(seed):
 
 
 def numsim_case():
-    return next((name, inputs) for name, inputs in cases(0) if name == 'rounding_ties')
+    """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail
+    the usual mistakes (test_task_oracles.py, NVFP4_MISTAKES). Blocks of every kind side by side under
+    g = 4: random ones over 2^-20..2^12, which reach zero, subnormal and saturated scales, shuffled
+    rounding ties, and zeros."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(T, SCALES, BLOCK)) * np.ldexp(1.0, rng.integers(-20, 12, size=(T, SCALES, 1)))
+    ties = np.array([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 6.0, -0.25, -0.75, -1.25, -1.75, -2.5, -3.5, -5.0, 0.0])
+    kind = rng.integers(0, 16, size=(T, SCALES, 1))
+    tied = (rng.permuted(np.broadcast_to(ties, x.shape), axis=-1)
+            * np.ldexp(1.0, rng.integers(-6, 6, size=(T, SCALES, 1)))
+            * rng.choice([-1.0, 1.0], size=(T, SCALES, 1)))
+    x = np.where(kind < 4, tied, np.where(kind == 4, 0.0, x))
+    return 'mixed_blocks', {'X': _bf16(x.reshape(T, D)), 'G': np.array([4.0], dtype='float32')}
 
 
 def torch_reference(X, G, Q):
