@@ -1,4 +1,4 @@
-"""Prove and time --engine-weight-check-path on real SGLang engines, on one node with eight GPUs.
+"""Prove and time --engine-weight-check-path on real SGLang engines, on one node: eight GPUs, five for transfers alone.
 
 proof:     an engine on eight GPUs loads the checkpoint from disk by itself; every checksum it reports must be the one
            that engine_weight_check.Layout predicts from the checkpoint files. Nothing is sent.
@@ -19,6 +19,10 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+# As slime/ray/actor_group.py sets it for the trainer: SGLang always has it off, and both sides have to agree.
+os.environ['NCCL_CUMEM_ENABLE'] = os.environ['NCCL_NVLS_ENABLE'] = '0'
+os.environ.update(NCCL_DEBUG='INFO', NCCL_DEBUG_FILE=str(Path(sys.argv[1]).parent / 'nccl.%h.%p'))
+
 import requests
 import torch
 import torch.distributed as dist
@@ -30,6 +34,7 @@ from slime.backends.pithtrain_utils import update_weight_distributed as uw, upda
 from slime.backends.sglang_utils.sglang_engine import SGLangEngine
 
 MODEL = os.environ['TIRX_HF_CHECKPOINT']
+# This process is the trainer, on cuda:0; the engine for the transfers has the GPUs after it.
 GPUS = os.environ['CUDA_VISIBLE_DEVICES'].split(',')
 HOST = '127.0.0.1'
 BUCKET_BYTES = 2 ** 29
@@ -39,13 +44,13 @@ pool = ThreadPoolExecutor(8)
 class Engine:
     """One SGLang server and, by attribute, the actor methods that the weight sync calls on it."""
 
-    def __init__(self, gpus, port, *options):
+    def __init__(self, gpus, first, port, *options):
         self.url = f'http://{HOST}:{port}'
         started = time.monotonic()
         self.process = subprocess.Popen(
-            [sys.executable, '-m', 'sglang.launch_server', '--model-path', MODEL, '--tp-size', str(len(gpus)),
+            [sys.executable, '-m', 'sglang.launch_server', '--model-path', MODEL, '--tp-size', str(gpus),
              '--mem-fraction-static', '0.7', '--trust-remote-code', '--skip-server-warmup', '--host', HOST,
-             '--port', str(port), *options], env={**os.environ, 'CUDA_VISIBLE_DEVICES': ','.join(gpus)})
+             '--port', str(port), '--base-gpu-id', str(first), *options])
         self.actor = SimpleNamespace(node_rank=0, server_host=HOST, server_port=port, _weight_update_groups=set())
         self.actor._make_request = lambda *a, **k: SGLangEngine._make_request(self.actor, *a, **k)
         while True:
@@ -92,7 +97,7 @@ def read_tensors(device, read=lambda tensors, name: tensors.get_tensor(name)):
 
 
 def proof():
-    engine = Engine(GPUS, 31080)
+    engine = Engine(len(GPUS), 0, 31080)
     try:
         started = time.monotonic()
         reply = get(engine.check_weights.remote(action='checksum'))
@@ -114,11 +119,11 @@ def proof():
 
 
 def transfers():
-    torch.cuda.set_device(7)
+    torch.cuda.set_device(0)
     dist.init_process_group('nccl', init_method=f'tcp://{HOST}:29411', world_size=1, rank=0)
     gloo = dist.new_group([0], backend='gloo')
-    distributed.pp_size, distributed.device = 1, torch.device('cuda:7')
-    tensors = dict(read_tensors('cuda:7'))
+    distributed.pp_size, distributed.device = 1, torch.device('cuda:0')
+    tensors = dict(read_tensors('cuda:0'))
     order = list(tensors)
     buckets, size = [[]], 0
     for index, (name, tensor) in enumerate(tensors.items()):
@@ -142,7 +147,7 @@ def transfers():
         return send_bucket(group_name, group, version, engines, named)
     uw.send_bucket = wired
 
-    engine = Engine(GPUS[:4], 31090, '--load-format', 'dummy')
+    engine = Engine(4, 1, 31090, '--load-format', 'dummy')
     cases = {}
     try:
         args = SimpleNamespace(hf_checkpoint=MODEL, update_weight_buffer_size=BUCKET_BYTES, force_fp8_ue8m0_scale=False,

@@ -23,9 +23,9 @@ from slime.utils.http_utils import get_host_info
 
 logger = logging.getLogger(__name__)
 
-# Seconds for one weight-sync request (pause, one bucket, resume), each of which takes a few. Without a limit an engine
-# that hangs stops the trainer for good.
-WEIGHT_SYNC_TIMEOUT = 900
+# Seconds for one weight-sync request (pause, one bucket, resume); a whole sync has taken at most 22. Below the default
+# --distributed-timeout-minutes (10), so that this error comes before the other training ranks give up waiting.
+WEIGHT_SYNC_TIMEOUT = 480
 
 
 def server_arg_fields() -> tuple[Any, ...]:

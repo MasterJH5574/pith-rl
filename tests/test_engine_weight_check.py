@@ -395,7 +395,7 @@ def test_the_run_saves_and_stops(tmp_path, monkeypatch):
     assert json.loads((tmp_path / 'engine-weights/v3.json').read_text())['failures'] == ['1 mismatched: x']
 
 
-def test_a_failure_to_log_comes_after_the_save(tmp_path, monkeypatch):
+def test_a_failure_to_log_changes_nothing_about_the_stop(tmp_path, monkeypatch):
     from examples.tirx_agent import alignment_hold, engine_weights
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
     args = SimpleNamespace(save=str(tmp_path / 'checkpoint'), load=None, num_rollout=4, save_interval=2)
@@ -403,8 +403,7 @@ def test_a_failure_to_log_comes_after_the_save(tmp_path, monkeypatch):
     def log(*_):
         raise ConnectionError('W&B')
     monkeypatch.setattr(engine_weights, 'log', log)
-    with pytest.raises(ConnectionError):
-        engine_weights.settle(args, 1, report(False), save_weights=lambda **_: 2)
+    assert engine_weights.settle(args, 1, report(False), save_weights=lambda **_: 2) is False
     assert json.loads((tmp_path / alignment_hold.STOPPED).read_text())['weights']['step'] == 2
 
 

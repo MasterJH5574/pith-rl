@@ -3,7 +3,10 @@ TIRX_CHECK_ENGINE_WEIGHTS=1; slime/backends/pithtrain_utils/engine_weight_check.
 
 Every sync leaves engine-weights/v<version>.json in the run's output: what was compared, by name what did not match,
 how often the weights were sent, and the seconds it took. When the second transfer does not match either, the engines
-stay paused, the weights are saved as at a held batch (alignment_hold.WeightSaver) and the run stops cleanly."""
+stay paused, the weights are saved as at a held batch (alignment_hold.WeightSaver) and the run stops cleanly.
+
+This holds for an engine that is alive but failing or stuck. When the server process dies, actor_watch.py interrupts
+the driver within seconds, also during such a save: the run ends with its last checkpoint and nothing newer."""
 import os
 from pathlib import Path
 
@@ -38,5 +41,8 @@ def settle(args, rollout_id, report, *, save_weights):
     write(output / STOPPED, {'cause': 'the engines do not hold the trainer\'s weights', 'state': 'stopped',
                              'rollout_id': rollout_id, 'failures': report['failures'], 'weights': weights,
                              'report': str(path)})
-    log(args, rollout_id, report)  # last: nothing here may keep the weights from being saved
+    try:  # after the save, and no reason for the driver not to record the stop
+        log(args, rollout_id, report)
+    except Exception as error:
+        print('The failed weight check was not logged:', repr(error), flush=True)
     return False
