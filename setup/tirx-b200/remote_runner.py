@@ -660,7 +660,8 @@ def _show_later(trusted, prepared, args):
         try:
             first, _, printed = result['stdout'].partition('\n')
             if first != SHOWING:
-                found = {'case_error': f'exit {result["exit_code"]}: {result["stderr"]}'[-500:]}
+                # run_kernel says on stdout why it ended.
+                found = {'case_error': f'exit {result["exit_code"]}: {result["stderr"][-500:]}\nstdout: {result["stdout"][-500:]}'}
             else:
                 found = {'shown': True, 'exit_code': result['exit_code'], 'timed_out': result['timed_out'],
                          'stdout': (stdout + printed)[-TEXT_LIMIT:], 'stderr': (stderr + result['stderr'])[-TEXT_LIMIT:]}

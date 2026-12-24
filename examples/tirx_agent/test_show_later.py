@@ -246,6 +246,9 @@ class SecondSandboxTests(unittest.TestCase):
         end = {'exit_code': 1, 'timed_out': False, 'stdout': '', 'stderr': 'bwrap: no space'}
         for found, _ in (self.compared(end), self.compared({**end, 'stdout': 'x\ntirx-showing\n'}), self.compared(RuntimeError('no sandbox'))):
             self.assertEqual(list(found), ['case_error'])
+        said = 'x' * 900 + 'run_kernel: ValueError: cannot set\n'  # run_kernel's own errors are on stdout
+        error = self.compared({**end, 'stdout': said})[0]['case_error']
+        self.assertTrue(error.startswith('exit 1: bwrap: no space\nstdout: x') and error.endswith('ValueError: cannot set\n'), error)
 
     def test_the_model_reads_the_same_text(self):
         try:
