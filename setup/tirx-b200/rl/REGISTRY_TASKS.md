@@ -55,7 +55,7 @@ a measurement-only executor on a private f88de extraction) and re-measured on th
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
 `gemm_2048.jsonl`). Calibrate each shape with `calibrate_registry_task.sh gemm [--shape 1024|2048]`: until December
 23 GEMM had its own worker and a TIRx kernel as baseline (task IDs up to v12); from v13 it runs in `task_worker.py`,
-with a PyTorch baseline, as every other task does, and none of its shapes is calibrated yet.
+with a PyTorch baseline, as every other task does. None of its shapes is calibrated yet, so it is `cpu_only` until then.
 
 GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` December 22): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
 window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with

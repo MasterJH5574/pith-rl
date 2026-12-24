@@ -26,8 +26,8 @@ DEFAULT_PROFILE = str(BASE / 'profiles/provider-neutral-coding.json')
 
 
 def task_prompt(size=128, max_turns=48, max_context=131072, task='gemm'):
-    """The prompt of an active registry task shape (task_registry)."""
-    return task_registry.task_prompt(task, size, max_turns, max_context, status='active')
+    """The prompt of a registry task shape (task_registry); only an active task can run."""
+    return task_registry.task_prompt(task, size, max_turns, max_context)
 
 
 def observation_formatter(tokenizer, thinking):

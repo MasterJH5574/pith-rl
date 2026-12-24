@@ -1,6 +1,6 @@
 {
   "name": "gemm",
-  "status": "active",
+  "status": "cpu_only",
   "summary": "BF16 C = A @ B.T with row-major A (M,K), B (N,K), C (M,N) and FP32 accumulation.",
   "entry": "gemm",
   "parameters": ["A", "B", "C"],

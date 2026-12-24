@@ -1,6 +1,5 @@
 """The gemm task's oracle (setup/tirx-b200/gemm_oracle.py): the contract every task's oracle meets, and the cases
 and the acceptance of GEMM's former worker (b200_worker.py, task IDs up to v12), which it must keep."""
-import json
 import unittest
 
 import ml_dtypes
@@ -56,15 +55,13 @@ def nudged(c, steps, rng):
 
 
 class GemmContract(common.OracleContract):
-    TASK, ACTIVE = 'gemm', True
+    TASK = 'gemm'
 
     def test_real_runs_are_refused_until_calibrated(self):
-        calibrated = self.shape.task_id in json.loads(task_registry.HARNESS_CALIBRATION.read_text())['tasks']
-        if calibrated:
-            self.assertEqual(task_registry.require_runnable('gemm', self.SHAPE), self.shape)
-        else:
-            with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
-                task_registry.require_runnable('gemm', self.SHAPE)
+        with self.assertRaisesRegex(ValueError, 'cpu_only'):
+            task_registry.require_runnable('gemm', self.SHAPE)
+        with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
+            task_registry.calibration(self.shape.task_id)
 
     def test_prompt_states_the_shapes_and_the_entry(self):
         prompt = task_registry.task_prompt('gemm', self.SHAPE, 48, 32768)
