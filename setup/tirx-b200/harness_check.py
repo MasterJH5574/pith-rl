@@ -458,6 +458,23 @@ def with_next_steps(result, entry=None, source=''):
     return result
 
 
+# numsim's error for a tcgen05 access outside the tensor memory names a warp and no line (an MXFP8 episode searched the
+# instruction encodings for two turns; the address had been overwritten in shared memory).
+TMEM_OUTSIDE = re.compile(r'tcgen05\.access\[.*?TMEM access columns \[\d+, \d+\) are outside \[0, \d+\)', re.S)
+TMEM_ACCESSES = 'The error records no kernel.py line. The kernel names tcgen05 operations that access tensor memory at {lines}'
+TMEM_SHOWN = 6
+
+
+def tmem_accesses(error, source):
+    """TMEM_ACCESSES for that error: the source lines with a tcgen05 ld, st, cp or mma, else None."""
+    if not TMEM_OUTSIDE.search(error):
+        return None
+    lines = [f'line {n}: `{uncommented(line).strip()[:120]}`' for n, line in enumerate(source.splitlines(), 1)
+             if re.search(r'\btcgen05\.(?:ld|st|cp|mma)\b', uncommented(line))]
+    more = f' and {len(lines) - TMEM_SHOWN} more' if len(lines) > TMEM_SHOWN else ''
+    return TMEM_ACCESSES.format(lines='; '.join(lines[:TMEM_SHOWN]) + more) if lines else None
+
+
 def with_facts(result, source=''):
     """The result with INCOMPLETE (after the engine error it stopped at; what else kept it from a verdict in its place)
     appended to the error (or the report summary) of every failed or unsupported step whose analysis did not finish."""
@@ -469,7 +486,7 @@ def with_facts(result, source=''):
         engine = say(stop, 'engine')
         fact = f'{engine}\n{INCOMPLETE}' if engine else say(stop, 'stop_note') or INCOMPLETE
         if isinstance(result.get('error'), str):
-            result['error'] = result['error'].rstrip() + '\n' + fact
+            result['error'] = '\n'.join(filter(None, [result['error'].rstrip(), tmem_accesses(result['error'], source), fact]))
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
             report['summary'] = report['summary'] + '. ' + fact
         elif result.get('tool') != 'probe':

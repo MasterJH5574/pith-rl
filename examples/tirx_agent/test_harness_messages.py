@@ -649,6 +649,20 @@ class If:
             for text in (*tool.NEXT_STEPS.values(), tool.PASSED_STEP):
                 self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    def test_the_lines_of_a_tensor_memory_access_are_named(self):
+        error = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 16 failed: synchronization error: collective '
+                 'tcgen05.access[op=0]@cta[2]#path=[] publication failed: TMEM access columns [24944, 24948) are outside [0, 512)')
+        source = 'a = 1  # tcgen05.ld\n_MMA = "tcgen05.mma.x"\ntxl.ptx["tcgen05.cp.y"](\n    b)\ntxl.ptx["tcgen05.alloc.z"](c)\n'
+        with self.tool() as tool:
+            def shown(error, source):
+                return tool.with_facts({'tool': 'numsim', 'failure_kind': 'checker_execution', 'error': error}, source)['error']
+            self.assertEqual(shown(error, source), f'{error}\nThe error records no kernel.py line. The kernel names tcgen05 operations '
+                             'that access tensor memory at line 2: `_MMA = "tcgen05.mma.x"`; line 3: `txl.ptx["tcgen05.cp.y"](`\n'
+                             + tool.INCOMPLETE)
+            self.assertIn('` and 2 more\n', shown(error, 'x["tcgen05.ld"]\n' * 8))
+            for other in ((error, ''), (error.replace('TMEM access columns', 'other'), source)):
+                self.assertNotIn('records no kernel.py line', shown(*other))
+
     def test_a_python_operator_on_a_runtime_value_is_named(self):
         message = ('Cannot convert `bz == 0` to a Python bool: its value is only known at runtime, but a Python `if` runs once while '
                    'the program is traced. Use `T.if_(...)` (or a select / predicate) to branch at runtime.')
