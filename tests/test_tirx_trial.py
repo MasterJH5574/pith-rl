@@ -2,6 +2,8 @@
 Torch-free tests of the training trial's scripts: the command of launch_trial.py, the alerts of watch_trial.py on
 heartbeats of run_heartbeat.py, and what trial_step.sh leaves behind. The bound of check_saved_checkpoint.py needs torch.
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,8 +40,17 @@ class Command(unittest.TestCase):
         values = {'job': '5483315', 'nodes': 'a,b', 'arm_dir': '/v/arm', 'config': '/v/c.json', 'replay': '/v/r.json',
                   'step0': '/v/s', 'venv': '/v/venv', 'pithtrain_src': '/v/pith', 'name': 'trial-1', 'steps': 3,
                   'prompt_data': 'rows.jsonl', 'dry_run': False, 'alignment_policy': None, 'alignment_limits': None,
-                  'alignment_wait': None, 'alignment_no_answer': None, 'check_engine_weights': False, **changed}
+                  'alignment_wait': None, 'alignment_no_answer': None, 'check_engine_weights': True, **changed}
         return SimpleNamespace(**values)
+
+    def test_the_weight_check_is_on_unless_turned_off(self):
+        given = [word for name in ('arm-dir', 'config', 'replay', 'step0', 'venv', 'pithtrain-src') for word in (f'--{name}', '/v')]
+        for option, value in ([], 1), (['--no-check-engine-weights'], 0):
+            printed = io.StringIO()
+            with mock.patch.object(sys, 'argv', ['launch_trial.py', '--job', '1', '--nodes', 'a,b', '--prompt-data', 'rows', *given, *option]), \
+                    mock.patch.object(launch_trial, 'problems', return_value=[]), contextlib.redirect_stdout(printed):
+                launch_trial.main()
+            self.assertIn(f'TIRX_CHECK_ENGINE_WEIGHTS={value} ', printed.getvalue())
 
     def test_the_trial_and_its_dry_run(self):
         words = shlex.split(launch_trial.command(self.arguments()))
@@ -53,9 +64,9 @@ class Command(unittest.TestCase):
         dry = shlex.split(launch_trial.command(self.arguments(dry_run=True)))
         self.assertIn('TIRX_DRY_RUN=1', dry)
         self.assertEqual([w for w in dry if w.startswith(('--mem', '--gres'))], ['--gres=none', '--mem=40G'] * 2)
-        self.assertFalse([word for word in words if 'ALIGNMENT' in word or 'ENGINE_WEIGHTS' in word])
-        checked = shlex.split(launch_trial.command(self.arguments(check_engine_weights=True)))
-        self.assertIn('TIRX_CHECK_ENGINE_WEIGHTS=1', checked)
+        self.assertFalse([word for word in words if 'ALIGNMENT' in word])
+        self.assertIn('TIRX_CHECK_ENGINE_WEIGHTS=1', words)
+        self.assertIn('TIRX_CHECK_ENGINE_WEIGHTS=0', shlex.split(launch_trial.command(self.arguments(check_engine_weights=False))))
         changed = shlex.split(launch_trial.command(self.arguments(alignment_limits='{"group_k3_kl_max": 0.004}', alignment_wait='90')))
         self.assertLess({'TIRX_ALIGNMENT_LIMITS={"group_k3_kl_max": 0.004}', 'TIRX_ALIGNMENT_WAIT_MINUTES=90'}, set(changed))
 

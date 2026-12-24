@@ -16,7 +16,7 @@ training_args=(
   --custom-pithtrain-before-optimizer-step-hook-path examples.tirx_agent.one_step.guard_optimizer_step_pithtrain
   --eval-function-path slime.rollout.sglang_rollout.generate_rollout
   --eval-config setup/tirx-b200/rl/weight-sync-eval.json --skip-eval-before-train)
-# Compare the engines' weights with the trainer's after every sync. Off until its cost is measured.
+# Compare the engines' weights with the trainer's after every sync: launch_trial.py turns it on. About 0.7 s a sync.
 if [[ ${TIRX_CHECK_ENGINE_WEIGHTS:-0} == 1 ]]; then
   training_args+=(--engine-weight-check-path examples.tirx_agent.engine_weights.settle)
 fi

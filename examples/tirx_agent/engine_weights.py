@@ -1,5 +1,5 @@
-"""The driver's side of the check that the engines hold the trainer's weights (--engine-weight-check-path, off unless
-TIRX_CHECK_ENGINE_WEIGHTS=1; slime/backends/pithtrain_utils/engine_weight_check.py compares).
+"""The driver's side of the check that the engines hold the trainer's weights (--engine-weight-check-path, with
+TIRX_CHECK_ENGINE_WEIGHTS=1, launch_trial.py's default; slime/backends/pithtrain_utils/engine_weight_check.py compares).
 
 Every sync leaves engine-weights/v<version>.json in the run's output: what was compared, by name what did not match,
 how often the weights were sent, and the seconds it took. When the second transfer does not match either, the engines
