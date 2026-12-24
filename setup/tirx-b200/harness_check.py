@@ -2953,6 +2953,12 @@ def one_shape(result, whole=None):
             'report': report}
 
 
+def arguments(argv=None):
+    """The command's options, with --entry before or after the file: Python 3.12.3 of the image refuses
+    `dump --entry NAME FILE` in parse_args, which gives the optional file its default before it reads --entry."""
+    return parser().parse_intermixed_args(argv)
+
+
 def parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
@@ -3025,7 +3031,7 @@ def note_removed(result, removed, workspace):
 
 
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
-    options = parser().parse_args(argv)
+    options = arguments(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
     global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH
@@ -3131,7 +3137,7 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     """Print and save the result of a check whose process was killed or stopped: what ended it, in which step, and
     the finished steps' results, which the running check kept in its report file (Progress)."""
     import resource
-    options = parser().parse_args(argv)
+    options = arguments(argv)
     path = workspace / (options.mode + '-report.json')
     try:
         kept = json.loads(path.read_text()) if path.stat().st_mtime >= end['begun'] - 1 else {}

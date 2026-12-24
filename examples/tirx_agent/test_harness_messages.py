@@ -511,6 +511,20 @@ class MessageTests(HarnessTool):
         self.assertEqual((code, printed['failure_kind']), (1, 'source_contract'))
         self.assertIn('getattr is not accepted in kernel source', printed['error'])
 
+    def test_entry_goes_before_or_after_the_file(self):
+        # Python 3.12.3 of the image refused `dump --entry NAME FILE`: five moe_routing episodes lost a turn to it.
+        with self.tool() as tool:
+            read = lambda *argv: tuple(vars(tool.arguments(argv)).values())  # noqa: E731
+            for argv in (('dump', 'a.py', '--entry', 'k'), ('dump', '--entry', 'k', 'a.py'), ('--entry', 'k', 'dump', 'a.py'),
+                         ('dump', '--entry=k', 'a.py')):
+                self.assertEqual(read(*argv), ('dump', 'a.py', 'k'))
+            self.assertEqual(read('probe', '--entry', 'k'), ('probe', '/workspace/kernel.py', 'k'))
+            self.assertEqual(read('numsim'), ('numsim', '/workspace/kernel.py', None))
+            for argv in ((), ('other',), ('dump', 'a.py', 'b.py'), ('dump', '--other', 'a.py')):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                    read(*argv)
+                self.assertEqual(caught.exception.code, 2)
+
     def test_numsim_refuses_entry(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
