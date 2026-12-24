@@ -23,6 +23,8 @@ An output may be off by one rounding to bfloat16 (half its spacing at the exact 
 |BIAS| + sum_j |W e| for FP32 arithmetic: five rounded operations and SiLU, whose slope is at most 1.1, take about
 2^-20.6 of it with an exp that is off by 2^-22.
 """
+import os
+
 import numpy as np
 
 from oracle_common import BF16, MIN_NORMAL, bf16_nan, bf16_rne, bf16_ulp, finite, same_bits
@@ -157,20 +159,48 @@ def assess(before, after, expected):
             'max_error_to_bound': worst if np.isfinite(worst) else None}
 
 
-def torch_reference(X, W, BIAS, OFFSETS, STATE, OUT):
-    """Torch FP32: the timing baseline and a cross-check. One grouped convolution over the rows of all sequences, each
-    after its state."""
+def _whole(X, W, BIAS, OFFSETS, STATE, OUT):
+    """OUT as int16: the rows of X as one sequence, then the first three of each sequence again from its state, then the
+    new states. Nothing waits for a value of the GPU: a row that a sequence does not have goes to the last row of OUT,
+    which the states then overwrite."""
     import torch
     offsets = OFFSETS.long()
-    live = int(offsets[-1])
-    n, history = (torch.arange(size, device=X.device) for size in (N, HISTORY))
-    token = torch.arange(live, device=X.device)
-    token = token + HISTORY * torch.searchsorted(offsets, token, right=True)
-    e = torch.empty((live + HISTORY * N, C), dtype=X.dtype, device=X.device)
-    e[token] = X[:live]
-    e[((offsets[:-1] + HISTORY * n)[:, None] + history).flatten()] = STATE.flatten(0, 1)
-    z = torch.nn.functional.conv1d(e.T[None].float(), W[:, None], BIAS, groups=C)[0]
-    out = OUT.clone()
-    out[:live] = torch.nn.functional.silu(z).T[token - HISTORY].to(out.dtype)
-    out[T:] = e[((offsets[1:] + HISTORY * n)[:, None] + history).flatten()]
-    return {'OUT': out}
+    n, tap, t = torch.arange(N, device=X.device), torch.arange(WIDTH, device=X.device), torch.arange(T, device=X.device)
+
+    def source(place, start):  # rows of X, or of the state where place is above the sequence's start
+        old = STATE[n.view(-1, *[1] * (place.ndim - 1)).expand_as(place), place.clamp(0, HISTORY - 1)]
+        return torch.where((place < HISTORY)[..., None], old, X[(start + place - HISTORY).clamp(0, T - 1)])
+
+    x = torch.nn.functional.pad(X, (0, 0, HISTORY, 0)).float()
+    z = BIAS + W[:, 3] * x[3:]
+    z = z + W[:, 0] * x[:-3] + W[:, 1] * x[1:-2] + W[:, 2] * x[2:-1]
+    first = source((tap[:HISTORY, None] + tap).expand(N, HISTORY, WIDTH), offsets[:-1, None, None])
+    first = torch.nn.functional.silu(BIAS + (first.float() * W.T).sum(2)).to(X.dtype)
+    row = offsets[:-1, None] + tap[:HISTORY]
+    # The result is put together as integers: compiled code may change the bits of padding that is not a number.
+    out = torch.empty_like(OUT, dtype=torch.int16)
+    y = torch.nn.functional.silu(z).to(X.dtype).view(torch.int16)
+    out[:T] = torch.where((t < offsets[-1])[:, None], y, OUT[:T].view(torch.int16))
+    kept = torch.where(row < offsets[1:, None], row, len(OUT) - 1)
+    out[kept.flatten()] = first.flatten(0, 1).view(torch.int16)
+    state = source((offsets[1:] - offsets[:-1])[:, None] + tap[:HISTORY], offsets[:-1, None])
+    out[T:] = state.flatten(0, 1).view(torch.int16)
+    return out
+
+
+_compiled = []
+
+
+def torch_reference(X, W, BIAS, OFFSETS, STATE, OUT):
+    """Torch FP32: the timing baseline and a cross-check, the fastest of the correct Torch forms measured on the judge. On
+    a GPU the calls after the first are compiled: the timer makes untimed ones, and a cross-check of a wrong kernel, one
+    call, does not wait for the compiler."""
+    import torch
+    whole = _whole
+    if X.is_cuda:
+        if _compiled:
+            whole = _compiled[0]
+        else:
+            os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR', '/tmp/torchinductor')
+            _compiled.append(torch.compile(_whole))
+    return {'OUT': whole(X, W, BIAS, OFFSETS, STATE, OUT).view(torch.bfloat16)}
