@@ -139,7 +139,7 @@ def cases(seed):
     # One new token in all, for a sequence in the middle.
     yield 'one_new_token', _case(rng, (np.arange(B) == 13).astype('int64'), rng.integers(0, 640, size=B))
     # Two sequences fill their caches from the first position to the last. One is the last sequence, which gets only its
-    # first pages in every other case: past its row of PAGE_TABLE the buffer ends.
+    # first pages in the other cases: past its row of PAGE_TABLE the buffer ends.
     yield 'full_sequences', _case(rng, np.where(np.isin(np.arange(B), (4, B - 1)), MAXL, 0),
                                   np.where(np.isin(np.arange(B), (4, B - 1)), 0, rng.integers(0, 640, size=B)))
     # Magnitudes from 2^-20 to 2^20 and pairs whose rotation nearly cancels.
@@ -153,10 +153,13 @@ def cases(seed):
 
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
-    mistakes (examples/tirx_agent, assert_rejected). The timed lengths, but one sequence in the middle and the last
-    one get no new token: K_NEW and V_NEW end in padding."""
-    new = np.where(np.isin(np.arange(B), (3, B - 1)), 0, TIMED_NEW)
-    return 'mixed', _case(np.random.default_rng(0), new, TIMED_POS)
+    mistakes (examples/tirx_agent, assert_rejected). The timed lengths, but sequences 3 and B - 2 get no new token,
+    and the last one gets the tokens of B - 2 and fills its cache to the last position: a read past its row of
+    PAGE_TABLE leaves the buffer. K_NEW and V_NEW end in padding. empty_sequences has empty sequences at the end."""
+    new, pos = np.array(TIMED_NEW), np.array(TIMED_POS)
+    new[-1], new[[3, B - 2]] = new[B - 2], 0
+    pos[-1] = MAXL - new[-1]
+    return 'mixed', _case(np.random.default_rng(0), new, pos)
 
 
 def assess(before, after, expected):

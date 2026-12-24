@@ -437,6 +437,15 @@ class RopeKvAppendTests(SelectionContract, unittest.TestCase):
             return {**state, 'KV_CACHE': cache}
         return run
 
+    def test_a_read_past_the_last_row_of_the_page_table_leaves_the_buffer(self):
+        o = self.oracle
+        for name, inputs in (o.numsim_case(), *((n, i) for n, i in o.cases(0) if n == 'full_sequences')):
+            with self.subTest(case=name):
+                new = np.diff(inputs['OFFSETS'])
+                self.assertGreater(new[-1], 0)
+                self.assertEqual(inputs['POS'][-1] + new[-1], o.MAXL)
+                self.assertIn(0, new)
+
     def test_reference_matches_a_plain_loop(self):
         """The rule written out token by token, in every case, for some of the tokens."""
         o = self.oracle
