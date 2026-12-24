@@ -302,7 +302,7 @@ async def send(output, dry=False):
             assert runner.module.count('\nRUN_SECONDS = 90 ') == 1
             runner.module = runner.module.replace('\nRUN_SECONDS = 90 ', '\n' + SHORT)
         path = '/workspace/k.py'
-        result, writes = await runner._run([path, *CASES[name]], {path: kernel}, path, None, gpu_run.DEFAULT_SAVE)
+        result, writes = await runner._run([path, *CASES[name]], {path: kernel}, path, None, gpu_run.RUN_KERNEL.DEFAULT_SAVE)
         ran = record(directory)
         return result['output'], ran and {'output': result['output'], 'exit_code': result['exit_code'], 'arrays': arrays(writes),
                         'lease_ms': ran['service'].get('lease_held_ms'), 'shown': ran['envelope'].get('shown', False)}

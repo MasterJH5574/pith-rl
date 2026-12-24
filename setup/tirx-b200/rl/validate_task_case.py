@@ -39,7 +39,7 @@ async def request(output, results, name, task, source, argv, expect, inputs=None
     path, npz = '/workspace/k.py', '/workspace/x.npz'
     files = {path: source.encode(), **({npz: inputs} if inputs else {})}
     result, writes = await runner._run([path, *argv, *(['--inputs', npz] if inputs else [])], files, path,
-                                  npz if inputs else None, gpu_run.DEFAULT_SAVE)
+                                  npz if inputs else None, gpu_run.RUN_KERNEL.DEFAULT_SAVE)
     record = next(directory.glob('gpu-run-*.json'), None)  # none: refused before a request
     record = json.loads(record.read_text()) if record else {}
     envelope, service = record.get('envelope') or {}, record.get('service') or {}

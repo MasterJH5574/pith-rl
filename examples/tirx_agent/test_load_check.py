@@ -77,7 +77,7 @@ class ScriptTests(unittest.TestCase):
         body = text[text.index('def check_registry_task('):text.index("TARGET_ARCH = 'sm_100a'")]
         steps = [body.index(step) for step in ("stage = 'source_contract'", 'validate(source', "stage = 'trace_error'",
                                                'bounded_load(', 'check_expression_size(func)', 'refuse_uncompilable(func, path, source)',
-                                               'control_input_runs(func', 'except Exception as exc:', 'return failure(identity, stage, exc')]
+                                               'settle(mode, func', 'except Exception as exc:', 'failure(identity, stage, exc')]
         self.assertEqual(steps, sorted(steps))
 
 

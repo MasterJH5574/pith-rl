@@ -206,7 +206,7 @@ async def run_kernel_case(runner, results, name, source, argv, expect):
     """One run_kernel request as the model's GPU tool sends it; ``expect(output, envelope)`` decides."""
     path = '/workspace/k.py'
     before = set(runner.directory.glob('gpu-run-*.json'))
-    result, _ = await runner._run([path, *argv], {path: source.encode()}, path, None, gpu_run.DEFAULT_SAVE)
+    result, _ = await runner._run([path, *argv], {path: source.encode()}, path, None, gpu_run.RUN_KERNEL.DEFAULT_SAVE)
     record = next(iter(sorted(set(runner.directory.glob('gpu-run-*.json')) - before)), None)
     envelope = json.loads(record.read_text()).get('envelope') or {} if record else {}
     service = json.loads(record.read_text()).get('service') or {} if record else {}
