@@ -5,6 +5,7 @@ verdict; the compiler and checkers are stand-ins. Every case is also run with th
 switched off (explain returning the contract's own text) and must get the same status, stage and
 failure kind.
 """
+import asyncio
 import contextlib
 import hashlib
 import importlib.util
@@ -12,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -1609,6 +1611,55 @@ class ModuleRulesTests(HarnessTool):
     def test_the_gates_compile_is_unchanged(self):
         result, compiled = self.run_with([self.REFUSED], lambda tool, kernel, _: tool.check(kernel, 'dump'))
         self.assertEqual((result['status'], compiled), ('passed', ['executable']))
+
+
+class NumsimPassedTests(HarnessTool):
+    """The next step after a numerical failure on the GPU, with the reports harness_check really archives."""
+
+    def next_step(self, name=None, result=None, checked=GOOD):
+        """What evaluate shows after harness_check `name` ended with `result` for the bytes `checked`."""
+        from . import core, test_core
+        with tempfile.TemporaryDirectory() as directory:
+            if name:
+                digest = hashlib.sha256(checked.encode()).hexdigest()
+                with self.tool() as tool, contextlib.redirect_stdout(io.StringIO()):
+                    tool.emit({**result, 'source_sha256': digest}, name, Path(directory), {})
+
+            class Sandbox(test_core.Environment):
+                async def run(self, command):
+                    if 'harness-reports' not in command:
+                        return await super().run(command)
+                    done = subprocess.run(['sh', '-c', command.replace('/workspace', directory)], capture_output=True)
+                    return {'exit_code': done.returncode, 'timed_out': False, 'output': done.stdout.decode()}
+
+                async def artifact(self):
+                    return GOOD
+
+            async def infer(ids, remaining):
+                tokens = test_core.Tokenizer().encode('{"name":"evaluate","arguments":{}}')
+                return {'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                      'finish_reason': {'type': 'stop'}}}
+
+            async def evaluate(source, metadata):
+                return {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
+                        'correctness_cases': [{'case': 'random', 'ok': False}]}
+            result = asyncio.run(core.run_episode(None, test_core.Sample(), test_core.Tokenizer(), infer, Sandbox(),
+                                                  evaluate, max_turns=1, evaluate_next_step=True))
+        return result.metadata['tirx_events'][-1]['observation']['next_step']
+
+    def test_numsim_is_named_as_a_test_only_until_it_passed(self):
+        from .core import NEXT_STEP_NUMSIM_PASSED, NEXT_STEPS
+        hint = NEXT_STEPS['numerics']
+        self.assertEqual(self.next_step(), hint)
+        numsim = {status: {'status': status, 'tool': 'numsim', 'report': {'ok': status == 'passed'}}
+                  for status in ('passed', 'failed')}
+        probe = {status: {'status': status, 'tool': 'probe', 'report': {'ok': step['report']['ok'], 'steps': {'numsim': step}}}
+                 for status, step in numsim.items()}
+        for name, results in (('numsim', numsim), ('probe', probe)):
+            with self.subTest(name):
+                self.assertEqual(self.next_step(name, results['passed']), NEXT_STEP_NUMSIM_PASSED)
+                self.assertEqual(self.next_step(name, results['failed']), hint)
+                self.assertEqual(self.next_step(name, results['passed'], checked=GOOD + '# edited'), hint)
 
 
 class ShuffleWarningTests(HarnessTool):

@@ -549,6 +549,31 @@ NEXT_STEPS = {
                'only ones.',
 }
 
+# In place of NEXT_STEPS['numerics'] for bytes that harness_check numsim, alone or as a step of probe, already passed
+# (numsim_passed): the GEMM MLP episode 3 was sent back to the check its kernel had passed twice.
+NEXT_STEP_NUMSIM_PASSED = 'python /opt/harness_check.py numsim, one CPU case, passed for this kernel.py.'
+# Exit 0 when a report that harness_check archived for these bytes says so. The reports are the sandbox's own files, so
+# this only words the next step.
+NUMSIM_PASSED = """python3 - <<'EOF'
+import json, sys
+for tool in ('numsim', 'probe'):
+    try:
+        with open(f'/workspace/harness-reports/{tool}-DIGEST.json') as file:
+            report = json.load(file)
+        step = report if tool == 'numsim' else report['report']['steps']['numsim']
+        if step['status'] == 'passed':
+            sys.exit(0)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+sys.exit(1)
+EOF"""
+
+
+async def numsim_passed(environment, digest):
+    """Whether the model's own numsim check of the bytes with this sha256 passed in this sandbox."""
+    result = await environment.run(NUMSIM_PASSED.replace('DIGEST', digest))
+    return result.get('exit_code') == 0 and not result.get('timed_out')
+
 
 def next_step_setting(config):
     """The evaluate_next_step setting of an RL config: False when absent, True (v1) or 'v2'."""
@@ -1462,10 +1487,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             best = {**deepcopy(record), "source": source}
         report_files = (await feedback.write_reports(environment, record["id"], report)
                         if 'report_file' in finding_feedback else None)
-        return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step,
-                           cpu_time=evaluate_cpu_time, findings=finding_feedback, source=source,
-                           report_files=report_files, start_ms=start_latency() if start_latency else None,
-                           same_as=same_as)
+        shown = tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step,
+                            cpu_time=evaluate_cpu_time, findings=finding_feedback, source=source,
+                            report_files=report_files, start_ms=start_latency() if start_latency else None,
+                            same_as=same_as)
+        if shown.get('next_step') == NEXT_STEPS['numerics'] and await numsim_passed(environment, digest):
+            shown['next_step'] = NEXT_STEP_NUMSIM_PASSED
+        return shown
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
