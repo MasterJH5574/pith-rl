@@ -8,12 +8,14 @@ launch's, and each seeded bug must stay visible.
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from factory_contract import load_kernel
 from checker_compat import CtaRefuse, analyze_ctas, normalize_for_checks
 from harness_check import check
+from test_cta_classes import full_report
 
 # Each of 16 CTAs reads an index from B (never written), offsets its row of A and C by it, and copies
 # the row through shared memory. The gate's inputs are zero, so the index is 0 in every CTA.
@@ -93,15 +95,18 @@ class ZeroLoadTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'kernel.py'
+        # On zeros alone: any other data in the index tensor sends most of these kernels out of bounds.
+        zeros = mock.patch('harness_check.data_independent', lambda func, given: (True, None))
+        zeros.start()
+        self.addCleanup(zeros.stop)
 
     def normalized(self, source):
         self.path.write_text(source)
         return normalize_for_checks(load_kernel(self.path))[0]
 
     def full(self, func):
-        import tirx_harness
         inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
-        return {mode: getattr(tirx_harness, mode)(func, inputs).to_dict()['verdict'] for mode in ('synccheck', 'racecheck')}
+        return {mode: full_report(mode, func, inputs)['verdict'] for mode in ('synccheck', 'racecheck')}
 
     def gate(self, source):
         self.path.write_text(source)

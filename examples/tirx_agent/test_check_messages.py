@@ -171,7 +171,7 @@ import json, sys, time, types
 from pathlib import Path
 sys.path.insert(0, {base!r})
 sys.modules['checker_compat'] = types.SimpleNamespace(CheckerUnsupportedError=ValueError, normalize_for_checks=None,
-                                                      checked_loop_form=None, representative_check=None)
+                                                      checked_loop_form=None, data_independent=None, representative_check=None)
 import harness_check as h
 h.load_kernel = lambda path, entry, parameters: None
 def step(path, mode, spec):
@@ -284,7 +284,7 @@ class StoppedCheckTests(unittest.TestCase):
             self.assertEqual(source.count(main), 1)
             (work / 'tool.py').write_text(source.replace(main, STAND_IN.format(at=at, end=end) + main))
             (work / 'checker_compat.py').write_text('CheckerUnsupportedError = ValueError\nnormalize_for_checks = '
-                                                    'checked_loop_form = representative_check = None\n')
+                                                    'checked_loop_form = data_independent = representative_check = None\n')
             if kernel is not None:
                 (work / 'kernel.py').write_text(kernel)
             tool = f'{sys.executable} {work}/tool.py {mode} {work}/kernel.py'

@@ -86,7 +86,7 @@ from endless_iteration import (EXPRESSION_CAUSE, EXPRESSION_NODES, EXPRESSION_SE
                                largest_expression, location_lines)
 from check_record import Kernel, called_from, clip, outcome, say, statement
 from factory_contract import load_kernel, validate
-from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
+from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, data_independent, representative_check
 
 # The task files (setup/tirx-b200/tasks/<TIRX_TASK>.json, mounted into the task's sandboxes): the only
 # place a check reads anything about the task from.
@@ -1993,9 +1993,18 @@ CONTROL_DTYPES = ('int32', 'uint32', 'int64', 'uint64')
 INPUTS_CHECKED = 'Checked with {values}; every other buffer holds zeros.'
 
 
+def takers(func, spec, zeros, position, buffer, array):
+    """The parameters that take a buffer of the task (control_input_runs)."""
+    names = [str(param.name) for param in func.params]
+    return [name for i, (name, param) in enumerate(zip(names, func.params))
+            if (i == position if spec['parameters'] else name == buffer)
+            and str(param.dtype) == str(array.dtype) and zeros[name].size == array.size]
+
+
 def control_input_runs(func, spec, zeros):
-    """[(inputs, note)]: the inputs synccheck and racecheck run the kernel on, in order, and what the report says of
-    them. `zeros` for a kernel without an integer parameter, whose check ends there: what it was.
+    """[(inputs, their values)]: the inputs synccheck and racecheck run the kernel on, in order, and what the report
+    calls the values of its integer inputs. `zeros` and None for a kernel without an integer parameter, whose check
+    ends there: what it was.
 
     Which code a kernel runs depends on the task's control inputs (public_case.control_inputs): with lengths of 0
     its loops over them never run, and a race inside them was called clean. Its last inputs have the public case's
@@ -2011,33 +2020,198 @@ def control_input_runs(func, spec, zeros):
     for short in (True, False):
         inputs, given = dict(zeros), []
         for position, buffer, array in control_inputs(task, CONTROL_DTYPES, short):
-            for i, param in enumerate(func.params):
-                name = str(param.name)
-                if ((i == position if spec['parameters'] else name == buffer)
-                        and str(param.dtype) == str(array.dtype) and zeros[name].size == array.size):
-                    inputs[name] = array.reshape(zeros[name].shape).copy()
-                    given.append(f'{name} = {array.tolist()}' if short else name)
+            for name in takers(func, spec, zeros, position, buffer, array):
+                inputs[name] = array.reshape(zeros[name].shape).copy()
+                given.append(f'{name} = {array.tolist()}' if short else name)
         if given:
             values = ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
-            runs.append((inputs, INPUTS_CHECKED.format(values=values)))
+            runs.append((inputs, values))
     return runs or [(zeros, None)]
 
 
-def checked_on(runs, check):
-    """(report, note) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
+def checked_on(runs, check, accepted=False):
+    """(report, its run) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
     unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last. A
     review report with a finding that kept the check from finishing (finding_class) is an unfinished check too. A
-    run killed for its memory ends the check here: the next inputs are larger and would need more."""
-    for inputs, note in runs[:-1]:
+    run killed for its memory ends the check here: the next inputs are larger and would need more.
+
+    accepted: the kernel passed on these integer inputs with zeros in its other buffers, so it accepts them, and a
+    proven defect on any of them settles it."""
+    for run in runs[:-1]:
         try:
-            report = check(inputs)
+            report = check(run[0])
         except Exception:
             continue
         if report.get('verdict') in ('clean', 'review') and not any(
                 finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings', [])):
-            return report, note
-    inputs, note = runs[-1]
-    return check(inputs), note
+            return report, run
+        if accepted and any(proven_defect(f) for f in report.get('findings', [])):
+            return report, run
+    return check(runs[-1][0]), runs[-1]
+
+
+# What a report says of the inputs of a kernel whose control flow or addresses may depend on its data (settle).
+DATA_CASE = "the public numsim case's values"
+DATA_RANDOM = 'random values'
+ZEROS_ONLY = 'Checked with zeros in every buffer.'
+DATA_RUN = 'Checked with {data} in {names}{given}{rest}.'
+GIVEN = ' and {values}'
+ZEROS_GIVEN = ', and with {values},'
+ZEROS_TOO = ' With zeros in place of {names}{given} the check found no defect.'
+NO_DATA = ('The check did not finish. It found no defect with zeros in every buffer{given}, but which code the kernel runs, or '
+           'which addresses it uses, may depend on its data, and the check has no other data for its parameters.')
+
+
+def data_inputs(func, spec, zeros, given):
+    """({parameter: array}, what they are): values for the parameters that hold data, for a check's second run.
+
+    A buffer of the task has the values its public case gives it before the launch, an output its fill. A floating
+    point parameter of no such buffer (a test kernel) has normal random values, the same each
+    time. An integer input never gets random values: it keeps the task's (given) or its zeros."""
+    import numpy as np
+    task, values = registry_task(), {}
+    if task is not None:
+        from public_case import registry_case
+        case = registry_case(task)
+        for position, (buffer, *_) in enumerate(case.buffers):
+            array = case.before[buffer]
+            for name in takers(func, spec, zeros, position, buffer, array):
+                if name not in given:
+                    host = array.view('uint16') if str(array.dtype) == 'bfloat16' else array
+                    values[name] = host.reshape(zeros[name].shape)
+    rng, public = np.random.default_rng(0), bool(values)
+    for param in func.params:
+        name, dtype = str(param.name), str(param.dtype)
+        if name not in values and name not in given and dtype in ('bfloat16', 'float32'):
+            array = rng.standard_normal(zeros[name].shape, dtype='float32')
+            # BF16 is the upper half of FP32.
+            values[name] = (array.view('uint32') >> 16).astype('uint16') if dtype == 'bfloat16' else array
+            public = False
+    return values, DATA_CASE if public else DATA_RANDOM
+
+
+# racecheck lets unordered writes of equal bytes pass and lists them (native.same_value_writes). On zeros, values that
+# differ on the task's data are equal too, so such writes pass only when a second run proves them (settle).
+SAME_VALUE_KEPT = ('{first} There, unordered writes stored equal values. {why}')
+NO_TELLING_DATA = 'No other data could show whether the values are always equal.'
+NOT_PROVEN = 'With {data} in {names} the check did not show that they are always equal.'
+
+
+def unproven_writes(mode, report):
+    """The same-value writes of a report that say nothing about other data: all but stores of literals."""
+    writes = (report.get('native') or {}).get('same_value_writes') if mode == 'racecheck' else None
+    return [write for write in writes or () if not write.get('constant')]
+
+
+def write_site(write):
+    """What racecheck groups same-value writes by: memory space, the two source instructions in either order, and
+    whether one warp ran both. Lanes and addresses are examples, which change with the schedule."""
+    sides = [write['prior'], write['current']]
+    operations = [side['operation'] for side in sides]
+    return (sides[1]['space'], *sorted((op['kernel_index'], op['source_op_id']) for op in operations),
+            operations[0]['global_warp_id'] == operations[1]['global_warp_id'])
+
+
+def with_races(report, writes, first, why):
+    """The report with these same-value writes as the races they are unless their values are always equal."""
+    races = [{'status': 'error', 'kind': 'data_race', 'message': write['message'], 'details': {
+        **write, 'status': 'error', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
+    findings = [*races, *(report.get('findings') or [])]
+    counts, total = {}, len(findings)
+    if isinstance(report.get('findings_total'), int):
+        counts['findings_total'] = total = report['findings_total'] + len(races)
+    # The summary in the checker's own words (checker_report.to_dict): the first run's said that it was clean.
+    return {**report, 'verdict': 'error', 'findings': findings, **counts,
+            'summary': f"racecheck ERROR ({total} findings, native execution)",
+            'inputs': SAME_VALUE_KEPT.format(first=first, why=why)}
+
+
+def settle(mode, func, spec, normalized, zeros, normalization):
+    """The report of synccheck or racecheck on a kernel, with the inputs it speaks for in `inputs`.
+
+    The checks run a kernel on zeros and the task's integer inputs (control_input_runs). That settles a kernel in
+    which no data value can steer the check (checker_compat.data_independent), unless racecheck let unordered writes
+    pass because they stored the same value (unproven_writes): zeros are equal whatever the kernel computes. Any other
+    kernel that passes is checked once more, on every CTA, on random data beside the integer inputs it passed with
+    (and the ones that follow, after an error there that proves no defect, or after any error there if the first run
+    left same-value writes unproven). It passes only if both runs do. A run that does not finish leaves the
+    kernel without a verdict, whatever the other found, and so does a kernel there is no data for.
+
+    The second run proves a same-value write only if it ends clean or for review, holds data in every input, and made
+    the same pair of writes, as it does when no data steers the kernel. Any other stays the race it is by the rules."""
+    import tirx_harness
+
+    def full(inputs):  # on copies: the simulator writes into the arrays it is given
+        copies = {name: array.copy() for name, array in inputs.items()}
+        return getattr(tirx_harness, mode)(normalized, copies).to_dict()
+
+    def first(inputs):
+        return (independent and representative_check(mode, normalized, inputs, normalization)) or full(inputs)
+
+    passes = lambda report: diagnostic({'tool': mode, 'report': report})['failure_kind'] is None
+    checked = lambda run: INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY
+    runs = control_input_runs(func, spec, zeros)
+    given = [name for name in zeros if runs[-1][0][name] is not zeros[name]]
+    independent, _ = data_independent(normalized, given)
+    report, run = checked_on(runs, first)
+    writes = unproven_writes(mode, report)
+    if independent and not (writes and passes(report)):
+        return {**report, **({'inputs': checked(run)} if run[1] else {})}
+    if not passes(report):
+        return {**report, 'inputs': checked(run)}
+    values, data = data_inputs(func, spec, zeros, given)
+    names = ', '.join(name for name in zeros if name in values)
+    rest = [name for name in zeros if name not in values and name not in given]
+    if writes and (rest or not values):  # an input left at zeros says nothing of its values
+        return with_races(report, writes, checked(run), NO_TELLING_DATA)
+    if not values:
+        raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
+
+    def said(on):  # the zeros ran on `run`'s integer inputs, which are not this run's if the kernel left those since
+        beside = lambda text, values: text.format(values=values) if values else ''
+        return (DATA_RUN.format(data=data, names=names, given=beside(GIVEN, on[1]), rest=f"; {', '.join(rest)}: zeros" if rest else '')
+                + ZEROS_TOO.format(names=names, given='' if on is run else beside(ZEROS_GIVEN, run[1])))
+    onward = runs[-1:] if run is runs[-1] else runs  # at most two runs: short values, then the case's
+    # Equal writes on the short values may be a race that zeros hide, as when a kernel holds the case's own values as
+    # constants. It has not accepted the short ones then, and a race there says as little as it does on zeros.
+    try:
+        second, settled = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=not writes)
+    except Exception as exc:  # from the last run: checked_on goes on after any other
+        exc.checked_inputs = said(runs[-1])
+        raise
+    if writes and settled is not run:  # the second run left the short values, where the writes were
+        report, run = first(settled[0]), settled
+        writes = unproven_writes(mode, report)
+        if not passes(report):
+            return {**report, 'inputs': checked(run)}
+    said = said(settled)
+    # An error of which no finding proves a defect: the check stopped, so its equal writes prove nothing either.
+    stopped = second.get('verdict') == 'error' and second.get('findings') and all(
+        finding_class(finding) == 'unproven' for finding in second['findings'])
+    if not passes(second) and not (writes and stopped):
+        return {**second, 'inputs': said}
+    if second.get('verdict') not in ('clean', 'review'):
+        left = writes
+    elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
+        left = []
+    else:
+        made = {write_site(write) for write in unproven_writes(mode, second)}
+        left = [write for write in writes if write_site(write) not in made]
+    if left:
+        return with_races(report, left, checked(run), NOT_PROVEN.format(data=data, names=names))
+    # Both passed: the report with findings (review level) says more. Its same-value writes are the second run's.
+    if report.get('findings') and passes(second):
+        native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}
+        if 'same_value_writes' in (second.get('native') or {}):
+            native['same_value_writes'] = second['native']['same_value_writes']
+        return {**report, 'native': native, 'inputs': said}
+    return {**second, 'inputs': said}
+
+
+def with_checked_inputs(result, exc):
+    """A failed check's result, with the inputs it stopped on (settle) after its error."""
+    note = getattr(exc, 'checked_inputs', None)
+    return {**result, 'error': f"{result['error']}\n{note}"} if note else result
 
 
 def check_declared(func, spec):
@@ -2081,13 +2255,9 @@ def check_registry_task(path, mode, spec):
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report, note = checked_on(control_input_runs(func, spec, inputs), lambda inputs: (
-                representative_check(mode, normalized, inputs, normalization)
-                or getattr(tirx_harness, mode)(normalized, inputs).to_dict()))
+            report = settle(mode, func, spec, normalized, inputs, normalization)
             report['analysis_normalization'] = normalization
             note_tensor_maps(report, func, path, source)
-            if note:
-                report['inputs'] = note
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
@@ -2098,7 +2268,7 @@ def check_registry_task(path, mode, spec):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
+        return with_checked_inputs(failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path)), exc)
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
@@ -2420,7 +2590,7 @@ KEYS_KEPT = 200
 FALLBACK_FINDINGS = 5
 # proven_findings_total (diagnostic) is the CPU gate's count of a failed check's proven findings, which the
 # evaluate result shows; it survives every bound, as the failure kind does.
-PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool', 'proven_findings_total')
+PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool', 'proven_findings_total', 'inputs')
 
 
 def _string(text, keep):

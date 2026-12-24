@@ -160,7 +160,8 @@ class ControlInputTests(unittest.TestCase):
         self.path.write_text(source)
         with mock.patch.dict(os.environ, {'TIRX_TASK': task}):
             if zeros:
-                with mock.patch.object(harness_check, 'control_input_runs', lambda func, spec, zeros: [(zeros, None)]):
+                with (mock.patch.object(harness_check, 'control_input_runs', lambda func, spec, zeros: [(zeros, None)]),
+                      mock.patch.object(harness_check, 'data_independent', lambda func, given: (True, None))):
                     return harness_check.check(self.path, mode, entry)
             return harness_check.check(self.path, mode, entry)
 
@@ -181,15 +182,16 @@ class ControlInputTests(unittest.TestCase):
 
     def test_an_error_on_the_short_inputs_needs_one_on_the_tasks_own(self):
         # The sequence lengths are the contract's: a kernel may hold them as constants, and on other lengths its
-        # sequences then overlap in the output.
+        # sequences then overlap in the output, each with a value of its own.
+        own = {'SOURCE': 'Q.ptr_to([i, cta, tid])'}
         fixed = ('txl.ptx.ld.global_.s32(first, CU_SEQLENS.ptr_to([cta]))\n'
                  '    txl.assign(last, first + txl.Select(cta == 0, 1000, txl.Select(cta == 1, 2048, 1048)))')
-        result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed), 'racecheck')
+        result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed, **own), 'racecheck')
         self.assertEqual((result['status'], result['report']['verdict']), ('passed', 'clean'), result)
         self.assertIn("the numsim case's CU_SEQLENS", result['report']['inputs'])
         short = {'CU_SEQLENS': oracle_of('gdn_prefill').CU}
         with mock.patch.object(oracle_of('gdn_prefill'), 'CHECK_INPUTS', short):  # the short run is the task's own
-            result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed), 'racecheck')
+            result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed, **own), 'racecheck')
         self.assertIn('CU_SEQLENS = [0, 1000, 3048, 4096]', result['report']['inputs'])
         # A kernel that is clean on the short inputs ends there.
         result = self.check('gdn_prefill', kernel('gdn_prefill'), 'racecheck')
@@ -225,10 +227,10 @@ class ControlInputTests(unittest.TestCase):
         broken = kernel('grouped_gemm', entry='part', BARRIER='pass')
         result = self.check('grouped_gemm', broken, 'racecheck', entry='part')
         self.assertEqual(result['failure_kind'], 'checker_findings', result)
-        # Under another name an integer parameter is not the task's buffer: zeros, as before.
+        # Under another name an integer parameter is not the task's buffer: zeros, and the report says so.
         result = self.check('grouped_gemm', broken.replace('M_INDPTR', 'BOUND'), 'racecheck', entry='part')
         self.assertEqual(result['report']['verdict'], 'clean', result)
-        self.assertNotIn('inputs', result['report'])
+        self.assertIn('; BOUND: zeros.', result['report']['inputs'])
         # The task's own entry takes its buffers by position, whatever their names.
         result = self.check('grouped_gemm', kernel('grouped_gemm', BARRIER='pass').replace('M_INDPTR', 'BOUND'), 'racecheck')
         self.assertEqual(result['failure_kind'], 'checker_findings', result)

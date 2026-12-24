@@ -141,6 +141,7 @@ class HarnessTool(unittest.TestCase):
         compat.checked_loop_form = lambda path, source, func, entry, parameters: (func, 0)
         compat.normalize_for_checks = lambda func: (func, {})
         compat.representative_check = lambda mode, func, inputs, normalization: None  # check the full launch
+        compat.data_independent = lambda func, given: (True, None)
         harness = types.ModuleType('tirx_harness')
         clean = types.SimpleNamespace(to_dict=lambda: {'verdict': 'clean', 'findings': []})
         harness.synccheck = harness.racecheck = lambda func, inputs: clean
