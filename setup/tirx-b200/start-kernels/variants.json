@@ -261,16 +261,16 @@
       "task": "top_k_top_p",
       "rung": "slow",
       "sha256": "22103e2e24cc70d886ef73fbe0f82889dbd8a0313828e6a4cdc103b39079c4b6",
-      "latency_ms": 0.1084795,
-      "latency_source": "v12r-g10c12-lc128 5486805.3178 group-0-episode-10: the one judge run of 785ea4cc, the same kernel with its comments",
+      "latency_ms": 0.108464,
+      "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
       "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
     },
     "mla_decode__start_slow_d77aa394": {
       "task": "mla_decode",
       "rung": "slow",
       "sha256": "d77aa39452de4fe116c945154936fce6d8127d627e47eea19f3a98e6331c07f2",
-      "latency_ms": 0.389888,
-      "latency_source": "v12r-g10c12-lc128 5498018.522 group-0-episode-11: the one judge run of cccf35fb, the same kernel with its comments",
+      "latency_ms": 0.3898395,
+      "latency_source": "time_kernels.py --starts: median of 3 judge requests of this file, timer tirx-harness-0.1.3-time-fn-copies-v2",
       "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
     }
   }
