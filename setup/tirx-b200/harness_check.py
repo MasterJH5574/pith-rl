@@ -2010,11 +2010,14 @@ def control_input_runs(func, spec, zeros):
     return runs or [(zeros, None)]
 
 
-def checked_on(runs, check):
+def checked_on(runs, check, accepted=False):
     """(report, its run) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
     unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last. A
     review report with a finding that kept the check from finishing (finding_class) is an unfinished check too. A
-    run killed for its memory ends the check here: the next inputs are larger and would need more."""
+    run killed for its memory ends the check here: the next inputs are larger and would need more.
+
+    accepted: the kernel passed on these integer inputs with zeros in its other buffers, so it accepts them, and a
+    proven defect on any of them settles it."""
     for run in runs[:-1]:
         try:
             report = check(run[0])
@@ -2022,6 +2025,8 @@ def checked_on(runs, check):
             continue
         if report.get('verdict') in ('clean', 'review') and not any(
                 finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings', [])):
+            return report, run
+        if accepted and any(proven_defect(f) for f in report.get('findings', [])):
             return report, run
     return check(runs[-1][0]), runs[-1]
 
@@ -2033,6 +2038,8 @@ ZEROS_ONLY = 'Checked with zeros in every buffer.'
 DATA_RUN = 'Checked with {data} in {names}{given}{rest}.'
 GIVEN = ' and {values}'
 ZEROS_TOO = ' With zeros in place of {names} the check found no defect.'
+NO_DATA = ('The check did not finish. It found no defect with zeros in every buffer{given}, but which code the kernel runs, or '
+           'which addresses it uses, may depend on its data, and the check has no other data for its parameters.')
 
 
 def data_inputs(func, spec, zeros, given):
@@ -2069,8 +2076,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     The checks run a kernel on zeros and the task's integer inputs (control_input_runs). That settles a kernel in
     which no data value can steer the check (checker_compat.data_independent). Any other is checked on every CTA,
     and when the check passes, once more on random data beside the integer inputs it passed with (and, after an
-    error there, the ones that follow): it passes only if both runs do. A run that does not finish leaves the kernel
-    without a verdict, whatever the other found."""
+    error there that proves no defect, the ones that follow): it passes only if both runs do. A run that does not
+    finish leaves the kernel without a verdict, whatever the other found, and so does a kernel there is no data for."""
     import tirx_harness
 
     def full(inputs):  # on copies: the simulator writes into the arrays it is given
@@ -2086,9 +2093,11 @@ def settle(mode, func, spec, normalized, zeros, normalization):
             representative_check(mode, normalized, inputs, normalization) or full(inputs)))
         return {**report, **({'inputs': INPUTS_CHECKED.format(values=integers)} if integers else {})}
     report, run = checked_on(runs, full)
-    values, data = data_inputs(func, spec, zeros, given) if passes(report) else ({}, None)
-    if not values:
+    if not passes(report):
         return {**report, 'inputs': INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY}
+    values, data = data_inputs(func, spec, zeros, given)
+    if not values:
+        raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
     names = ', '.join(name for name in zeros if name in values)
     rest = [name for name in zeros if name not in values and name not in given]
 
@@ -2097,7 +2106,7 @@ def settle(mode, func, spec, normalized, zeros, normalization):
                                 rest=f"; {', '.join(rest)}: zeros" if rest else '') + ZEROS_TOO.format(names=names))
     onward = runs[-1:] if run is runs[-1] else runs  # at most two runs: short values, then the case's
     try:
-        second, (_, integers) = checked_on(onward, lambda inputs: full({**inputs, **values}))
+        second, (_, integers) = checked_on(onward, lambda inputs: full({**inputs, **values}), accepted=True)
     except Exception as exc:  # from the last run: checked_on goes on after any other
         exc.checked_inputs = said(runs[-1][1])
         raise

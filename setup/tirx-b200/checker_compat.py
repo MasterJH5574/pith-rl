@@ -2209,7 +2209,7 @@ _WARP_SHUFFLES = _ops('tirx.gpu_warp_shuffle', '_up _down _xor') | {'tirx.gpu_wa
 # but those _DATA_ARGUMENTS names, steers the checks.
 _SYNC_CALLS = _ops('tirx.cuda.', 'cta_sync warp_sync warpgroup_sync cluster_sync mbarrier_wait '
                    'mbarrier_wait_acquire_cluster elect_sync any_sync ballot_sync warp_reduce __shfl_sync '
-                   '__shfl_up_sync __shfl_down_sync __shfl_xor_sync wgmma_noop_barrier thread_fence') | _WARP_SHUFFLES
+                   '__shfl_up_sync __shfl_down_sync __shfl_xor_sync wgmma_noop_barrier thread_fence nano_sleep') | _WARP_SHUFFLES
 _DATA_ARGUMENTS = {**{f'tirx.cuda.__shfl{kind}_sync': 1 for kind in ('', '_up', '_down', '_xor')},
                    **dict.fromkeys(_WARP_SHUFFLES, 1),
                    'tirx.cuda.warp_reduce': 0, 'tirx.cuda.any_sync': 1, 'tirx.cuda.ballot_sync': 1}
@@ -2229,7 +2229,8 @@ _REGISTER_PTX = _ops('tirx.ptx.', '''
     cvt_pack cvt_pack_c cvt cvt_f16x2_f32 cvt_bf16x2_f32 cvt_ue8m0x2_f32 cvt_ue8m0x2_bf16x2 cvt_bf16x2_ue8m0x2
     cvt_f8x2_f32 cvt_f8x2_fp16x2 cvt_f16x2_f8x2 cvt_bf16x2_f8x2 cvt_f4x2_f32 cvt_f4x2_fp16x2 cvt_f16x2_f4x2
     cvt_bf16x2_f4x2 mma mma_f16acc mma_f16c_f32d mma_int mma_f64 movmatrix mapa mapa_u32 mapa_u64_raw
-    mapa_u64_shared cvta cvta_generic''')
+    mapa_u64_shared cvta cvta_generic clusterlaunchcontrol_query_cancel_is_canceled
+    clusterlaunchcontrol_query_cancel_get_first_ctaid clusterlaunchcontrol_query_cancel_get_first_ctaid_v4''')
 # PTX instructions that touch memory: {op: (operands whose memory it reads, operands whose memory it writes)}.
 # A tensor map (tmap) stands for the buffer its descriptor was made from.
 _MEMORY_PTX = {'tirx.ptx.' + name: (reads.split(), writes.split()) for names, reads, writes in (
@@ -2246,7 +2247,9 @@ _MEMORY_PTX = {'tirx.ptx.' + name: (reads.split(), writes.split()) for names, re
     ('prefetch prefetchu cp_async_bulk_prefetch cp_async_bulk_tensor_prefetch', '', ''),
     # Tensor memory is DATA already; an allocation writes its address to shared memory.
     ('tcgen05_ld tcgen05_ld_red tcgen05_st tcgen05_cp tcgen05_shift tcgen05_dealloc', '', ''),
-    ('tcgen05_alloc', '', 'dst')) for name in names.split()}
+    ('tcgen05_alloc', '', 'dst'),
+    # The answer names the next cluster of the launch, whatever the data.
+    ('clusterlaunchcontrol_try_cancel', '', 'addr')) for name in names.split()}
 # PTX instructions that synchronize, and warp collectives.
 _SYNC_PTX = _ops('tirx.ptx.', '''
     bar_sync barrier_sync bar_sync_count bar_arrive barrier_sync_count barrier_arrive barrier_cluster_arrive
@@ -2337,7 +2340,8 @@ class _DataFlow:
         for array, depth in {ring[:2] for ring in rings}:
             steps = {step for *of, step in rings if of == [array, depth]}
             others = [v for k, v in self.stored.get(array, {}).items() if k not in steps]
-            if all(_cls(v) == 'IntImm' and 0 <= int(v.value) < depth for v in others):
+            # Not even the reset's 0: an instruction sets the register too (written), to a value not read here.
+            if others and all(_cls(v) == 'IntImm' and 0 <= int(v.value) < depth for v in others):
                 self.stored[array] = {None: (0, depth - 1)}
 
     @staticmethod
@@ -2483,6 +2487,8 @@ class _DataFlow:
             return 16
         if name == 'tcgen05_alloc':
             return 4
+        if name == 'clusterlaunchcontrol_try_cancel':
+            return 16
         if name in ('ld', 'st', 'ld_vec', 'st_vec', 'atom', 'atom_exch', 'red'):
             digits = re.sub(r'\D', '', mods.get('type') or '')
             return _TYPE_BYTES[digits] * int((mods.get('vec') or 'v1')[1:]) if digits in _TYPE_BYTES else None
@@ -2581,8 +2587,8 @@ class _DataFlow:
         return entries[0][0] if len(entries) == 1 and entries[0][1] else None
 
     def slot(self, var, indices):
-        if self.registers(var) != _key(var) or not all(_cls(i) == 'IntImm' for i in indices):
-            return None  # a view may count its elements differently
+        if self.registers(var) != _key(var) or not indices or not all(_cls(i) == 'IntImm' for i in indices):
+            return None  # a view may count its elements differently; without an index it is all of them
         return _key(var), tuple(int(i.value) for i in indices)
 
     def element(self, var, indices, use):

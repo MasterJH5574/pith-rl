@@ -55,7 +55,19 @@ RING = ('stage = txl.local_scalar("int32")\n    txl.assign(stage, 0)\n    ' + CO
              'txl.ptx.st.shared.b16(s.ptr_to([stage * 32 + tid % 32]), word, pred=tid < 32)\n        '
              'txl.cuda.cta_sync()\n        txl.assign(stage, stage + 1)\n        '
              'with txl.if_(stage == WRAP), txl.then_():\n            txl.assign(stage, 0)'))
+# The same ring, its register first set by SET. From 3 it is never reset, and runs into the word.
+PAST = RING.replace('WRAP', '2').replace('txl.assign(stage, 0)', 'SET', 1)
 INDEX = 'txl.cast(word, "int32")'
+# A thread asks for another cluster of the launch and reads the answer from shared memory; TAKEN runs if there is one.
+TAKE = """handle = pool.alloc((4,), "uint32")
+    done = pool.alloc((1,), "uint64")
+    following = txl.local_scalar("uint32")
+    ASK
+    txl.query_cancel_first_ctaid_x(following, handle.ptr_to([0]))
+    with txl.if_(following != txl.uint32(0xFFFFFFFF)), txl.then_():
+        txl.ptx.st.global_.b16(C.ptr_to([txl.cast(following, "int32") * 8, tid]), word)"""
+ASK = ('txl.ptx["clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128"]('
+       'handle.ptr_to([0]), done.ptr_to([0]))')
 # Data in values only.
 INDEPENDENT = {
     'nothing': 'pass',
@@ -71,6 +83,8 @@ INDEPENDENT = {
                               'txl.ptx.st.global_.b16(C.ptr_to([cta * 8 + 1, tid]), word)',
     'an address from shared memory next to the data': COUNT.replace('STORE', 'pass'),
     'an address from shared memory next to a ring of stages': RING.replace('WRAP', '2'),
+    'the next cluster of the launch': TAKE.replace('ASK', ASK),
+    'a pause': 'txl.cuda.nano_sleep(txl.uint32(8))',
     'an address from a register': 'txl.ptx.ld.global_.b16(word, B.ptr_to([row, tid]))',
 }
 DEPENDENT = {
@@ -88,6 +102,16 @@ DEPENDENT = {
     'an address through shared memory that data may overlap somewhere':
         COUNT.replace('STORE', 'txl.ptx.st.shared.b16(s.ptr_to([row]), word)'),
     'an address through shared memory that a ring of stages may overlap': RING.replace('WRAP', '3'),
+    'an address through shared memory that a ring set past its end overlaps':
+        PAST.replace('SET', 'txl.assign(stage, 3)'),
+    'an address through shared memory that a ring an instruction set past its end overlaps':
+        PAST.replace('SET', 'txl.ptx.mov.s32(stage, 3)'),
+    'the next cluster of the launch, with data over the answer':
+        TAKE.replace('ASK', ASK + '\n    txl.ptx.st.shared.u32(handle.ptr_to([0]), txl.cast(word, "uint32"))'),
+    'the next cluster of the launch, asked for under a branch':
+        TAKE.replace('ASK', f'with txl.if_({POSITIVE}), txl.then_():\n        ' + ASK),
+    'a pause under a branch': UNDER + 'txl.cuda.nano_sleep(txl.uint32(8))',
+    'a pause as long as the data': 'txl.cuda.nano_sleep(txl.cast(word, "uint32"))',
     'an address through the output': f'txl.ptx.ld.global_.b16(word, C.ptr_to([row, tid]))\n    '
                                      f'txl.ptx.ld.global_.b16(word, B.ptr_to([{INDEX} % 128, tid]))',
     'a predicate': f'txl.ptx.st.global_.b16(C.ptr_to([cta * 8 + 1, tid]), word, pred={POSITIVE})',
@@ -201,6 +225,43 @@ class DataDependenceTests(unittest.TestCase):
                 result = harness_check.check(self.path, 'racecheck')
                 self.assertEqual((result['status'], ran[0], ran[-2:]), ('passed', short, lengths), result)
                 self.assertIn(f' and {said}', result['report']['inputs'])
+
+    def test_a_defect_on_lengths_the_kernel_accepted_counts(self):
+        import tirx_harness
+        from test_control_inputs import kernel
+        race = {'verdict': 'error', 'findings': [{'kind': 'data_race', 'status': 'error', 'message': 'two threads'}]}
+        stopped = {'verdict': 'incomplete', 'findings': [{'kind': 'analysis_incomplete', 'status': 'incomplete'}]}
+        clean = {'verdict': 'clean', 'findings': []}
+        short = [0, 104, 104, 384]
+        self.path.write_text(kernel('gdn_prefill'))
+        # What the short lengths give with random data; then the check's result and the lengths of its last run.
+        for first, kind, on_short in ((race, 'checker_findings', True), (stopped, None, False),
+                                      (RuntimeError('refused'), None, False)):
+            ran = []
+
+            def racecheck(func, inputs):
+                lengths = inputs['CU_SEQLENS'].tolist()
+                data = any(array.any() for name, array in inputs.items() if name != 'CU_SEQLENS')
+                ran.append(lengths)
+                found = first if data and lengths == short else clean
+                if isinstance(found, Exception):
+                    raise found
+                return mock.Mock(to_dict=lambda: dict(found))
+            with (self.subTest(str(first)), mock.patch.dict(os.environ, {'TIRX_TASK': 'gdn_prefill'}),
+                  mock.patch.object(harness_check, 'data_independent', lambda func, given: (False, 'data')),
+                  mock.patch.object(tirx_harness, 'racecheck', racecheck)):
+                result = harness_check.check(self.path, 'racecheck')
+                self.assertEqual((result.get('failure_kind'), ran[-1] == short), (kind, on_short), result)
+                self.assertEqual('CU_SEQLENS = [0, 104, 104, 384]' in result['report']['inputs'], on_short)
+
+    def test_a_kernel_there_is_no_data_for_has_no_verdict(self):
+        with (mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}),
+              mock.patch.object(harness_check, 'data_independent', lambda func, given: (False, 'data')),
+              mock.patch.object(harness_check, 'data_inputs', lambda *_: ({}, None))):
+            self.path.write_text(KERNEL.replace('STEP', 'pass'))
+            result = harness_check.check(self.path, 'racecheck')
+        self.assertEqual(result['failure_kind'], 'checker_unsupported', result)
+        self.assertIn('no other data', result['error'])
 
     def test_an_independent_kernel_is_checked_as_before(self):
         with mock.patch.dict(os.environ, {'TIRX_TASK': 'gemm'}):
