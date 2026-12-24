@@ -307,6 +307,15 @@ at most 0.33 of the tolerance. Four one-line changes of it (offsets ignored, no 
 first key per 128 rows) fail NumSim with 18-48% of the output wrong. Production gate on fs-mbz-cpu-003, 4 CPUs of a
 busy node, one run (5493622): 271 s.
 
+Its two starting kernels, written for the task, are start-kernels/kernels/03325cde….py (rung slow) and bbe72a43….py
+(median). start-kernels/variants.json takes a variant only of an active task with a measured latency, so they are
+registered (`gqa_varlen_prefill__start_slow_03325cde`, `gqa_varlen_prefill__start_median_bbe72a43`) and get their
+dataset rows once the task is active and the judge has timed them. On ruihang/check-control-inputs both are clean
+under both checks with the real offsets, and NumSim passes all 11 cases with at most 0.33 of the tolerance.
+Race check alone with 4 CPUs on fs-mbz-gpu-642, checkers already built: slow 49, 50 and 58 s, median 50 and
+57 s, the control 82 and 84 s. Production gate of the slow one: 102 s on fs-mbz-cpu-003, 111 s on fs-mbz-gpu-045,
+where the control took 139 s. The median one has not been through the production gate, and neither has been timed.
+
 MLA decode (`mla_decode`, `mla_decode_bf16_b200_16_128_512_64_p64_v1`, December 23, `cpu_only`): one token for
 16 sequences, 128 heads, over a paged latent cache (576 pages of 64 positions, 512 content and 64 positional
 channels, BF16) with an int32 page table and lengths 256..4096. The buffers and the scale 1/sqrt(128 + 64) are
