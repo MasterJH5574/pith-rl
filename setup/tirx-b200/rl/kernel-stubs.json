@@ -126,6 +126,16 @@
                      ["CKV", [576, 64, 512], "bfloat16"], ["KPE", [576, 64, 64], "bfloat16"],
                      ["PAGE_TABLE", [16, 64], "int32"], ["KV_LEN", [16], "int32"],
                      ["O", [16, 128, 512], "bfloat16"]]
+    },
+    "moe_routing": {
+      "task_id": "moe_routing_fp32_b200_32768_256_g8_4_k8_v1",
+      "parameters": [["LOGITS", [32768, 256], "float32"], ["BIAS", [256], "float32"],
+                     ["OUT", [32768, 2, 8], "int32"]]
+    },
+    "top_k_top_p": {
+      "task_id": "top_k_top_p_fp32_b200_64_32000_v1",
+      "parameters": [["PROBS", [64, 32000], "float32"], ["TOP_K", [64], "int32"], ["TOP_P", [64], "float32"],
+                     ["U", [64], "float32"], ["OUT", [64, 2], "int32"]]
     }
   }
 }

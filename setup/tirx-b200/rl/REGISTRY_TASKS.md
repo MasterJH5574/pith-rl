@@ -303,9 +303,8 @@ Control: gqa_causal_prefill's with a first key per row, 512 CTAs. No library ker
 two are close: tirx_kernels/attention/flash_attention2.py has this contract in FP16 (causal ragged prefill with
 query and key offsets, mma.sync), and the FlashAttention-4 port handles
 equal-length causal prefill. A pass may therefore measure porting; see what an episode opened.
-CU_SEQLENS steers the control's masks and, in other kernels, their loops. The sync and race checks see it as
-zeros until ruihang/check-control-inputs is merged; do not train on the task before that.
-On that branch the control is clean under both checks with the real offsets, and NumSim passes all 11 cases with
+CU_SEQLENS steers the control's masks and, in other kernels, their loops, so the sync and race checks run on the
+real offsets (public_case.control_inputs). The control is clean under both checks, and NumSim passes all 11 cases with
 at most 0.33 of the tolerance. Four one-line changes of it (offsets ignored, no first key, one key too many, one
 first key per 128 rows) fail NumSim with 18-48% of the output wrong. Production gate on fs-mbz-cpu-003, 4 CPUs of a
 busy node, one run (5493622): 271 s.
@@ -323,14 +322,39 @@ are listed in `MlaDecodeTests`.
 Control: one CTA per sequence and half of the output channels, tcgen05 with 32-key tiles.
 The library's MLA kernels (tirx_kernels/mla/mla_dsv4_multishape.py, ported/flashmla/) are sparse attention and
 stay visible.
-KV_LEN and PAGE_TABLE steer every loop. The sync and race checks see them as zeros until
-ruihang/check-control-inputs is merged, so they skip those loops; do not train on the task before that.
-On that branch the control is clean under both checks with the real lengths and pages, and NumSim passes all 9
+KV_LEN and PAGE_TABLE steer every loop, so the sync and race checks run on the real ones
+(public_case.control_inputs). The control is clean under both checks, and NumSim passes all 9
 cases with at most 0.18 of the tolerance. On zeros the checks report reads of the control's never-written
-accumulators (verdict review), so measure its gate time on that branch. Four changes of the control (the last
+accumulators (verdict review), so measure its gate time on the real ones. Four changes of the control (the last
 partial tile not masked, pages assumed consecutive, no positional channels, the scale 1/sqrt(576)) fail
 NumSim with 78-99% of the output wrong.
-Production gate with that branch on fs-mbz-cpu-003, 4 CPUs, one run (5494337): 143 s.
+Production gate on fs-mbz-cpu-003, 4 CPUs, one run (5494337): 143 s.
+
+MoE routing (`moe_routing`, `moe_routing_fp32_b200_32768_256_g8_4_k8_v1`, December 23, `cpu_only`): DeepSeek-V3's
+MoE gate, 32768 tokens x 256 experts, 4 of 8 groups by the sum of their two largest scores, then 8 experts, FP32
+sigmoid weights that sum to 2.5. Step 4 does not apply; step 5 remains. The 32 MiB of logits put the reference well
+above launch overhead. Ids and FP32 weight bits share one int32 output, since a kernel writes one buffer.
+- Ids are exact, so no case lets rounding decide: scores that settle a choice are exact ties or 2^-16 apart, and
+  tokens that break this are drawn again. Weights: 2^-16 relative. Torch FP32 uses at most 2.5% of it, the control
+  under NumSim 14% (`small_probabilities`; 3.5% elsewhere).
+- The control (one warp per token) passes NumSim on every case; six one-line changes of it are rejected.
+- The logits steer the kernel: a planted race that depends on the chosen ids is clean on a full launch of zero
+  inputs, and found on the public case. A full launch of the control on that case takes 129 s in racecheck and
+  112 s in synccheck with 4 CPUs (job 5491484); its production gate, on zeros, takes 28 s (job 5493350).
+- Oracle CPU per judge request: about 10 s with Torch on the CPU.
+
+Top-k and top-p sampling (`top_k_top_p`, `top_k_top_p_fp32_b200_64_32000_v1`, December 23, `cpu_only`): 64 rows of
+Llama 2's vocabulary with their own top-k, top-p and random number; the drawn token and the number of kept tokens.
+Step 4 does not apply; step 5 remains.
+- The semantics are vLLM's (top-k, then top-p over the renormalized rest), except that ties are kept, so that no
+  order among equal tokens matters. Both integers are exact: the oracle refuses inputs in which a mass comes within
+  2^-12 of its total of the bound it is compared with, and the cases move top-p or draw again when that happens.
+- The control (one CTA per row, three rounds of 1024-bin histograms) passes NumSim on every case; five one-line
+  changes of it are rejected.
+- The probabilities steer the kernel: a planted race that depends on the drawn token is clean on a full launch of
+  zero probabilities, and found on the public case. A full launch of the control on the public case takes 165 s in
+  racecheck (93 s on zeros, peak 1.5 GiB) and 90 s in synccheck, with 4 CPUs of a GPU node.
+- 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
 
 ## 1. Task specifications and promotion (CPU)
 

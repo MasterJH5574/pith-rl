@@ -1,0 +1,26 @@
+Implement mixture-of-experts routing with grouped expert choice on B200 (sm_100a),
+as DeepSeek-V3's MoE gate. There are 32768 tokens t and 256 experts e in 8 groups:
+group g holds the 32 experts 32g to 32g+31. LOGITS is contiguous FP32
+[32768,256] and BIAS is FP32 [256]. For each token, in FP32:
+  p[e] = sigmoid(LOGITS[t,e]) = 1 / (1 + exp(-LOGITS[t,e])),  s[e] = p[e] + BIAS[e]
+  a group's score is the sum of its two largest s; keep the 4 groups with the
+  largest scores
+  choose the 8 experts with the largest s among the experts of the kept groups
+  weight = 2.5 * p[e] / (sum of p over the 8 chosen experts), without the bias
+Between equal group scores the lower group comes first, and between equal s the
+lower expert. OUT is one contiguous int32 buffer [32768,2,8]: OUT[t,0,k] is the id
+of the k-th chosen expert in decreasing order of s, and OUT[t,1,k] holds the bits of
+that expert's FP32 weight. Preserve the inputs and write every output element.
+The logits and the bias are finite, with |LOGITS| <= 32 and |BIAS| <= 4; both change
+from call to call.
+The independent evaluator compares OUT with a float64 reference. The ids must be
+exact: in its inputs, two scores that decide a choice or an order are either an
+exact tie (the same logits and biases) or at least 2^-16 apart. A weight may be off
+by 2^-16 of its value. FP32 arithmetic and an approximate exp pass; rounding the
+probabilities or the scores to BF16 does not. Choose instructions freely.
+
+Write /workspace/kernel.py exporting moe_routing(LOGITS,BIAS,OUT) in one of the accepted forms described in
+/opt/tirx-docs/MOE_ROUTING.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

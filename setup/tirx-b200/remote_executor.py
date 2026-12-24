@@ -35,6 +35,8 @@ REGISTRY_ENTRIES = {'gemm_worker.py', 'gemm_1024_worker.py', 'gemm_2048_worker.p
                     'kda_prefill_worker.py', 'mxfp8_gemm_worker.py', 'nvfp4_gemm_worker.py',
                     'mla_decode_worker.py',
                     'gqa_varlen_prefill_worker.py',
+                    'top_k_top_p_worker.py',
+                    'moe_routing_worker.py',
                     'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
                     'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
                     'mxfp8_quantize_t512_d14336_worker.py'}
@@ -49,6 +51,8 @@ REGISTRY_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py
                   'kda_prefill_reference.py', 'block_scaled_gemm.py', 'mxfp8_gemm_reference.py', 'nvfp4_gemm_reference.py',
                   'mla_decode_reference.py',
                   'gqa_varlen_prefill_reference.py',
+                  'top_k_top_p_reference.py',
+                  'moe_routing_reference.py',
                   'gemm_mlp_m128_n14336_k4096_reference.py', 'gemv_decode_m16_n4096_k14336_reference.py',
                   'silu_and_mul_t512_d14336_reference.py', 'add_rmsnorm_t768_d7168_reference.py',
                   'mxfp8_quantize_t512_d14336_reference.py'}

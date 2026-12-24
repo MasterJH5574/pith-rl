@@ -831,6 +831,16 @@
       "worker": "gqa_varlen_prefill_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gqa_varlen_prefill (control rl/controls/gqa_varlen_prefill.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "top_k_top_p_fp32_b200_64_32000_v1": {
+      "worker": "top_k_top_p_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh top_k_top_p (control rl/controls/top_k_top_p.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "moe_routing_fp32_b200_32768_256_g8_4_k8_v1": {
+      "worker": "moe_routing_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh moe_routing (control rl/controls/moe_routing.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }
