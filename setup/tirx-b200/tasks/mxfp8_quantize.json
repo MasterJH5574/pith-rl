@@ -21,7 +21,7 @@
   "oracle": {
     "module": "mxfp8_reference.py",
     "cases": ["random_1", "random_0.001", "random_1000", "block_magnitudes", "amax_at_e4m3_max", "amax_power_of_two_negative", "rounding_ties", "sparse_blocks", "bf16_extremes", "tiny_and_subnormal"],
-    "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading"
+    "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, each subnormal input and product read as-is or as zero"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "mxfp8_reference.py", "mxfp8_quantize_t512_d14336_reference.py"],
   "default_shape": "t2048_d4096",
@@ -63,7 +63,7 @@
           "bf16_extremes",
           "tiny_and_subnormal"
         ],
-        "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading"
+        "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, each subnormal input and product read as-is or as zero"
       },
       "cpu_gate": {
         "checks": [
