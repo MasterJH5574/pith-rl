@@ -133,7 +133,8 @@ class OracleContract:
             if self.CALIBRATED:
                 self.assertEqual(task_registry.require_runnable(self.TASK, self.SHAPE).task_id, self.shape.task_id)
                 return
-            with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
+            with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)') if self.ACTIVE else (
+                    self.assertRaisesRegex(ValueError, 'cpu_only')):
                 task_registry.require_runnable(self.TASK, self.SHAPE)
             return
         if self.ACTIVE:
@@ -2486,6 +2487,10 @@ class Mxfp8T512D14336Tests(Mxfp8Tests):
 class Nvfp4T512D14336Tests(Nvfp4Tests):
     SHAPE = 't512_d14336'
     CALIBRATED = True
+
+
+class GemmBf16Nvfp4M128N18432K7168Tests(GemmBf16Nvfp4Tests):
+    SHAPE = 'm128_n18432_k7168'
 
 
 class ShapeOracleCopyTests(unittest.TestCase):

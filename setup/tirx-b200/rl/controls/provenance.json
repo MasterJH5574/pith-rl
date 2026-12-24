@@ -183,5 +183,10 @@
     "sha256": "2eddf9e7c4390c215e7c4c4ab85f36849f2075c014c233a241f08f79847ec49b",
     "source": "Written for the task in TIRx-lite: three rounds of radix histograms find the K-th largest score of a row (as rl/controls/top_k_top_p.py; the radix selection of tirx_kernels 0.1.3 ported/flashinfer/topk/radix_topk_single_cta.py uses 8-bit digits), then two scans over 1024 threads place the chosen positions in order",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gemm_bf16_nvfp4_m128_n18432_k7168": {
+    "sha256": "3fe422af9e3fea49aca4e1f97eac22cafad6f8f64bdd0c9cf552bd18dc199c50",
+    "source": "rl/controls/gemm_bf16_nvfp4.py with 128x128 tiles",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

@@ -15,7 +15,7 @@
     "cases": ["random", "scaled_rows_and_zero_blocks", "saturated_operands", "e4m3_subnormal_scales", "cancellation", "independent_scales"],
     "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 4096)"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "compressed_weight_gemm.py", "gemm_bf16_nvfp4_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "compressed_weight_gemm.py", "gemm_bf16_nvfp4_reference.py", "gemm_bf16_nvfp4_m128_n18432_k7168_reference.py"],
   "default_shape": "m2048_n4096_k4096",
   "shapes": {
     "m2048_n4096_k4096": {
@@ -25,6 +25,28 @@
       "reference": "gemm_bf16_nvfp4_reference.py",
       "generated_files": {"gemm_bf16_nvfp4_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_bf16_nvfp4_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "m128_n18432_k7168": {
+      "task_id": "gemm_bf16_nvfp4_b200_128_18432_7168_v1",
+      "prompt_fields": {},
+      "worker": "gemm_bf16_nvfp4_m128_n18432_k7168_worker.py",
+      "reference": "gemm_bf16_nvfp4_m128_n18432_k7168_reference.py",
+      "generated_files": {
+        "gemm_bf16_nvfp4_m128_n18432_k7168_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_bf16_nvfp4_m128_n18432_k7168_reference')))\n"
+      },
+      "artifacts": ["prepare.json", "candidate.so"],
+      "summary": "GEMM with NVFP4 weights at DeepSeek-V3's dense MLP up projection: BF16 A [128, 7168] times packed E2M1 B [18432, 7168] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [128, 18432].",
+      "prompt": "gemm-bf16-nvfp4-m128-n18432-k7168.txt",
+      "docs": "GEMM_BF16_NVFP4_M128_N18432_K7168.md",
+      "oracle": {
+        "module": "gemm_bf16_nvfp4_m128_n18432_k7168_reference.py",
+        "cases": ["random", "scaled_rows_and_zero_blocks", "saturated_operands", "e4m3_subnormal_scales", "cancellation", "independent_scales"],
+        "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| (u = 2^-24, K = 7168)"
+      },
+      "cpu_gate": {
+        "checks": ["synccheck", "racecheck"],
+        "numsim": "gemm_bf16_nvfp4_m128_n18432_k7168_reference.numsim_case (mixed), assessed by gemm_bf16_nvfp4_m128_n18432_k7168_reference.assess"
+      }
     }
   },
   "banned_paths": []

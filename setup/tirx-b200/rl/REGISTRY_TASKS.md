@@ -428,6 +428,10 @@ FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
   synccheck and racecheck; three one-line changes of it (the scale of the stage's first block, swapped nibbles, the
   global scale multiplied) fail the visible case.
 
+Its second shape, `m128_n18432_k7168` (for evaluation), is DeepSeek-V3's dense MLP up projection on 128 decode tokens: 132
+million weights, 74 MB with their scales, each decoded for 128 rows. In the default shape 2048 rows share each decoded
+weight. The control has 144 tiles of 128x128.
+
 GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_1024_8192_5120_v1`, December 24, `cpu_only`, for evaluation:
 `training_hold` keeps it out of `tasks.jsonl`): `gemm_bf16_nvfp4` with E4M3 codes and one FP32 scale for the whole matrix,
 to see whether its skill carries over. The shape is a query projection of Cosmos3-Super, which FlashInfer's `mm_bf16_fp8`

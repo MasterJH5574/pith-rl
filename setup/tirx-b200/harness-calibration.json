@@ -1284,6 +1284,11 @@
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_nvfp4 (control rl/controls/gemm_bf16_nvfp4.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     },
+    "gemm_bf16_nvfp4_b200_128_18432_7168_v1": {
+      "worker": "gemm_bf16_nvfp4_m128_n18432_k7168_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh gemm_bf16_nvfp4 --shape m128_n18432_k7168 (control rl/controls/gemm_bf16_nvfp4_m128_n18432_k7168.py), then record it with rl/record_calibration.py"
+    },
     "gemm_bf16_fp8_b200_1024_8192_5120_v1": {
       "worker": "gemm_bf16_fp8_worker.py",
       "reference_ms": null,
