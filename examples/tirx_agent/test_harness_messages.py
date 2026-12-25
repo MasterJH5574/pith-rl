@@ -1513,6 +1513,23 @@ class ExplainedContractTests(HarnessTool):
     FACTORY = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    def kernel(X, Q):\n        Q[0] = X[0]\n'
                '    return txl.kernel()(kernel)\n\n\nmxfp8_quantize = make()\n')
     PARAMETERS = 'X: txl.Tensor((2048, 4096), "bfloat16"), Q: txl.Tensor((8650752,), "uint8")'
+    LINES = {  # a line in the kernel that breaks the rule
+        'import': 'import os',
+        'private_name': '__w = v',
+        'private_attribute': 'w = v._data',
+        'import_assignment': 'txl.max = v',
+        'input_write': 'X[0, 0] = v',
+        'denied_name': 'w = T.Call',
+        'denied_tensor_map': 'txl.call_packed("runtime.cuTensorMapEncodeTiled", v)',
+        'denied_host_route': 'w = txl.ring.os',
+        'denied_builtin': 'w = eval',
+        'denied_ptx_getattr': 'w = getattr(txl.ptx, "add")',
+        'denied_introspection': 'w = v.gi_frame',
+        'denied_parser_name': 'w = T.macro(lambda: 0)\n    @T.macro\n    def m():\n        return tvm',
+        'denied_exception': 'raise SystemExit',
+        'denied_class_pattern': 'match v:\n        case int():\n            pass',
+        'denied_launch_stream': 'f(stream=0)',
+        'denied_launch_options': 'txl.LaunchConfig(**v)'}
     BROKEN = {
         'source_size': GOOD + '#' * 100000,
         'all_names': '__all__ = 3\n' + GOOD,
@@ -1531,23 +1548,7 @@ class ExplainedContractTests(HarnessTool):
         'factory_private_attribute': FACTORY.replace('X[0]', 'X._data'),
         'tensor_map_call': FACTORY.replace('X[0]', 'txl.call_packed'),
         'tensor_map_only': FACTORY.replace('X[0]', 'txl.call_packed("other", X)'),
-        **{rule: GOOD.replace(BODY, f'    {line}\n' + BODY) for rule, line in {
-            'import': 'import os',
-            'private_name': '__w = v',
-            'private_attribute': 'w = v._data',
-            'import_assignment': 'txl.max = v',
-            'input_write': 'X[0, 0] = v',
-            'denied_name': 'w = T.Call',
-            'denied_tensor_map': 'txl.call_packed("runtime.cuTensorMapEncodeTiled", v)',
-            'denied_host_route': 'w = txl.ring.os',
-            'denied_builtin': 'w = eval',
-            'denied_ptx_getattr': 'w = getattr(txl.ptx, "add")',
-            'denied_introspection': 'w = v.gi_frame',
-            'denied_parser_name': 'w = T.macro(lambda: 0)\n    @T.macro\n    def m():\n        return tvm',
-            'denied_exception': 'raise SystemExit',
-            'denied_class_pattern': 'match v:\n        case int():\n            pass',
-            'denied_launch_stream': 'f(stream=0)',
-            'denied_launch_options': 'txl.LaunchConfig(**v)'}.items()}}
+        **{rule: GOOD.replace(BODY, f'    {line}\n' + BODY) for rule, line in LINES.items()}}
 
     def test_every_rule_has_a_row_and_every_row_a_rule(self):
         """The rules that the sources record, the rows of the table and the kernels above are the same, and each row's
@@ -1574,6 +1575,26 @@ class ExplainedContractTests(HarnessTool):
                     text = tool.explain_violations(source, 'mxfp8_quantize', ('X', 'Q'), [violation])
                     self.assertEqual(text.startswith(f'line {violation.line}: `'), violation.node is not None)
                     self.assertNotRegex(text, r'\{(?!op\})')
+
+    def test_the_factory_form_refuses_each_line_too(self):
+        """Each line above, in the kernel of a factory file, breaks the same rule or the factory form's own."""
+        own = {'import': 'factory_import', 'private_attribute': 'factory_private_attribute'}
+        with self.tool() as tool:
+            import exploration_contract
+            for rule, line in self.LINES.items():
+                source = self.FACTORY.replace('        Q[0]', '        ' + line.replace('\n', '\n    ') + '\n        Q[0]')
+                with self.subTest(rule=rule):
+                    # The one call that only this form accepts, and a write that here the task's own check of the
+                    # inputs finds.
+                    if rule in ('denied_tensor_map', 'input_write'):
+                        tool.validate(source, entry='mxfp8_quantize', parameters=('X', 'Q'))
+                        continue
+                    with self.assertRaises(exploration_contract.ContractViolations) as caught:
+                        tool.validate(source, entry='mxfp8_quantize', parameters=('X', 'Q'))
+                    self.assertIn(own.get(rule, rule), [v.rule for v in caught.exception.violations])
+            with self.assertRaises(exploration_contract.ContractViolations) as caught:
+                tool.validate(self.FACTORY + '#' * 100000, entry='mxfp8_quantize', parameters=('X', 'Q'))
+            self.assertEqual([v.rule for v in caught.exception.violations], ['source_size'])
 
     def test_library_paths_pass_and_a_host_route_is_named(self):
         with self.tool() as tool:

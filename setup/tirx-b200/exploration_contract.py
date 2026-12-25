@@ -146,8 +146,8 @@ RULES = {
     # Imports and names.
     'import': Rule('Imports must be module-level and allowlisted',
                    'this import is not allowed: imports must be at module level and one of: {imports}.{spellings}'),
-    'factory_import': Rule('Factory imports must be module-level and allowlisted', 'this import is not allowed. The only '
-                           'allowed imports are: {imports}.{spellings} ' + FACTORY_FORM),
+    'factory_import': Rule('Factory imports must be module-level and allowlisted', 'this import is not allowed: imports '
+                           'must be at module level and one of: {imports}.{spellings} ' + FACTORY_FORM),
     'private_name': Rule('Private names are unsupported', 'names starting with __ (here {name}) are not allowed: they '
                                                           "reach the module's __builtins__ and the like."),
     'private_attribute': Rule('Unsupported attribute: {name}', PRIVATE_ATTRIBUTE),
