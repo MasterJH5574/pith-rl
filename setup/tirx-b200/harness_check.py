@@ -1984,8 +1984,8 @@ def explain_contract(source, entry, parameters, message, line=None):
                      and (n not in tree.body or ast.unparse(n) not in IMPORTS))
         return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.'
                            + script_names(tree, node))
-    if message.startswith('Use @T.function or @txl.kernel') and fn:
-        return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
+    if message.startswith('Use @txl.kernel()') and fn:
+        return at(fn, f'{entry} must be decorated with @txl.kernel() and nothing else.')
     match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
     if match and match.group(1) in DENIED:
         kind, name = match.groups()

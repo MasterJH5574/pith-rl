@@ -604,7 +604,7 @@
  "kcoral_evaluator": {
   "gemm/1024": {
    "hashes": {
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "exploration_contract.py": "e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
     "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
     "gemm_1024_worker.py": "f6940a6e7551a07c48917dc1dbb50d5655a4e32b8cd99abcb777d3cfdbe5f335",
@@ -643,7 +643,7 @@
   },
   "gemm/128": {
    "hashes": {
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "exploration_contract.py": "e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
     "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
     "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
@@ -682,7 +682,7 @@
   },
   "gemm/2048": {
    "hashes": {
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "exploration_contract.py": "e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
     "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
     "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
@@ -777,7 +777,7 @@
  "trusted_files": {
   "gemm/1024": {
    "files": {
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "exploration_contract.py": "e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
     "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
     "gemm_1024_worker.py": "f6940a6e7551a07c48917dc1dbb50d5655a4e32b8cd99abcb777d3cfdbe5f335",
@@ -812,7 +812,7 @@
   },
   "gemm/128": {
    "files": {
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "exploration_contract.py": "e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
     "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
     "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
@@ -847,7 +847,7 @@
   },
   "gemm/2048": {
    "files": {
-    "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
+    "exploration_contract.py": "e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b",
     "factory_contract.py": "df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392",
     "gemm_1024_reference.py": "cf8f75839840e936eb8fec63a5ed7a9221a31f053ba625b405508f18e95ed120",
     "gemm_2048_reference.py": "e23d4de40d87e51c31f4deb74b201c0eb6ef65f7c65f6fd28f8594ac8421ce69",
