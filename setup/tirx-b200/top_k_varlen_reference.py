@@ -141,10 +141,11 @@ def cases(seed):
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
     mistakes (examples/tirx_agent, assert_rejected). Every kind of row at random lengths and at the lengths around 0,
-    K and S."""
+    K and S. The last row is full: a read past it leaves the buffer."""
     rng = np.random.default_rng(0)
     lengths = np.array(_lengths(rng))
     lengths[::4] = rng.permutation(EDGES)
+    lengths[-1] = S
     return 'mixed', _case(rng, lengths, list(KINDS))
 
 
