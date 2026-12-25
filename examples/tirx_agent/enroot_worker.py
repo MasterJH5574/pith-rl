@@ -158,7 +158,8 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'check_record.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
-                    'checker_compat.py', 'public_case.py', 'load_check.py', 'endless_iteration.py', 'tirx-exec.py'}
+                    'checker_compat.py', 'public_case.py', 'load_check.py', 'endless_iteration.py', 'tirx-exec.py',
+                    'tirx-command-end.sh'}
 
 
 # Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
@@ -474,6 +475,50 @@ def gate_files(pins, root=SPEC_ROOT):
 
 # On PYTHONPATH in the model's commands only: run_tool.py seeds a sitecustomize.py there (endless_iteration.py).
 COMMAND_PYTHON = '/workspace/.tirx/python'
+# Read by a command's shell when it starts (BASH_ENV). That shell is process 1 of the sandbox, so every process still
+# running when it ends is killed; its EXIT trap counts them, after a moment for those that are ending (the tee of
+# `> >(tee log)`), and writes the count to COMMAND_ENDED, a file of the worker's: the command may have redirected its
+# output. A command that replaces the shell (exec) or sets its own EXIT trap writes none. Built-in commands only, but for
+# the sleep. With an EXIT trap bash also handles the signals that end it, and one of them (`pkill -f X`, whose own
+# command line has the X) then ended the shell; without a handler the kernel keeps them from a process 1. So each is
+# trapped with a command that does nothing. The shell's children get these signals as they would without the trap; a
+# `wait` during which one arrives returns early. A child that a signal reaches before it has become its program would
+# still run the EXIT trap, hence BASHPID.
+COMMAND_END = '/opt/tirx-command-end.sh'
+COMMAND_ENDED = '/run/tirx-command-ended'
+COMMAND_END_SOURCE = r"""unset BASH_ENV
+if [ $$ = 1 ]; then
+  tirx_running() {
+    local IFS=' ' stat path; tirx_count=0
+    for path in /proc/[0-9]*/stat; do
+      if [ "$path" != /proc/1/stat ] && read -r stat < "$path"; then
+        case ${stat##*) } in Z*|X*) ;; *) tirx_count=$((tirx_count + 1)) ;; esac
+      fi
+    done
+  } 2>/dev/null
+  tirx_end() {
+    shopt -u failglob nullglob; tirx_running
+    if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
+    if [ $tirx_count != 0 ]; then echo $tirx_count >| /run/tirx-command-ended; fi
+  } 2>/dev/null
+  trap '{ set +eufx; } 2>/dev/null; if [ $BASHPID = 1 ]; then tirx_end; fi' EXIT
+  trap : HUP INT USR1 USR2 PIPE ALRM TERM XCPU XFSZ VTALRM
+fi
+"""
+
+
+# A command's program and arguments but for the command. unshare ignores TERM and INT, and what it starts inherits that:
+# `kill PID` of a process that the command had started did nothing. They have their default effect again here.
+COMMAND_ARGV = ['/usr/bin/env', '--default-signal=TERM,INT', 'PYTHONPATH=' + COMMAND_PYTHON, 'BASH_ENV=' + COMMAND_END,
+                '/bin/bash', '-c']
+
+
+def take_ended(path):
+    """The count that the last command's shell wrote to `path` (COMMAND_ENDED), or None; the file is emptied for the next."""
+    with open(path, 'r+b') as file:
+        text = file.read(16)
+        file.truncate(0)
+    return int(text) if re.fullmatch(rb'[1-9][0-9]{0,3}\n', text) else None
 
 
 def sandbox_environment(task, cpus):
@@ -1064,7 +1109,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
                                 stderr=subprocess.PIPE, env=env)
         captured = {'stdout': bytearray(), 'stderr': bytearray()}
         totals = {'stdout': 0, 'stderr': 0}
-        deadline = time.monotonic() + timeout
+        begun = time.monotonic()
+        deadline = begun + timeout
         timed_out = False
         watch = CpuLimitWatch(proc.pid, cpu_limit) if cpu_limit else None
         try:
@@ -1097,6 +1143,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
+            ended = time.monotonic()
             proc.stdout.close()
             proc.stderr.close()
             if channel:
@@ -1107,7 +1154,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None,
             if not timed_out:
                 watch.sample(final=True)
             cpu_limit_kills = watch.kills
-        return {'exit_code': proc.returncode, 'timed_out': timed_out,
+        return {'exit_code': proc.returncode, 'timed_out': timed_out, 'wall_seconds': round(ended - begun, 1),
                 **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
                 **({} if channel is None else {'gpu_requests': channel.count,
                                                'gpu_paused_seconds': round(channel.paused, 3)}),
@@ -1293,6 +1340,11 @@ def main():
     specs.mkdir()
     subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=16m,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(specs)],
                    check=True)
+    # COMMAND_ENDED, which a command can write: in a mount of its own, so that it cannot fill the disk or the one above.
+    ended = state / 'ended'
+    ended.mkdir()
+    subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=64k,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(ended)], check=True)
+    (ended / 'count').touch()
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
     # The hardware threads the sandbox's processes may run on: its Slurm step's allotment, cut to --cpus.
     allotted_cpus = len(os.sched_getaffinity(0))
@@ -1323,6 +1375,7 @@ tmpfs /dev/shm tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=16m,mode=1777 0 -1
 tmpfs /tmp tmpfs x-create=dir,rw,nosuid,nodev,size={args.workspace_size},mode=1777 0 -1
 tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
 {state / 'loader'} /run/tirx-loader none x-create=dir,bind,ro,nosuid,nodev 0 -1
+{ended / 'count'} {COMMAND_ENDED} none x-create=file,bind,rw,nosuid,nodev,noexec 0 -1
 {workspace} /workspace none x-create=dir,bind,rw,nosuid,nodev 0 -1
 """.lstrip() + (start_copy(args.start_kernel, workspace, specs) if args.start_kernel else ''))
     rc = state / 'rc'
@@ -1345,7 +1398,10 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     image_opt = state / 'image-opt'
     image_opt.mkdir()
     subprocess.run(['mount', '--bind', str(rootfs / OPT.lstrip('/')), str(image_opt)], check=True)
-    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files, {'tirx-exec.py': entry}, masks)
+    command_end = state / 'command-end.sh'
+    command_end.write_text(COMMAND_END_SOURCE)
+    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files,
+                                       {'tirx-exec.py': entry, Path(COMMAND_END).name: command_end}, masks)
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
@@ -1376,7 +1432,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, '/bin/bash', '-c', request['command']], 16000
+                argv, limit = [*COMMAND_ARGV, request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
@@ -1402,6 +1458,9 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                              env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
                              gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None)
             result['cpu_time_limit'] = cpu_seconds
+            running = take_ended(ended / 'count')
+            if method == 'run' and running and not result['timed_out']:
+                result['ended_processes'] = running
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()
             result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),
@@ -1425,6 +1484,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     finally:
         subprocess.run(['umount', str(workspace)], check=True)
         subprocess.run(['umount', str(specs)], check=True)
+        subprocess.run(['umount', str(ended)], check=True)
         subprocess.run(['umount', str(image_opt)], check=True)
 
 

@@ -309,6 +309,11 @@ class EnrootEnvironment:
             if result.get('truncated') and isinstance(result.get('stdout_bytes'), int):
                 self.last_run.update(output_bytes=result['stdout_bytes'] + result.get('stderr_bytes', 0),
                                      output_limit_bytes=result.get('stdout_limit'))
+            if isinstance(result.get('wall_seconds'), (int, float)):
+                self.last_run['wall_seconds'] = result['wall_seconds']
+            # The processes that were still running when the command ended (enroot_worker.COMMAND_END).
+            if isinstance(result.get('ended_processes'), int):
+                self.last_run['ended_processes'] = result['ended_processes']
         output = result['stdout'].decode(errors='replace') + result['stderr']
         if self.log_dir:
             stem = self.log_dir / f'command-{self.command_count:03d}'

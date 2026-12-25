@@ -75,6 +75,9 @@ def main():
             raise RuntimeError('Cannot load seccomp policy')
     finally:
         lib.seccomp_release(context)
+    # A process group signal reaches the group's processes in every namespace: in the worker's group, `kill 0` in a
+    # command ended the worker. The worker itself stops a command by its first process (enroot_worker.execute).
+    os.setsid()
     os.chdir('/workspace')
     os.execvpe(program[0], program, os.environ)
 

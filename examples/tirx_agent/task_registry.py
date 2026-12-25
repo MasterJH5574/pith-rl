@@ -79,7 +79,7 @@ SANDBOX_FIELDS = {'image', 'tirx_task', 'docs'}
 # and gate files). The Enroot worker applies its own check against the files it mounts.
 MASK_PATH_CHARACTERS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.+')
 SITE_PACKAGES = '/opt/venv/lib/python3.12/site-packages'
-MASK_PROTECTED = ('/opt/tirx-exec.py', '/opt/tirx-tasks', '/opt/venv/bin', '/opt/cargo', '/opt/rustup',
+MASK_PROTECTED = ('/opt/tirx-exec.py', '/opt/tirx-command-end.sh', '/opt/tirx-tasks', '/opt/venv/bin', '/opt/cargo', '/opt/rustup',
                   '/opt/tirx-numsim-build', f'{SITE_PACKAGES}/tirx_kernels/__init__.py',
                   f'{SITE_PACKAGES}/tirx_kernels/tirx_lite', f'{SITE_PACKAGES}/tirx_harness',
                   f'{SITE_PACKAGES}/tvm_tirx', f'{SITE_PACKAGES}/tvm_ffi')

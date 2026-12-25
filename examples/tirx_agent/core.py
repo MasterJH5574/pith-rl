@@ -145,6 +145,14 @@ OUTPUT_CUT_UNSIZED = ("[... output cut: the command printed more than the sandbo
 MEMORY_LIMIT_NOTE = ("A process of this command was killed because the sandbox ran out of memory (its limit is "
                      "{limit}); the output shows only what it printed before then. Only this command and the files "
                      "under /workspace use this memory; the same command will need as much again.")
+# Processes that a command left in the background (enroot_worker.COMMAND_END): an episode started a check with `&` and
+# slept in later commands to wait for it.
+ENDED_ONE_NOTE = '1 process of this command was still running when it ended, and was ended with it.'
+ENDED_NOTE = '{count} processes of this command were still running when it ended, and were ended with it.'
+# Of a command that printed nothing: `timeout 900 python probe.py | tail` was stopped before it printed, and its exit code
+# 0 was tail's. Said from SILENT_SECONDS on, so not of every cp or `cat > file`.
+SILENT_NOTE = 'The command ran for {seconds:.0f} s and printed nothing.'
+SILENT_SECONDS = 10
 # A run_command call with other parameters (run_command_arguments): the command runs without them.
 IGNORED_PARAMETERS = 'run_command takes only `command`; {names} ignored.'
 # Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard
@@ -1909,6 +1917,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # The step's OOM killer ended a process of this command (the worker's cgroup count),
                     # e.g. a check killed with no output; whatever the exit status, as a pipe hides it.
                     notes.append(MEMORY_LIMIT_NOTE.format(limit=memory_size(used['memory_limit_bytes'])))
+                if isinstance(used.get('ended_processes'), int) and used['ended_processes'] > 0:
+                    count = used['ended_processes']
+                    notes.append(ENDED_ONE_NOTE if count == 1 else ENDED_NOTE.format(count=count))
+                if (not observation.get('timed_out') and not str(observation.get('output') or '').strip()
+                        and isinstance(used.get('wall_seconds'), (int, float)) and used['wall_seconds'] >= SILENT_SECONDS):
+                    notes.append(SILENT_NOTE.format(seconds=used['wall_seconds']))
                 if notes:
                     observation = {**observation, "note": ' '.join(notes)}
                 if observation.get('truncated') and isinstance(observation.get('output'), str):

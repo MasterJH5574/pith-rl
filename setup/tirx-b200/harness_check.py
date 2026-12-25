@@ -2467,10 +2467,10 @@ def dump_report(func):
     from tirx_harness.dump_kernel import dump_module
     executable = compile_kernel(func)
     dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
-    for name in ('cuda', 'ptx'):
-        Path('/workspace/kernel.' + name).write_text(str(getattr(dump, name)))
-    return {'ok': dump.ok, 'errors': dump.errors,
-            'cuda': '/workspace/kernel.cuda', 'ptx': '/workspace/kernel.ptx',
+    files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
+    for suffix, name in files.items():
+        Path(name).write_text(str(getattr(dump, suffix)))
+    return {'ok': dump.ok, 'errors': dump.errors, **files,
             'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
 
 
@@ -3028,6 +3028,12 @@ def one_shape(result, whole=None):
             'report': report}
 
 
+def arguments(argv=None):
+    """The command's options, with --entry before or after the file: Python 3.12.3 of the image refuses
+    `dump --entry NAME FILE` in parse_args, which gives the optional file its default before it reads --entry."""
+    return parser().parse_intermixed_args(argv)
+
+
 def parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
@@ -3075,14 +3081,20 @@ def mark_outdated(path, mode, workspace):
 CHECKED_AT = '%Y-%m-%d %H:%M:%S'
 
 # An MXFP8 episode read for 17 turns the kernel.cuda of an earlier source, which a dump that failed to compile had left.
-DUMP_FILES = ('kernel.cuda', 'kernel.ptx')
 DUMP_REMOVED = '{files} of an earlier dump: removed when this one started. This dump wrote none.'
 
 
+def dump_files():
+    """The names of the files that a dump writes, after the checked file: a dump of test.py leaves the submission's
+    kernel.cuda and kernel.ptx alone (five moe_routing episodes had theirs replaced)."""
+    stem = Path(KERNEL_FILE).stem
+    return stem + '.cuda', stem + '.ptx'
+
+
 def remove_dump(workspace):
-    """Remove the files an earlier dump wrote, so that they never stand for a source that did not compile; their names."""
+    """Remove the files an earlier dump of the same file wrote, so that they never stand for a source that did not compile; their names."""
     removed = []
-    for name in DUMP_FILES:
+    for name in dump_files():
         try:
             (workspace / name).unlink()
             removed.append(name)
@@ -3100,7 +3112,7 @@ def note_removed(result, removed, workspace):
 
 
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
-    options = parser().parse_args(argv)
+    options = arguments(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
     global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH
@@ -3206,7 +3218,7 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     """Print and save the result of a check whose process was killed or stopped: what ended it, in which step, and
     the finished steps' results, which the running check kept in its report file (Progress)."""
     import resource
-    options = parser().parse_args(argv)
+    options = arguments(argv)
     path = workspace / (options.mode + '-report.json')
     try:
         kept = json.loads(path.read_text()) if path.stat().st_mtime >= end['begun'] - 1 else {}
