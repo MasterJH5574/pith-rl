@@ -421,6 +421,55 @@ Training on it needs the checks to run on its integer inputs (public_case.contro
   integers steer it: with the public ones, a full launch takes 16 s in racecheck and 88 s in synccheck, compilation
   included, with 4 CPUs of a GPU node, and tokens written to one page are found as a race.
 
+Causal convolution with a history state and SiLU (`causal_conv_silu`, `causal_conv_silu_bf16_b200_32_16384_4096_w4_v1`,
+active December 24): a Mamba layer's per-channel convolution of width 4 over 16384 packed BF16 tokens of 4096 channels in 32
+sequences, as FlashInfer's `causal_conv1d_fn`, fused with SiLU. Step 4 does not apply. FlashInfer 0.6.18 and
+tirx_kernels have no such kernel. flash-linear-attention 0.6.0 has one: its kernel alone, without the new states, took
+113 us (Gluon) and 149 us (Triton) on the judge on December 24, against 72 us of the control.
+- A sequence continues from three history rows, and the new ones go to the end of OUT, since a kernel writes one buffer.
+  Of a sequence with fewer than three tokens the state keeps old rows. State and padding are compared bit for bit.
+- Tolerance: one BF16 rounding plus 2^-18 of the summed magnitudes. 30 wrong kernels fail the visible case.
+- Shape `n2048_t4096_c5376_w4`, for evaluation: 2048 sequences of 0 to 4 tokens, 5376 channels. Its control is clean
+  (synccheck 32 s, racecheck 30 s). Not calibrated yet: the shared disk was full before the ninth of its requests ended.
+- Calibration (step 5501454.949): nine correct requests, median 72.1 us (72.0 to 72.2), PyTorch 414 us (414 to 419), and
+  the wrong kernel was rejected on the GPU.
+- 16384 tokens: X and OUT are 268 MB, 34 us at 8 TB/s, so a kernel at that bound stays above 20 us.
+- Only OFFSETS steers the control (16 rows per CTA, the next 4 loaded ahead). With the public ones, synccheck takes 22 s
+  and racecheck 24 s with 8 CPUs of a GPU node. It passes NumSim on every case.
+
+Attention-residual mixing (`attention_residual`, `attention_residual_bf16_b200_1024_8_7168_v1`, active December 25): Kimi K3's
+AttnRes as in FlashInfer main's `kimi_k3_attn_res`, with the residual increment and the output norm. 1024 tokens of 7168
+BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and tirx_kernels have no such kernel.
+- The new residual and the mix share OUT, since a kernel writes one buffer. The residual is compared bit for bit, and
+  its rounded value is the ninth candidate.
+- Tolerance of the mix: one BF16 rounding plus 2^-19 of a forward error bound. Seven correct FP32 kernels (order of the
+  sums, rsqrt or division, softmax at once or block by block) use at most 14% of the 2^-19 part. A softmax that does not
+  subtract the largest score, a forgotten epsilon and a residual that is not rounded are among the 25 kernels that fail
+  the visible case.
+- Shape `m2048_k2_h7168`, for evaluation: 2048 tokens and 2 earlier blocks. Its control is clean (synccheck 30 s,
+  racecheck 37 s) and passes every case.
+- Calibration, nine correct requests each. Main shape (step 5498018.3822): median 63.8 us (63.8 to 63.9), PyTorch 299 us
+  (296 to 353). `m2048_k2_h7168` (step 5498018.3858): median 38.3 us (38.0 to 38.3), PyTorch 176 us (162 to 211). The
+  wrong kernel of each, a softmax that does not subtract the largest score, was rejected on the GPU.
+- No input steers the control (one CTA per token). Synccheck takes 41 s and racecheck 51 s with 8 CPUs of a GPU node. It
+  passes NumSim on every case.
+- flash-linear-attention 0.6.0 has a kernel for the mix. Its Gluon version took 43.4 us on the judge on December 24
+  against 63.8 us of the control, but it is not a faster reference: it leaves out PREFIX + DELTA and the output of the new
+  residual, and wants every block as a tensor of its own (copying BLOCKS moves 235 MB, 29 us at 8 TB/s). It also calls
+  `async_copy_global_to_shared`, which Triton 3.9 no longer has; it was timed with `async_load` in its place. The
+  Triton version, with the same omissions, took 64.3 us.
+
+Video query, key and value projection (`video_qkv_projection`, `video_qkv_projection_bf16_b200_512_16_128_5376_v1`,
+cpu_only, for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16
+GEMM of 512 x 6144 x 5376 whose Q and K heads are normalized and rotated by a 3D position. Step 4 does not apply. The
+input norm, AdaLN and the packing for several GPUs are left out. FlashInfer 0.6.18 has no such kernel. Of tirx_kernels,
+the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and a rotation, but no norm and another output.
+- Tolerance: one BF16 rounding plus 2^-17 of a forward error bound. 43 wrong kernels fail the visible case.
+- POSITIONS steers addresses, so synccheck and racecheck run on the public ones. The control is
+  `gemm_2048`'s with another epilogue and 96 tiles of 128x256: synccheck takes 50 s and racecheck 84 s with 8 CPUs of a
+  GPU node. It passes NumSim on every case.
+- 512 tokens, below the 20 us rule (the compute bound is near 14 us): the CPU checks took 337 s at 768 and 462 s at 1024.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker

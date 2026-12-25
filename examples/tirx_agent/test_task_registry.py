@@ -316,7 +316,8 @@ class RegistryRefusalTests(unittest.TestCase):
                     ('gemv_decode', 'm16_n4096_k14336'), ('silu_and_mul', 't512_d14336'),
                     ('add_rmsnorm', 't768_d7168'), ('mxfp8_quantize', 't512_d14336'),
                     ('nvfp4_quantize', 't512_d14336'), ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'),
-                    ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512')]
+                    ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512'),
+                    ('causal_conv_silu', 'n2048_t4096_c5376_w4'), ('attention_residual', 'm2048_k2_h7168')]
         self.assertEqual(set(task_registry.shape_controls()), set(variants))
         shape_pins = task_registry.shape_file_pins()
         for name, label in variants:
@@ -387,7 +388,7 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_a_held_task_runs_but_is_in_no_training_rows(self):
         hold = task_registry.training_hold()
-        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm'})
+        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm', 'video_qkv_projection'})
         for path in [ROOT / 'setup/tirx-b200/rl/tasks.jsonl', *(ROOT / 'setup/tirx-b200/rl/data').glob('*/tasks.jsonl')]:
             with self.subTest(file=str(path)):
                 rows = [json.loads(line)['metadata']['task'] for line in path.read_text().splitlines()]
@@ -421,7 +422,8 @@ class RegistryRefusalTests(unittest.TestCase):
                           'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
                           'mxfp8_gemm', 'nvfp4_gemm', 'gqa_varlen_prefill', 'mla_decode', 'moe_routing',
-                          'top_k_top_p', 'grouped_mxfp8_gemm', 'rope_kv_append'])
+                          'top_k_top_p', 'grouped_mxfp8_gemm', 'rope_kv_append', 'causal_conv_silu',
+                          'attention_residual'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():
