@@ -17,15 +17,17 @@ def runtime(cpus=4, **more):
             'tasks': {t: {'rootfs': ROOTFS, 'source_image': IMAGE, 'node': socket.gethostname()} for t in tasks()}, **({'numsim_layer': LAYER} if LAYER else {}), **more}
 
 
-async def gate(source, task, size=None, name='gate', run=None):
+async def gate(source, task, size=None, name='gate', run=None, limit=None):
     """{checks, seconds, exit, late, error}: the CPU gate on the source, and the longer second attempt when the first reaches its limit, as in evaluate.
+    limit: seconds; one attempt with the second one's CPUs and this limit instead, for a kernel that is compared by its verdict although evaluate ends it at the time limit.
     RELEASE_GATE_GB is less than evaluate's 64 GB on a shared node: a check that passes with less passes there too."""
     from examples.tirx_agent import checked_evaluator as ce
     if os.environ.get('RELEASE_GATE_GB'): ce.CPU_GATE_MEMORY = os.environ['RELEASE_GATE_GB'] + 'g'
     logs = STATE / 'gates' / name; logs.mkdir(parents=True, exist_ok=True)
     row = {'late': False, 'seconds': 0}
     evaluator = ce.CheckedEvaluator(logs, IMAGE, 'http://127.0.0.1:1', task=task, execution_runtime=run or runtime(), **({'size': size} if size else {}))
-    for escalated in (False, True):
+    if limit: cpus = evaluator._gate_cpus(True); evaluator._gate_cpus = lambda escalated=False: cpus; evaluator.cpu_gate_seconds = limit
+    for escalated in (False,) if limit else (False, True):
         try: r = await evaluator._run_cpu_gate(source, logs / f'gate{"-again" if escalated else ""}', escalated=escalated)
         except Exception as error: return {**row, 'exit': None, 'checks': {}, 'error': f'{type(error).__name__}: {error}'[:900]}
         row['seconds'] = round(row['seconds'] + (r.gate_seconds or 0), 1)
