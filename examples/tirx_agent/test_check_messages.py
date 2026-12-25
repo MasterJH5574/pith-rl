@@ -209,12 +209,12 @@ class ProgressTests(unittest.TestCase):
     def test_a_killed_probe_leaves_its_finished_steps(self):
         for redirect in ('', '2>&1 | tail -n 5', '2>&1 | cat > /dev/null', '2>/dev/null'):
             with self.subTest(redirect):
-                out, err, report = self.run_tool('probe', 'racecheck', redirect)
+                out, err, report = self.run_tool('probe', 'synccheck', redirect)
                 self.assertEqual(out, '')
-                self.assertIn('probe: synccheck passed; running racecheck (3 of 4)\n', err)
+                self.assertIn('probe: racecheck passed; running synccheck (3 of 4)\n', err)
                 self.assertNotIn('{', err)
                 self.assertEqual((report['status'], report['running'], list(report['report']['steps'])),
-                                 ('unfinished', 'racecheck', ['dump', 'synccheck']))
+                                 ('unfinished', 'synccheck', ['dump', 'racecheck']))
                 self.assertEqual(report['report']['steps']['dump']['status'], 'passed')
 
     def test_a_killed_check_says_where_it_was(self):
@@ -230,7 +230,7 @@ class ProgressTests(unittest.TestCase):
             printed = json.loads(out)
             self.assertEqual(printed['status'], 'passed')
             self.assertEqual((report['status'], list(report['report']['steps'])),
-                             ('passed', ['dump', 'synccheck', 'racecheck', 'numsim']))
+                             ('passed', ['dump', 'racecheck', 'synccheck', 'numsim']))
             self.assertNotIn('running', report)
             self.assertEqual(len(re.findall('^probe: ', err, re.M)), 5)
             self.assertRegex(err, r'\nprobe finished: passed; result in /\S+/probe-report\.json\n$')
@@ -320,11 +320,11 @@ class StoppedCheckTests(unittest.TestCase):
         for shell, code in (('timeout 2 {tool}', 124), ('timeout 2 {tool} > {work}/o; r=$?; cat {work}/o; exit $r', 124),
                             ('{tool} & sleep 2; kill $!; wait $!', 143), ('timeout -s INT 2 {tool} 2>&1 | cat', 0)):
             with self.subTest(shell):
-                status, out, saved = self.command('probe', 'racecheck', 'time.sleep(50)', shell)
+                status, out, saved = self.command('probe', 'synccheck', 'time.sleep(50)', shell)
                 self.assertEqual(status, code)
-                printed = self.assert_stopped(out, saved, 'was stopped by SIG(TERM|INT)', ['dump', 'synccheck'])
-                self.assertIn('The steps before it finished (dump, synccheck)', printed['reason'])
-                self.assertRegex(self.err, r'\nprobe did not finish: it was stopped by SIG(TERM|INT).* while racecheck was '
+                printed = self.assert_stopped(out, saved, 'was stopped by SIG(TERM|INT)', ['dump', 'racecheck'], running='synccheck')
+                self.assertIn('The steps before it finished (dump, racecheck)', printed['reason'])
+                self.assertRegex(self.err, r'\nprobe did not finish: it was stopped by SIG(TERM|INT).* while synccheck was '
                                            r'running; result in /\S+/probe-report\.json\n')
         status, out, saved = self.command('racecheck', 'racecheck', 'time.sleep(50)', 'timeout 2 {tool}')
         printed = self.assert_stopped(out, saved, 'was stopped by SIGTERM', None)
@@ -358,9 +358,9 @@ class StoppedCheckTests(unittest.TestCase):
                                 'does when its memory runs out; the process had used up to 0\\.\\d GiB of memory'),
                                ('os.abort()', 134, 'ended with SIGABRT')):
             with self.subTest(end):
-                status, out, saved = self.command('probe', 'racecheck', end)
+                status, out, saved = self.command('probe', 'synccheck', end)
                 self.assertEqual(status, code)
-                self.assert_stopped(out, saved, how, ['dump', 'synccheck'])
+                self.assert_stopped(out, saved, how, ['dump', 'racecheck'], running='synccheck')
         status, out, saved = self.command('probe', 'dump', '[0 for _ in iter(int, 1)]', 'ulimit -t 2; {tool}; exit $?')
         self.assertEqual(status, 137)
         self.assert_stopped(out, saved, "was stopped at the sandbox's per-process CPU-time limit of 2 s", [], 'dump')

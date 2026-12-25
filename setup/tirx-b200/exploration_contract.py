@@ -9,6 +9,7 @@ complements process isolation and the checks of the compiled module (factory_con
 library_violations); it is not a Python security proof.
 """
 import ast
+from typing import NamedTuple
 
 # A module imported in the prepare step runs there (factory_contract.py:79): only the DSL libraries, math and
 # the annotations future (both used by knowledge-base kernels).
@@ -96,20 +97,136 @@ PARSED = frozenset({'T.function', 'T.macro', 'T.inline', 'txl.macro'})
 LAUNCH_STREAM = 'stream'
 
 
+class Rule(NamedTuple):
+    """The two texts of a rule: message is what str() of the exception says; text is the explanation the model reads,
+    after the line of the violation (harness_check.explain_violations)."""
+    message: str
+    text: str
+
+
+# The end of a text of the factory form, which was chosen because the file has no def of the entry.
+FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined: {functions}), so the file was '
+                'checked as a factory-form export ({entry} = make(...)).')
+PRIVATE_ATTRIBUTE = ('attribute .{name} is refused: attributes starting with _ are, except self._x in a method of a class '
+                     'defined in this file, unless the name is one under which a library keeps a module, such as '
+                     '_sys; rename this attribute.')
+DENIED_NAME = ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
+               'outside these checks (the call_* builders, T.Call, T.Op, func_call, printf, external_kernel, jit, compile).')
+DENIED_BUILTIN = ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the host '
+                  'process. The source contract refuses eval, exec, compile, open, __import__, getattr, setattr, delattr, '
+                  'globals, locals, vars, exit, quit and help wherever they are read.')
+PARAMETERS = 'Expected exactly {count} parameters in the order {parameters} without defaults'
+MOVED = '{name} is parameter {here} here and parameter {there} of the task'
+# Every rule of the contract, both forms. A text's fields are the message, the violation's own facts and what
+# harness_check.explain_violations knows of the file: entry, signature, imports (the allowed ones), spellings (of what
+# the refused import was used for), functions and end.
+RULES = {
+    'source_size': Rule('Source exceeds 100 KB', '{message}'),
+    'all_names': Rule('__all__ must be a literal sequence of names', '{message}'),
+    # The entry.
+    'no_entry': Rule('Export one {entry}{parameters}, using @txl.kernel()', '{message}'),
+    'entry_twice': Rule('Export one {entry}{parameters}, using @txl.kernel()',
+                        '{entry} is defined more than once at module level.'),
+    'no_export': Rule('Export {entry} = native_factory(...)',
+                      'The file has no export: no module-level `def {entry}(...)` (the inline form) and no module-level '
+                      '`{entry} = make(...)` assignment (the factory form); functions defined: {functions}. {end}'),
+    'export_value': Rule('Export {entry} = native_factory(...)',
+                         'the module-level assignment to {entry} must be `{entry} = make(...)`, a call of a function '
+                         'defined in this file (functions defined: {functions}).'),
+    'export_twice': Rule('Export {entry} = native_factory(...)', '{entry} is assigned more than once at module level.'),
+    'no_function': Rule('Factory requires native DSL functions', FACTORY_FORM + ' The file defines no function.'),
+    'import_name': Rule('Factory requires native DSL functions', FACTORY_FORM + ' The function {name} has the name of an '
+                        'import, which this form does not accept.'),
+    'parameter_kinds': Rule(PARAMETERS, 'the entry must have {count} plain parameters, as in def {signature}: no defaults, '
+                                        '*args, **kwargs, keyword-only or positional-only parameters.'),
+    'parameter_count': Rule(PARAMETERS, 'the entry must have {count} parameters and has {own}.'),
+    'parameter_order': Rule(PARAMETERS, "the entry's parameters are out of order: {moved}. The buffers are passed by "
+                                        'position, as in def {signature}; other names are accepted.'),
+    'decorator': Rule('Use @txl.kernel()', '{entry} must be decorated with @txl.kernel() and nothing else.'),
+    # Imports and names.
+    'import': Rule('Imports must be module-level and allowlisted',
+                   'this import is not allowed: imports must be at module level and one of: {imports}.{spellings}'),
+    'factory_import': Rule('Factory imports must be module-level and allowlisted', 'this import is not allowed: imports '
+                           'must be at module level and one of: {imports}.{spellings} ' + FACTORY_FORM),
+    'private_name': Rule('Private names are unsupported', 'names starting with __ (here {name}) are not allowed: they '
+                                                          "reach the module's __builtins__ and the like."),
+    'private_attribute': Rule('Unsupported attribute: {name}', PRIVATE_ATTRIBUTE),
+    'factory_private_attribute': Rule('Unsupported factory attribute: {name}', PRIVATE_ATTRIBUTE + ' ' + FACTORY_FORM),
+    # The factory form's tensor-map encode.
+    'tensor_map_call': Rule('Tensor-map host encoding must be a direct, literal call', '{message}. ' + FACTORY_FORM),
+    'tensor_map_only': Rule('Only native tensor-map host encoding is allowed', '{message}. ' + FACTORY_FORM),
+    # binding_violations
+    'import_assignment': Rule('Cannot assign an attribute of an import: {name}',
+                              '{name} assigns into an imported library, which would change library code for the rest of '
+                              'the evaluation; assign local names instead.'),
+    'input_write': Rule('Cannot write an input: {name}', '{name} is an input of the kernel and read-only here; write only '
+                                                         'the output and local buffers.'),
+    # deny_violations: each text names the route.
+    'denied_name': Rule('Denied name: {name}', DENIED_NAME),
+    'denied_tensor_map': Rule('Denied name: {name}', DENIED_NAME + ' The tensor-map host encode '
+                              'T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted only in the factory form, '
+                              'called through T or txl itself. In the inline form use txl.cu_tensor_map_encode_tiled(descriptor, dtype, rank, data, *operands), '
+                              'with the operands in the same order.'),
+    'denied_host_route': Rule('Denied host route: {name}',
+                              'attribute .{name} is refused wherever it is read; rename this attribute.'),
+    'denied_builtin': Rule('Denied builtin: {name}', DENIED_BUILTIN),
+    'denied_ptx_getattr': Rule('Denied builtin: {name}', DENIED_BUILTIN + ' A PTX instruction whose name is computed while '
+                               'tracing takes the subscript form with an f-string, such as '
+                               'txl.ptx[f"redux_sync.{{op}}.s32"](...).'),
+    'denied_introspection': Rule('Denied introspection attribute: {name}',
+                                 'attribute .{name} is not accepted: the frame or code of a generator or coroutine reaches '
+                                 'the globals and builtins of other code.'),
+    'denied_parser_name': Rule('Denied parser name: {name}',
+                               '{name} is not defined in this file. Inside a @T.function, @T.macro or @T.inline it would '
+                               "resolve in the parser's namespace, where it is a library module."),
+    'denied_exception': Rule('Denied exception: {name}',
+                             '{name} is not accepted in kernel source: it is not an Exception, so raised while the kernel '
+                             'is traced it would end the evaluation without a result.'),
+    'denied_class_pattern': Rule('Denied class pattern: {name}', '{name}: class patterns are not accepted in a match '
+                                                                 'statement; compare values or use isinstance instead.'),
+    'denied_launch_stream': Rule('Denied launch stream: {name}',
+                                 '{name} is not accepted: the evaluator times the kernel on the current stream, so the '
+                                 'launch must use it (leave stream unset).'),
+    'denied_launch_options': Rule('Denied launch stream: {name}',
+                                  '{name} in LaunchConfig is not accepted: it can set stream, and the evaluator times the '
+                                  'kernel on the current stream.'),
+}
+
+
+class Violation:
+    """One broken rule: its key in RULES, the node that breaks it (None: the file as a whole) and its facts, the names and
+    values that the rule's texts are about."""
+
+    def __init__(self, rule, node=None, **facts):
+        self.rule, self.node, self.facts = rule, node, facts
+        self.line = getattr(node, 'lineno', None)
+
+    def __str__(self):
+        return RULES[self.rule].message.format(**self.facts)
+
+    def text(self, **file):
+        """The rule's explanation, with what is known of the file."""
+        return RULES[self.rule].text.format(**{**file, **self.facts, 'message': str(self)})
+
+
 class ContractViolations(ValueError):
-    """Every source-rule violation found in one file, as [(message, line or None)] in the order the
-    checks found them. str() is the first message, the text the first violation alone raised before."""
+    """Every Violation found in one file, in the order the checks found them. str() is the first one's message."""
 
     def __init__(self, violations):
-        super().__init__(violations[0][0])
-        self.violations = list(violations)
+        super().__init__(str(violations[0]))
+        self.violations = violations
 
 
 def raise_violations(violations):
-    """Raise ContractViolations for the distinct (message, line) pairs, if there are any."""
-    distinct = list(dict.fromkeys(violations))
+    """Raise ContractViolations for the violations, if there are any; of those with one message on one line, the
+    leftmost."""
+    distinct = {}
+    for violation in violations:
+        key = str(violation), violation.line
+        if key not in distinct or violation.node.col_offset < distinct[key].node.col_offset:
+            distinct[key] = violation
     if distinct:
-        raise ContractViolations(distinct)
+        raise ContractViolations(list(distinct.values()))
 
 
 def dsl_chain(node, aliases=None):
@@ -158,7 +275,7 @@ def denied_name(name):
 
 
 def deny_violations(tree, packed_calls=frozenset()):
-    """[(message, node)] for the deny rules above. packed_calls: id() of the call_packed attributes the form
+    """The Violations of the deny rules above. packed_calls: id() of the call_packed attributes the form
     accepts (the factory's tensor-map encode)."""
     aliases = dsl_aliases(tree)
     bound = set()
@@ -169,29 +286,34 @@ def deny_violations(tree, packed_calls=frozenset()):
             bound.add(n.arg)
         elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.alias)):
             bound.add(getattr(n, 'name', None) if not isinstance(n, ast.alias) else (n.asname or n.name).split('.')[0])
+    # The first argument of each call, by the id() of what it calls.
+    argument = {id(n.func): n.args[0] for n in ast.walk(tree) if isinstance(n, ast.Call) and n.args}
     found = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in DENIED_BUILTINS:
-            found.append(('Denied builtin: ' + n.id, n))
+            ptx = n.id == 'getattr' and (dsl_chain(argument.get(id(n)), aliases) or '').startswith(('txl.ptx', 'T.ptx'))
+            found.append(Violation('denied_ptx_getattr' if ptx else 'denied_builtin', n, name=n.id))
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in EXIT_EXCEPTIONS:
-            found.append(('Denied exception: ' + n.id, n))
+            found.append(Violation('denied_exception', n, name=n.id))
         if isinstance(n, ast.Attribute):
             if n.attr in INTROSPECTION_ATTRIBUTES:
-                found.append(('Denied introspection attribute: ' + n.attr, n))
+                found.append(Violation('denied_introspection', n, name=n.attr))
             elif denied_name(n.attr) and id(n) not in packed_calls:
-                found.append(('Denied name: ' + n.attr, n))
+                encode = (n.attr == 'call_packed'
+                          and getattr(argument.get(id(n)), 'value', None) == 'runtime.cuTensorMapEncodeTiled')
+                found.append(Violation('denied_tensor_map' if encode else 'denied_name', n, name=n.attr))
             elif n.attr in HOST_LEAVES and not ptx_modifier(n, aliases):
-                found.append(('Denied host route: ' + n.attr, n))
+                found.append(Violation('denied_host_route', n, name=n.attr))
         # case C(name=x) reads the attribute name, which is a string in the tree that no rule above sees.
         if isinstance(n, ast.MatchClass):
-            found.append(('Denied class pattern: ' + ast.unparse(n)[:80], n))
+            found.append(Violation('denied_class_pattern', n, name=ast.unparse(n)[:80]))
         if isinstance(n, ast.keyword) and n.arg == LAUNCH_STREAM and not (
                 isinstance(n.value, ast.Constant) and n.value.value is None):
-            found.append(('Denied launch stream: ' + ast.unparse(n)[:80], n))
+            found.append(Violation('denied_launch_stream', n, name=ast.unparse(n)[:80]))
         if isinstance(n, ast.Call) and (dsl_chain(n.func, aliases) or '').endswith('LaunchConfig'):
             for keyword in n.keywords:
                 if keyword.arg is None:
-                    found.append(('Denied launch stream: ' + ast.unparse(keyword)[:80], keyword))
+                    found.append(Violation('denied_launch_options', keyword, name=ast.unparse(keyword)[:80]))
     # Inside a function the parser parses in its namespace (decorated with T.function, T.macro or T.inline, or
     # passed to one), a parser name the file does not bind.
     roots = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and any(
@@ -204,7 +326,7 @@ def deny_violations(tree, packed_calls=frozenset()):
         names = {id(n): n for part in [*root.body, root.args, *([root.returns] if root.returns else [])]
                  for n in ast.walk(part)
                  if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in PARSER_NAMES and n.id not in bound}
-        found += [('Denied parser name: ' + n.id, n) for n in names.values()]
+        found += [Violation('denied_parser_name', n, name=n.id) for n in names.values()]
     return found
 
 
@@ -225,7 +347,7 @@ def own_private_attributes(tree):
 
 
 def entry_input_writes(fn, inputs):
-    """[(message, node)] for subscript stores rooted at one of the entry's inputs inside the entry fn itself, not in
+    """The Violations of subscript stores rooted at one of the entry's inputs inside the entry fn itself, not in
     a nested function or class that binds the same name."""
     found = []
 
@@ -241,14 +363,14 @@ def entry_input_writes(fn, inputs):
                 while isinstance(root, (ast.Attribute, ast.Subscript)):
                     root = root.value
                 if isinstance(root, ast.Name) and root.id in inputs and root.id not in shadowed:
-                    found.append(('Cannot write an input: ' + root.id, child))
+                    found.append(Violation('input_write', child, name=root.id))
             visit(child, shadowed)
     visit(fn, set())
     return found
 
 
 def binding_violations(tree, inputs=(), entry=None):
-    """[(message, node)] for assigning an attribute of an import or an alias of one (T.x = f would replace library
+    """The Violations of assigning an attribute of an import or an alias of one (T.x = f would replace library
     code that the prepare step's own compile and checks run next, task_worker.py:238-245) and writing an input
     (a subscript store rooted at one of inputs: the evaluator times 50 launches on the same buffers without
     restoring them, task_worker.py:392, so a kernel that changes its inputs changes the work it is timed on). An
@@ -262,7 +384,7 @@ def binding_violations(tree, inputs=(), entry=None):
                 root = root.value
             name = isinstance(root, ast.Name) and root.id
             if name in IMPORT_NAMES or name in aliases:
-                found.append(('Cannot assign an attribute of an import: ' + ast.unparse(n)[:80], n))
+                found.append(Violation('import_assignment', n, name=ast.unparse(n)[:80]))
     if entry is not None:
         found += entry_input_writes(entry, set(inputs))
     return found
@@ -281,43 +403,51 @@ def entry_parameters(fn, parameters):
     return names
 
 
+def misfit(fn, parameters):
+    """The Violation of an entry that entry_parameters refused."""
+    args, facts = fn.args, {'count': len(parameters), 'parameters': parameters}
+    if args.defaults or args.kw_defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs:
+        return Violation('parameter_kinds', fn, **facts)
+    if len(args.args) != len(parameters):
+        return Violation('parameter_count', fn, own=len(args.args), **facts)
+    names = list(parameters)
+    moved = [MOVED.format(name=n.arg, here=i, there=names.index(n.arg) + 1)
+             for i, n in enumerate(args.args, 1) if n.arg in names and names[i - 1] != n.arg]
+    return Violation('parameter_order', fn, moved='; '.join(moved), **facts)
+
+
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names=()):
-    """Check the inline form. A file without exactly one module-level def of the entry raises ValueError at
-    once; otherwise every violation found is raised together (ContractViolations). Module-level assignments
+    """Check the inline form. A file without exactly one module-level def of the entry is refused at once;
+    otherwise every violation found is raised together (ContractViolations). Module-level assignments
     to metadata_names (the literal __all__ factory_contract checks) are skipped. parameters None (only
     harness_check.py --entry, a test kernel) skips the parameter rule and, as no input is known, the input
     writes; every other rule applies."""
     if len(source) > 100000:
-        raise ValueError('Source exceeds 100 KB')
+        raise ContractViolations([Violation('source_size')])
     tree = ast.parse(source)
     tree.body = [n for n in tree.body if not (
         isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
         and n.targets[0].id in metadata_names)]
     entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
     if len(entries) != 1:
-        raise ValueError(f'Export one {entry}{parameters or "(...)"}, using @txl.kernel()')
+        raise ContractViolations([Violation('entry_twice' if entries else 'no_entry', entries[1] if entries else None,
+                                            entry=entry, parameters=parameters or '(...)')])
     violations = []
-
-    def refuse(message, node):
-        violations.append((message, getattr(node, 'lineno', None)))
-
     fn = entries[0]
     names = () if parameters is None else entry_parameters(fn, parameters)
     if names is None:
-        refuse(f'Expected exactly {len(parameters)} parameters in the order {parameters} without defaults', fn)
+        violations.append(misfit(fn, parameters))
         names = parameters
     decorators = [ast.unparse(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list]
     if decorators not in [['T.function'], ['txl.kernel']]:
-        refuse('Use @txl.kernel()', fn)
+        violations.append(Violation('decorator', fn))
     own = own_private_attributes(tree)
     for n in ast.walk(tree):
         if isinstance(n, (ast.Import, ast.ImportFrom)) and (n not in tree.body or ast.unparse(n) not in IMPORTS):
-            refuse('Imports must be module-level and allowlisted', n)
+            violations.append(Violation('import', n))
         if isinstance(n, ast.Name) and n.id.startswith('__'):
-            refuse('Private names are unsupported', n)
+            violations.append(Violation('private_name', n, name=n.id))
         if isinstance(n, ast.Attribute) and n.attr.startswith('_') and id(n) not in own:
-            refuse('Unsupported attribute: ' + n.attr, n)
-    for message, node in binding_violations(tree, names[:-1], entry=fn) + deny_violations(tree):
-        refuse(message, node)
-    raise_violations(violations)
+            violations.append(Violation('private_attribute', n, name=n.attr))
+    raise_violations(violations + binding_violations(tree, names[:-1], entry=fn) + deny_violations(tree))
     return tree

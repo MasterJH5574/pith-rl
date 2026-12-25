@@ -1907,10 +1907,10 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
     def test_a_stopped_check_is_named_with_its_unfinished_step(self):
         from .core import unfinished_check
         first = 'probe: running dump (1 of 4); finished steps are saved in /workspace/probe-report.json\nprobe: the kernel is loaded\n'
-        race = 'probe: dump passed; running synccheck (2 of 4)\nprobe: synccheck passed; running racecheck (3 of 4)\n'
-        ended = ('probe did not finish: it was stopped by SIGTERM (what `timeout` sends) while racecheck was running; result in '
+        race = 'probe: dump passed; running racecheck (2 of 4)\nprobe: racecheck passed; running synccheck (3 of 4)\n'
+        ended = ('probe did not finish: it was stopped by SIGTERM (what `timeout` sends) while synccheck was running; result in '
                  '/workspace/probe-report.json\n')
-        said = ' probe did not finish: racecheck was running when the command was stopped.'
+        said = ' probe did not finish: synccheck was running when the command was stopped.'
         check = 'python /opt/harness_check.py probe kernel.py'
         one = f'cd /workspace && {check} 2>&1 | tail -3'                                             # episode 11
         two = f'cd /workspace && timeout 600 {check} | python -c "import json; f(1)" || {one}'      # episode 3
@@ -1918,7 +1918,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         loading = 'racecheck: loading the kernel\n'
         for command, output, note in (
                 (one, first + race, said), (two, first + race + ended + first + race, said), (heredoc, first + race, said),
-                (one, first, said.replace('racecheck', 'dump')), (one, first + race + ended, ''), (one, '', ''), (one, None, ''),
+                (one, first, said.replace('synccheck', 'dump')), (one, first + race + ended, ''), (one, '', ''), (one, None, ''),
                 (one, first + race + 'probe finished: passed; result in /workspace/probe-report.json\n', ''),
                 (one, loading, ' racecheck did not finish: the kernel was still loading when the command was stopped.'),
                 (one, loading + 'racecheck: the kernel is loaded; running racecheck\n',

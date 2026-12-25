@@ -406,8 +406,8 @@ PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker
 # evaluation's): it skips the entry-name and parameter rules only.
 TEST_KERNEL_STEP = (' To check a small test kernel with another name or other parameters, add --entry NAME (dump, '
                     'synccheck, racecheck and probe); that is not a check of the submission.')
-ENTRY_REFUSALS = ('The file has no export', 'the module-level assignment to', 'the entry must have ',
-                  "the entry's parameters are out of order")
+# The rules (exploration_contract.RULES) whose refusal it follows.
+ENTRY_RULES = {'no_export', 'export_value', 'export_twice', 'parameter_kinds', 'parameter_count', 'parameter_order'}
 NOT_THE_SUBMISSION = ('--entry {name}: this result is for the test kernel {name}, not a check of the submission. '
                       "evaluate accepts only the task's own entry.")
 NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffers, so it does not take --entry; use "
@@ -456,8 +456,7 @@ def with_next_steps(result, entry=None, source=''):
             or NEXT_STEPS.get(result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP))
         if say(stop, 'stop_reason') and result.get('tool') != 'probe' and 'error' not in result:
             result['reason'] = check_record.clip_sentences(' '.join(say(stop, 'stop_reason').split()), EXPLAINED_CHARS)
-        if not entry and result['failure_kind'] == 'source_contract' and any(
-                text in str(result.get('error')) for text in ENTRY_REFUSALS):
+        if result.pop('entry_refused', False) and not entry:
             result['next_step'] += TEST_KERNEL_STEP
         say_compiler_answer(result)
     return result
@@ -1029,16 +1028,6 @@ def static_shape(param, spec=None, position=0):
                          'must be literal sizes.') from exc
 
 
-# Plain-language source_contract messages. explain() changes only the error text of a failed check:
-# the stage, failure kind and status still come from the contract's exception, and a message it does
-# not recognize (or cannot locate) is returned unchanged. The contract files themselves live in the
-# image; their messages say "gemm" on every task and name no line, so this adds the task's entry,
-# the line and the rule.
-FACTORY_MESSAGES = ('Export ', 'Factory ', 'Unsupported factory', 'Cannot shadow DSL imports',
-                    'Cannot mutate or rebind DSL imports', 'Only function pointer annotations',
-                    'Tensor-map host encoding', 'Only native tensor-map')
-
-
 def explain(source, entry, parameters, stage, exc, path=None):
     """The error text of a failed check: for a source_contract failure, the contract's rule with the
     offending line and this task's entry (every violation, when the contract found several); for a
@@ -1052,10 +1041,8 @@ def explain(source, entry, parameters, stage, exc, path=None):
             if isinstance(exc, SyntaxError):
                 return explain_syntax(source, exc) or syntax_place(exc)
             parameters = parameters or ()  # None for a test kernel: nothing below names its parameters
-            violations = getattr(exc, 'violations', None) or [(message, None)]
-            if len(violations) > 1:
-                return explain_violations(source, entry, tuple(parameters), violations)
-            return explain_contract(source, entry, tuple(parameters), message, violations[0][1]) or message
+            violations = getattr(exc, 'violations', None)
+            return explain_violations(source, entry, tuple(parameters), violations) if violations else message
         if stage == 'trace_error':
             if isinstance(exc, SyntaxError):
                 return syntax_place(exc)
@@ -1287,23 +1274,24 @@ SENTENCE = re.compile(r'(?<=[.)]) (?=[A-Z`])')
 
 
 def explain_violations(source, entry, parameters, violations):
-    lines = source.splitlines()
-    # A call on a line whose statement is refused as a whole (a raise, a module-level value) is not
-    # listed again on its own.
-    whole = {line for message, line in violations
-             if message.startswith(('Unsupported module-level constant', 'Unsupported Python syntax',
-                                    'Unsupported factory syntax'))}
+    """The text of each violation (exploration_contract.RULES) at its line of the source."""
+    from exploration_contract import IMPORTS, RULES
+    tree, lines = ast.parse(source), source.splitlines()
+    names = sorted({n.name for n in tree.body if isinstance(n, ast.FunctionDef)})
+    file = {
+        'entry': entry, 'signature': f"{entry}({', '.join(parameters)})", 'end': file_end(tree, lines),
+        'imports': '; '.join(sorted(IMPORTS - {'from __future__ import annotations'})),  # FUTURE_ANNOTATIONS
+        'functions': (', '.join(names[:FUNCTIONS_SHOWN]) + (f' and {len(names) - FUNCTIONS_SHOWN} more'
+                      if len(names) > FUNCTIONS_SHOWN else '')) or 'none'}
     shown, rules = [], []
-    for message, line in violations:
-        if line in whole and message.startswith(('Unsupported authoring call', 'Unsupported factory call')):
-            continue
-        text = explain_contract(source, entry, parameters, message, line)
-        if text is None:
-            code = lines[line - 1].strip()[:160] if line and 0 < line <= len(lines) else ''
-            text = f'line {line}: `{code}`: {message}' if line else message
+    for violation in violations:
+        line, text = violation.line, violation.text(**file, spellings=script_names(tree, violation.node))
+        if line is not None:
+            code = lines[line - 1].strip() if 0 < line <= len(lines) else ''
+            text = f'line {line}: `{code[:160]}`: {text}'
         if (line, text) not in shown:
             shown.append((line, text))
-            rules.append(message.split(':', 1)[0])
+            rules.append(RULES[violation.rule].message)
     order = sorted(range(len(shown)), key=lambda i: (shown[i][0] is None, shown[i][0] or 0))
     shown, rules = [shown[i] for i in order], [rules[i] for i in order]
     # The first VIOLATIONS_SHOWN in line order, then the first of each rule not shown yet, so every rule
@@ -1798,69 +1786,10 @@ def low_level_ir_lines(exc, path):
     return found
 
 
-# A file with neither form of export (often a file written in parts whose last part is missing).
-NO_EXPORT = ('The file has no export: no module-level `def {entry}(...)` (the inline form) and no module-level '
-             '`{entry} = make(...)` assignment (the factory form); functions defined: {functions}. {end}')
 FILE_ENDS = 'The file ends at line {line}{inside}.'
 FILE_ENDS_INSIDE = ', inside `{kind} {name}`'
-BAD_EXPORT = ('the module-level assignment to {entry} must be `{entry} = make(...)`, a call of a function defined '
-              'in this file (functions defined: {functions}).')
-# The preamble of a factory-form violation, said once.
-FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined: {functions}), so the file was '
-                'checked as a factory-form export ({entry} = make(...)).')
-NOT_DEFINED = '`{name}` is not defined in this file, so it cannot be called.'
-FACTORY_CALLS = (' The factory form also accepts tuple/list/str/bool and, any number of times, the packed host function '
-                 'T.call_packed("runtime.cuTensorMapEncodeTiled", ...), the only one accepted.')
-FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
-                       'only in the factory form.')
 FUNCTIONS_SHOWN = 8
 SCRIPT_NAMES_SHOWN = 8
-# The deny rules of the source contract (exploration_contract.deny_violations): each text names the route.
-DENIED = {
-    'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
-                    'outside these checks (the call_* builders, T.Call, T.Op, func_call, printf, external_kernel, '
-                    'jit, compile).'),
-    'Denied host route': 'attribute .{name} is refused wherever it is read; rename this attribute.',
-    'Denied builtin': ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the '
-                       'host process. The source contract refuses eval, exec, compile, open, __import__, getattr, '
-                       'setattr, delattr, globals, locals, vars, exit, quit and help wherever they are read.'),
-    'Denied introspection attribute': ('attribute .{name} is not accepted: the frame or code of a generator or '
-                                       'coroutine reaches the globals and builtins of other code.'),
-    'Denied parser name': ("{name} is not defined in this file. Inside a @T.function, @T.macro or @T.inline it would "
-                           "resolve in the parser's namespace, where it is a library module."),
-    'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
-                         'kernel is traced it would end the evaluation without a result.'),
-    'Denied class pattern': ('{name}: class patterns are not accepted in a match statement; compare values or use '
-                             'isinstance instead.'),
-    'Denied launch stream': ('{name} is not accepted: the evaluator times the kernel on the current stream, so the '
-                             'launch must use it (leave stream unset).'),
-}
-# Accepted spellings of what a refused getattr or inline tensor-map call_packed was used for.
-PTX_BY_NAME = (' A PTX instruction whose name is computed while tracing takes the subscript form with an f-string, '
-               'such as txl.ptx[f"redux_sync.{op}.s32"](...).')
-INLINE_TENSOR_MAP = (FACTORY_ONLY_PACKED + ' In the inline form use txl.cu_tensor_map_encode_tiled(descriptor, dtype, '
-                     'rank, data, *operands), with the operands in the same order.')
-BINDING_RULES = {
-    'assign an attribute of an import': ('{name} assigns into an imported library, which would change library code '
-                                         'for the rest of the evaluation; assign local names instead.'),
-    'write an input': ('{name} is an input of the kernel and read-only here; write only the output and local '
-                       'buffers.'),
-}
-
-def defined_names(tree):
-    """Every name a file binds anywhere: functions, classes, assignment and loop targets, arguments
-    and imports."""
-    names = set()
-    for n in ast.walk(tree):
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(n.name)
-        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
-            names.add(n.id)
-        elif isinstance(n, ast.arg):
-            names.add(n.arg)
-        elif isinstance(n, ast.alias):
-            names.add((n.asname or n.name).split('.')[0])
-    return names
 
 
 def file_end(tree, lines):
@@ -1879,6 +1808,8 @@ def script_names(tree, node):
     """For a refused import of tvm_tirx.tirx or of names from it: where T and txl have the names the file uses
     through it, '' when they have none of them (some, such as div, are in neither)."""
     module = 'tvm_tirx.tirx'
+    if not isinstance(node, (ast.Import, ast.ImportFrom)):
+        return ''
     if isinstance(node, ast.ImportFrom) and node.module == module and not node.level:
         used = [a.name for a in node.names]
     else:
@@ -1895,136 +1826,6 @@ def script_names(tree, node):
              for name in dict.fromkeys(used)]
     found = [text for text in found if text][:SCRIPT_NAMES_SHOWN]
     return f" Accepted spellings of names used from {module}: {'; '.join(found)}." if found else ''
-
-
-def explain_contract(source, entry, parameters, message, line=None):
-    """The rule behind one contract message, at its line (`line`, the line the contract recorded,
-    else the first node it can apply to); None when it is not recognized or cannot be located."""
-    import re
-    from exploration_contract import IMPORTS, dsl_aliases, dsl_chain
-    tree = ast.parse(source)
-    lines = source.splitlines()
-    signature = f"{entry}({', '.join(parameters)})"
-    imports = '; '.join(sorted(IMPORTS - {'from __future__ import annotations'}))  # FUTURE_ANNOTATIONS
-    calls = 'any call but the routes the source contract denies'
-
-    def at(node, text):
-        code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
-        return f'line {node.lineno}: `{code[:160]}`: {text}'
-
-    def on_line(n):
-        return line is not None and (getattr(n, 'lineno', None) == line or any(
-            d.lineno == line for d in getattr(n, 'decorator_list', [])))
-
-    def located(nodes):
-        """The nodes, those on the recorded line first."""
-        nodes = sorted(nodes, key=lambda n: (n.lineno, n.col_offset))
-        return [n for n in nodes if on_line(n)] + [n for n in nodes if not on_line(n)]
-
-    def first(predicate):
-        found = located(n for n in ast.walk(tree) if hasattr(n, 'lineno') and predicate(n))
-        return found[0] if found else None
-
-    entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
-    fn = entries[0] if len(entries) == 1 else None
-    helpers = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn}
-    reserved = {'T', 'txl', entry, 'mma_shared_layout', 'SMEMPool', *parameters}
-    defined = defined_names(tree)
-    names = sorted({n.name for n in tree.body if isinstance(n, ast.FunctionDef)})
-    functions = (', '.join(names[:FUNCTIONS_SHOWN]) + (f' and {len(names) - FUNCTIONS_SHOWN} more'
-                 if len(names) > FUNCTIONS_SHOWN else '')) or 'none'
-
-    def undefined(name):
-        import builtins
-        return re.fullmatch(r'[A-Za-z_]\w*', name) and name not in defined and not hasattr(builtins, name)
-
-    if not entries and message.startswith('Export ') and message.endswith(' = native_factory(...)'):
-        assigned = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and any(
-            isinstance(t, ast.Name) and t.id == entry for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
-        if not assigned:
-            return NO_EXPORT.format(entry=entry, functions=functions, end=file_end(tree, lines))
-        return at(assigned[0], BAD_EXPORT.format(entry=entry, functions=functions))
-    if not entries and message.startswith(FACTORY_MESSAGES):
-        # Without a def of the entry, the file was checked as a pinned native-factory export.
-        preamble = FACTORY_FORM.format(entry=entry, functions=functions)
-        match = re.match(r'Unsupported factory (call|attribute|syntax): (.+)$', message)
-        if match:
-            kind, name = match.groups()
-            node = first(lambda n: (kind == 'call' and isinstance(n, ast.Call) and ast.unparse(n.func) == name)
-                         or (kind == 'attribute' and isinstance(n, ast.Attribute) and n.attr == name)
-                         or (kind == 'syntax' and type(n).__name__ == name))
-            if node is None:
-                return f'{preamble} It failed: {message}.'
-            if kind == 'call':
-                rule = (NOT_DEFINED.format(name=name) if undefined(name)
-                        else f'call {name}(...) is not allowed. Allowed: {calls}.' + FACTORY_CALLS)
-            elif kind == 'attribute':
-                rule = (f'attribute .{name} is refused: attributes starting with _ are, except self._x in a method of '
-                        'a class defined in this file; rename this attribute.')
-            else:
-                rule = f'{name} is not supported in kernel source.'
-            return at(node, rule) + ' ' + preamble
-        node = first(lambda n: True) if line is not None else None
-        if node is not None and on_line(node):
-            if message.startswith(('Factory permits', 'Factory imports')) and isinstance(node, (ast.Import, ast.ImportFrom)):
-                return at(node, f'this import is not allowed. The only allowed imports are: {imports}.'
-                          + script_names(tree, node)) + ' ' + preamble
-            if message.startswith('Factory permits'):
-                return at(node, 'not allowed at module level. Module level may hold only the allowed imports, '
-                                'docstrings, assignments and functions.') + ' ' + preamble
-            return at(node, message + '.') + ' ' + preamble
-        return f'{preamble} It failed: {message}.'
-    match = re.match(r'Unsupported attribute: (.+)$', message)
-    if match:
-        node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
-        return node and at(node, f'attribute .{match.group(1)} is refused: attributes starting with _ are, except '
-                           'self._x in a method of a class defined in this file; rename this attribute.')
-    if message.startswith('Private names are unsupported'):
-        node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
-        return node and at(node, f'names starting with __ (here {node.id}) are not allowed: they reach the module\'s '
-                           '__builtins__ and the like.')
-    if message.startswith('Imports must be module-level'):
-        node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom))
-                     and (n not in tree.body or ast.unparse(n) not in IMPORTS))
-        return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.'
-                           + script_names(tree, node))
-    if message.startswith('Use @txl.kernel()') and fn:
-        return at(fn, f'{entry} must be decorated with @txl.kernel() and nothing else.')
-    match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
-    if match and match.group(1) in DENIED:
-        kind, name = match.groups()
-        node = first(lambda n: isinstance(n, (ast.keyword, ast.expr, ast.pattern)) and (
-            ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
-            or type(n).__name__ == name))
-        text = DENIED[kind].format(name=name)
-        call = next((n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.func is node and n.args), None)
-        chain = call and dsl_chain(call.args[0], dsl_aliases(tree)) or ''
-        if name == 'getattr' and chain.startswith(('txl.ptx', 'T.ptx')):
-            text += PTX_BY_NAME
-        if call and name == 'call_packed' and getattr(call.args[0], 'value', None) == 'runtime.cuTensorMapEncodeTiled':
-            text += INLINE_TENSOR_MAP
-        return node and at(node, text)
-    match = re.match(r'Cannot (assign an attribute of an import|write an input): (.+)$', message, re.S)
-    if match:
-        kind, name = match.groups()
-        node = first(lambda n: (isinstance(n, ast.expr) and ast.unparse(n)[:80] == name) or getattr(n, 'arg', None) == name
-                     or getattr(n, 'id', None) == name or getattr(n, 'name', None) == name)
-        return node and at(node, BINDING_RULES[kind].format(name=name))
-    if message.startswith('Expected exactly') and fn:
-        args = fn.args
-        own = [a.arg for a in args.args]
-        if args.defaults or args.kw_defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs:
-            return at(fn, f'the entry must have {len(parameters)} plain parameters, as in def {signature}: no defaults, '
-                          '*args, **kwargs, keyword-only or positional-only parameters.')
-        if len(own) != len(parameters):
-            return at(fn, f'the entry must have {len(parameters)} parameters and has {len(own)}.')
-        moved = [f'{name} is parameter {i} here and parameter {parameters.index(name) + 1} of the task'
-                 for i, name in enumerate(own, 1) if name in parameters and parameters[i - 1] != name]
-        return at(fn, f"the entry's parameters are out of order: {'; '.join(moved)}. The buffers are passed by position, "
-                      f'as in def {signature}; other names are accepted.')
-    if message.startswith('Export one ') and len(entries) > 1:
-        return at(entries[1], f'{entry} is defined more than once at module level.')
-    return None
 
 
 def run_numsim(case, func, normalized, inputs):
@@ -2827,6 +2628,7 @@ def deadlock_text(error):
 
 def failure(identity, stage, exc, message=None, source=''):
     # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
+    violations = getattr(exc, 'violations', ()) if stage == 'source_contract' else ()
     if isinstance(exc, ModuleRefused):
         stage = 'source_contract'  # its failure kind in the GPU evaluation
     # A reworded source_contract error already names the line and rule; the contract's own traceback
@@ -2840,6 +2642,8 @@ def failure(identity, stage, exc, message=None, source=''):
     error = error if len(error) <= 4000 else (head + '\n' + error[-(3999 - len(head)):] if head else error[-4000:])
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
               'error': error}
+    if WARNINGS is not None and any(v.rule in ENTRY_RULES for v in violations):  # the model's own check: for with_next_steps
+        result['entry_refused'] = True
     if not reworded:
         result['traceback'] = traceback.format_exc()[-5000:]
     # Native NumSim exposes unsupported semantics as a typed exception.
@@ -3007,11 +2811,16 @@ def closing_outcome(result):
     return outcome(result) + (f'{" from" if outcome(result) == "no verdict" else " at"} {at}' if at else '')
 
 
+# The steps of a probe. racecheck comes before synccheck, as in the CPU gate (cpu_gate.checks_and_diagnosis): most
+# rejected kernels fail it, and a probe that ran synccheck first lost 10 minutes on a race that the gate found in 12 s.
+PROBE_STEPS = ('dump', 'racecheck', 'synccheck', 'numsim')
+
+
 def check(path, mode, entry=None):
     """entry: a test kernel to check instead of the task's (main's --entry); the CPU gate never passes it."""
     if mode == 'probe':
         steps = {}
-        names = ('dump', 'synccheck', 'racecheck', *(() if entry else ('numsim',)))
+        names = PROBE_STEPS[:-1] if entry else PROBE_STEPS
         for name in names:
             if PROGRESS:
                 PROGRESS.step(name, names, steps)

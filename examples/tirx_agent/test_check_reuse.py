@@ -104,7 +104,7 @@ class CheckReuseTests(HarnessTool):
         with self.harness(racecheck=('checker_execution', {})) as tool:
             tool.stopped_unproven = lambda result: result['stage'] == 'racecheck'
             self.check(tool)
-            self.assertEqual(self.ran, ['dump', 'synccheck', 'racecheck', 'numsim'])
+            self.assertEqual(self.ran, ['dump', 'racecheck', 'synccheck', 'numsim'])
             self.check(tool)
             self.assertEqual(len(self.ran), 8)
 
