@@ -329,13 +329,16 @@ ERROR_STOP = ('{tool} gives no verdict: the checker stopped on an error that doe
               'after that point, if any, were not checked. The cause may be the kernel or the checker.')
 # An error of an ordinary simulation (numsim, run_kernel --cpu) as the engine records it where it raises it: the operation, and
 # for an error about an operand's cells which operand and cells (engine-rs executor.rs ErrorSubject). Its own text says neither: four
-# blockwise FP8 episodes searched for the scale, and one never found it.
-STOPPED_AT = 'The simulation stopped in warp {warp} at {place}.'
-STOPPED_PLACE = re.compile(r'The simulation stopped in warp \d+ at ')
+# blockwise FP8 episodes searched for the scale, and one never found it. The operation need not be where the simulation stopped: an
+# error at the end of the kernel names a copy that was never waited for.
+STOPPED_AT = 'The simulation stopped with an error about the operation that warp {warp} issued at {place}.'
+STOPPED_PLACE = re.compile(r'The simulation stopped with an error about the operation that warp \d+ issued at ')
 COPIES = ('A block-scaled tcgen05.mma read the tensor-memory copies of one scale byte of operand {operand} and two copies differ. '
           'It is scale {index}, counted from 0 along {dimension}: {cells}.')
 COPY_DIMENSION = {'A': 'the rows (M) that this CTA computes', 'B': 'the columns (N)'}
-COPY_VALUE = 'lane {lane}, column {column}, byte {byte} holds {value:#04x}'
+COPY_VALUE = 'lane {lane}, column {column}, byte {byte} reads as {value:#04x}'
+# synccheck and racecheck read a byte that no operation wrote as 0 (memory.rs read_reviewed_bytes_into_prevalidated).
+COPY_ZERO = ' 0x00 can also stand for a byte that was never written.'
 COPY_CTA = 'CTA {cta_in_cluster} of the cluster'
 COPY_CTAS = 'the copies in {ctas} at lane {lane}, column {column}, byte {byte}'
 # racecheck ran to its end and lists the writes whose values were equal on zeros and may differ on other data
@@ -436,11 +439,13 @@ RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} (
                'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. {missing}')
 # issued_first: the checker saw a synchronization that puts the issue of `prior` before `current` (race_shadow.rs), so the order
 # of two warps' accesses is known. What a plain store then still lacks is the fence; an asynchronous access can lack its completion too.
-RACE_BRIDGE_SYNCED = ('{A} ({pa} memory proxy) was issued before {b} ({pb} proxy): a synchronization of their threads puts them in '
-                      'this order. It is not a complete order for the checker, which does not take a barrier or wait alone as one. An '
+RACE_BRIDGE_SYNCED = ('{A} ({pa} memory proxy) was issued before {b} ({pb} proxy) by the ordering rules of the checker. '
+                      'That order is not complete: the checker does not take a barrier or wait alone as one. An '
                       'order it accepts{thread}: {order}. {missing}')
 RACE_STEP_OPEN = 'The finding does not say which step is missing.'
-RACE_STEP_FENCE = 'The threads are synchronized; the checker found no proxy fence between the store and that synchronization.'
+# A fence of another scope, or of a thread that did not store, does not count; the text must not deny that there is one.
+RACE_STEP_FENCE = ('The checker found no proxy fence that covers this store (' + RACE_FENCE + ', executed by the thread that stored) '
+                   'between the store and the step that puts the two in this order.')
 RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy) and {r} ({pr} proxy); a barrier or wait '
                       'alone does not count. {open} Orders it accepts{thread}: if the read needs this write, '
                       '{order}; if the write replaces data already read, {back}.')
@@ -930,7 +935,8 @@ def _copies_seen(record):
             k: first[k] for k in ('lane', 'column', 'byte')})
     else:
         cells = '; '.join(COPY_VALUE.format(**cell) for cell in facts['cells']) + f' (tensor memory of {COPY_CTA.format(**first)})'
-    return COPIES.format(operand=facts['operand'], index=facts['index'], dimension=COPY_DIMENSION[facts['operand']], cells=cells)
+    return COPIES.format(operand=facts['operand'], index=facts['index'], dimension=COPY_DIMENSION[facts['operand']], cells=cells) + (
+        COPY_ZERO if 0 in (first['value'], second['value']) else '')
 
 
 def stopped_at(finding, kernel):

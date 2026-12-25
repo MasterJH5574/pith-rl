@@ -264,7 +264,7 @@ class SimulatorErrorTests(Checks):
                     'op_name': 'tirx.ptx.tcgen05_mma_ss', 'source_span': {'kind': 'span', 'source_name': file, 'line': line}}}, **details}}
             return error
         replicas = 'raw TCGEN block-scale replicas disagree'
-        place = 'The simulation stopped in warp 5 at kernel.py:2 `mma(d, a, b)`. '
+        place = 'The simulation stopped with an error about the operation that warp 5 issued at kernel.py:2 `mma(d, a, b)`. '
         copies = ('A block-scaled tcgen05.mma read the tensor-memory copies of one scale byte of operand {} and two copies differ. '
                   'It is scale 5, counted from 0 along {}: ')
         source = 'x = 1\nmma(d, a, b)\n'
@@ -275,7 +275,8 @@ class SimulatorErrorTests(Checks):
                 return tool.simulator_error(str(error), error, kernel or tool.checked_kernel(source))
             one = stopped(replicas, subject={'operand': 'A', 'index': 5, 'cells': [cell(), cell(lane=37, value=0)]})
             self.assertEqual(shown(one), place + copies.format('A', 'the rows (M) that this CTA computes') + 'lane 5, column 64, byte 0 '
-                             'holds 0x7f; lane 37, column 64, byte 0 holds 0x00 (tensor memory of CTA 0 of the cluster).\n' + str(one))
+                             'reads as 0x7f; lane 37, column 64, byte 0 reads as 0x00 (tensor memory of CTA 0 of the cluster). 0x00 can also stand '
+                             'for a byte that was never written.\n' + str(one))
             two = stopped('raw TCGEN SFB copies disagree across CTAs', subject={
                 'operand': 'B', 'index': 5, 'cells': [cell(value=None), cell(cta=1, value=None)]})
             self.assertEqual(shown(two), place + copies.format('B', 'the columns (N)') + 'the copies in CTA 0 of the cluster and CTA 1 of '
@@ -290,7 +291,7 @@ class SimulatorErrorTests(Checks):
             # run_kernel --cpu passes its own file.
             kernel = tool.checked_kernel(source, '/workspace/x.py')
             text = tool.file_named(shown(stopped('other', file='/workspace/x.py'), kernel), kernel.file)
-            self.assertEqual(text, f'The simulation stopped in warp 5 at x.py:2 `mma(d, a, b)`.\n{raw}other')
+            self.assertEqual(text, f'The simulation stopped with an error about the operation that warp 5 issued at x.py:2 `mma(d, a, b)`.\n{raw}other')
             tool.WARNINGS = None  # the gate
             self.assertEqual(tool.failure({'tool': 'racecheck'}, 'checker_execution', one, source=source)['error'], str(one))
             # A checker that ended on the same error (synccheck, racecheck) uses the same record.

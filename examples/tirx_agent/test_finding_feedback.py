@@ -444,11 +444,10 @@ class RaceOrderTests(HarnessTool):
             return finding
         store = order(flagged('store, then tcgen05.cp', warp=1))
         self.assertTrue(store.startswith(
-            'The write by st (generic memory proxy) was issued before the read by tcgen05.cp (async proxy): a synchronization of their '
-            'threads puts them in this order. It is not a complete order for the checker, which does not take a barrier or wait alone '
-            'as one. An order it accepts, in the thread of the write: `fence.proxy.async.shared::cta`, then synchronize with the '
-            'thread that issues tcgen05.cp. The threads are synchronized; the checker found no proxy fence between the store and that '
-            'synchronization.'), store)
+            'The write by st (generic memory proxy) was issued before the read by tcgen05.cp (async proxy) by the ordering '
+            'rules of the checker. That order is not complete: the checker does not take a barrier or wait alone as one. An order it accepts, in the thread of the write: `fence.proxy.async.shared::cta`, then synchronize with the '
+            'thread that issues tcgen05.cp. The checker found no proxy fence that covers this store (`fence.proxy.async.shared::cta`, '
+            'executed by the thread that stored) between the store and the step that puts the two in this order.'), store)
         copied = order(flagged('copy, then mma read of another warp'))  # its completion can be missing as well
         self.assertTrue(copied.startswith('The write by cp.async (generic memory proxy) was issued before the read by tcgen05.mma '), copied)
         self.assertIn('The finding does not say which step is missing.', copied)
