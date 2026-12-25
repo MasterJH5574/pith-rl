@@ -154,7 +154,7 @@ class DenyRules(unittest.TestCase):
                                 (probe('    w = x._data\n'), 'Unsupported attribute: _data'),
                                 (probe('    txl.max = 0\n'), 'Cannot assign an attribute of an import: txl.max'),
                                 (probe('', ', stream=0'), 'Denied launch stream: stream=0'),
-                                (probe('').replace('@txl.kernel()\n', ''), 'Use @T.function or @txl.kernel'),
+                                (probe('').replace('@txl.kernel()\n', ''), 'Use @txl.kernel()'),
                                 ('import os\n' + probe(''), 'Imports must be module-level and allowlisted')):
             with self.subTest(message=message):
                 self.assertEqual(found(source), [message])

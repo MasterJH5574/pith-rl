@@ -7,9 +7,9 @@ Run it from any command, script or pipeline (GPU runs go one at a time):
 The kernel is compiled for sm_100a and launched once on a B200 with the inputs you give. Nothing
 is graded: this only shows what the kernel writes and, with --bench, how long it takes.
 
-  FILE                 a Python file under /workspace with one or more kernels (@txl.kernel() or
-                       @T.function), or an exported Function; any entry name, parameters, shapes and
-                       launch. Python files in the same directory are sent with it, for imports.
+  FILE                 a Python file under /workspace with one or more kernels (@txl.kernel()), or an
+                       exported Function; any entry name, parameters, shapes and launch.
+                       Python files in the same directory are sent with it, for imports.
   --entry NAME         the kernel to run (required only when FILE defines several).
   Inputs (every kernel parameter gets a value; unset parameters are filled with --fill):
   --task-case          a test you can use: the inputs of the task's NumSim case (the one harness_check.py

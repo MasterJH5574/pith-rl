@@ -295,7 +295,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
         and n.targets[0].id in metadata_names)]
     entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
     if len(entries) != 1:
-        raise ValueError(f'Export one {entry}{parameters or "(...)"}, using @T.function or @txl.kernel')
+        raise ValueError(f'Export one {entry}{parameters or "(...)"}, using @txl.kernel()')
     violations = []
 
     def refuse(message, node):
@@ -308,7 +308,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
         names = parameters
     decorators = [ast.unparse(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list]
     if decorators not in [['T.function'], ['txl.kernel']]:
-        refuse('Use @T.function or @txl.kernel', fn)
+        refuse('Use @txl.kernel()', fn)
     own = own_private_attributes(tree)
     for n in ast.walk(tree):
         if isinstance(n, (ast.Import, ast.ImportFrom)) and (n not in tree.body or ast.unparse(n) not in IMPORTS):

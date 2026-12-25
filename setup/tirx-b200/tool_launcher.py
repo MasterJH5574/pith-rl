@@ -38,7 +38,8 @@ IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P'}
 
 # Python's own error names only the class.
 KERNEL_NOT_COMPILED = ('kcoral_python: @txl.kernel() returns a Kernel object, which holds the traced kernel. It is not compiled, '
-                       'so it cannot be called.')
+                       'so it cannot be called. KERNEL.compile() returns the compiled kernel, which is called with the '
+                       "kernel's arguments: KERNEL.compile()(A, B, C).")
 
 # The request's compiles prepared off the lease (precompile.py, mounted with their directory only for a
 # request that prepares them; remote_runner.prepare_python).

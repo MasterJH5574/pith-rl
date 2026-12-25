@@ -84,7 +84,7 @@ CASES = [
      'def mxfp8_quantize(', ['Q is parameter 1 here and parameter 2 of the task; X is parameter 2 here and '
                               'parameter 1 of the task', 'other names are accepted']),
     ('wrong decorator', lambda s: s.replace(ENTRY, '@T.prim_func\ndef mxfp8_quantize('),
-     'def mxfp8_quantize(', ['exactly one of @txl.kernel() or @T.function']),
+     'def mxfp8_quantize(', ['must be decorated with @txl.kernel() and nothing else']),
     ('denied builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
      'x: exit = 0', ['exit is not accepted in kernel source', 'reaches dynamic code, files, reflection']),
     ('host route', lambda s: s.replace(BODY, '    w = txl.entry.sys\n' + BODY),
