@@ -2919,8 +2919,17 @@ class Progress:
 
 # The sandbox shows the progress lines after the command's stdout, so the last one stood below the printed result and
 # read as a check still running (an MXFP8 episode started a second probe to wait for a failed one). One line closes them.
-CLOSING_FINISHED = '{tool} finished: {outcome}; result in {file}'
+# It gives the result's reason as well: of 794 checks in 100 episodes, the model cut or filtered the output of all but 4,
+# and 773 of them still showed this line, which the shell prints and no pipe behind the check takes.
+CLOSING_FINISHED = '{tool} finished: {outcome}; result in {file}{reason}'
+CLOSING_REASON = '. Reason: {reason}'
 CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running; result in {file}'
+
+
+def closing_line(result, reason, file):
+    """The last progress line of a finished check. reason: the printed result's own, None for a check that passed."""
+    return CLOSING_FINISHED.format(tool=result['tool'], outcome=closing_outcome(result), file=file,
+                                   reason=CLOSING_REASON.format(reason=' '.join(reason.split())) if reason else '')
 
 
 def closing_outcome(result):
@@ -3237,8 +3246,9 @@ NOT_FINISHED = '{running} had not finished when this was written.'
 FINDINGS_REASON = '{count} finding{s}; the first: {kind}: {message} ({where})'
 NO_VERDICT_REASON = 'no verdict; the first finding: {kind}: {message} ({where})'
 NOT_PASSED = '{tool} did not pass; see report.'
-MISMATCH_REASON = 'the NumSim outputs differ from the expected ones; see report.'
-MISMATCH_COUNTS = 'the NumSim outputs differ from the expected ones: of the {failed} wrong elements, {counts}; see report.'
+MISMATCH_REASON = 'the NumSim outputs differ from the expected ones{outputs}{counts}; see report.'
+MISMATCH_OUTPUT = '{failed} of {checked} elements of {output} are wrong'
+MISMATCH_COUNTS = '; of the wrong elements, {counts}'
 MISMATCH_INITIAL = '{count} hold the same bytes as before the launch ({meaning})'
 MISMATCH_NAN = '{count} were written as NaN'
 
@@ -3305,8 +3315,10 @@ def reason_of(result):
             counts.append(MISMATCH_INITIAL.format(count=sum(part['elements'] for part in kept), meaning=meanings.pop()))
         if nan:
             counts.append(MISMATCH_NAN.format(count=nan))
-        reason = MISMATCH_COUNTS.format(failed=sum(part['failed'] for part in parts),
-                                        counts=' and '.join(counts)) if counts else MISMATCH_REASON
+        wrong = [MISMATCH_OUTPUT.format(**part) for part in parts if part.get('failed') and {'checked', 'output'} <= part.keys()]
+        reason = MISMATCH_REASON.format(outputs=': ' + ', '.join(wrong) if wrong else '',
+                                        counts=MISMATCH_COUNTS.format(counts=' and '.join(counts)) if counts else '')
+        return clip(reason, EXPLAINED_CHARS)
     elif isinstance(report.get('summary'), str):
         reason = report['summary']
     else:
@@ -3474,15 +3486,15 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = saved(result)  # the printed result is bounded further, to fit the tool output
-    emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
+    reason = emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
     if progress is not None:
-        progress.line(CLOSING_FINISHED.format(tool=options.mode, outcome=closing_outcome(result), file=artifact))
+        progress.line(closing_line(result, reason, artifact))
     return 1 if failed else 0
 
 
 def emit(result, mode, workspace, label, stdout=None, checked=None):
     """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape). checked:
-    the file and when its check started, which the report files say after the reason (mark_outdated)."""
+    the file and when its check started, which the report files say after the reason (mark_outdated). Returns the reason."""
     whole = one_shape(result)
     said = {'checked': {'file': str(Path(checked[0]).resolve()), 'sha256': result['source_sha256'],
                         'at': checked[1]}} if checked and result['source_sha256'] else {}
@@ -3511,6 +3523,7 @@ def emit(result, mode, workspace, label, stdout=None, checked=None):
     if PRINTED is not None:
         sys.stdout.flush()
         os.write(PRINTED, b'1')
+    return whole.get('reason')
 
 
 # ---- A check that was killed or stopped (supervise) ------------------------------------------------

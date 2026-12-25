@@ -72,7 +72,9 @@ class ErrorStopTests(Checks):
             'synccheck gives no verdict: the checker stopped on an error that does not prove a defect. '
             f'{self.SEEN} Operations after that point, if any, were not checked. The cause may be the kernel or the checker.'))
         self.assertIn('there is no verdict (see next_step)', printed['report']['summary'])
-        self.assertRegex(lines[-1], '^synccheck finished: no verdict;')
+        # The last line, which a cut output still shows, ends with the printed reason itself.
+        self.assertRegex(lines[-1], '^synccheck finished: no verdict; result in ')
+        self.assertTrue(lines[-1].endswith('synccheck-report.json. Reason: ' + printed['reason']), lines[-1])
 
     def test_another_error_is_quoted(self):
         for message, said in (('some new text', 'The checker reported: some new text. Where: no kernel.py line'),
@@ -108,6 +110,21 @@ class ErrorStopTests(Checks):
         code, printed, lines = self.run_main('probe', reports)
         self.assertEqual((printed['failure_kind'], printed['reason'][:7]), ('numerical_mismatch', 'numsim:'))
         self.assertRegex(lines[-1], '^probe finished: failed at numsim;')
+        self.assertTrue(lines[-1].endswith('. Reason: ' + printed['reason']), lines[-1])
+        code, _, lines = self.run_main('probe', {**reports, 'synccheck': clean, 'numsim': {'ok': True}})
+        self.assertEqual(code, 0)
+        self.assertRegex(lines[-1], r'^probe finished: passed; result in \S+/probe-report\.json$')
+
+    def test_a_wrong_result_says_which_outputs_are_wrong(self):
+        parts = [{'output': 'OUT (output)', 'failed': 3, 'checked': 64}, {'output': 'S (state)', 'failed': 5, 'checked': 8,
+                 'written_as_nan': {'elements': 2}}, {'output': 'T', 'failed': 0, 'checked': 4}]
+        said = 'the NumSim outputs differ from the expected ones'
+        with self.tool() as tool:
+            for given, text in (([], said + '; see report.'), (parts[:1], said + ': 3 of 64 elements of OUT (output) are wrong; see report.'),
+                                (parts, said + ': 3 of 64 elements of OUT (output) are wrong, 5 of 8 elements of S (state) are wrong; '
+                                 'of the wrong elements, 2 were written as NaN; see report.')):
+                self.assertEqual(tool.reason_of({'status': 'failed', 'failure_kind': 'numerical_mismatch', 'tool': 'numsim',
+                                                 'report': {'ok': False, 'mismatches': given}}), text)
 
     def test_the_probes_next_step_is_about_the_step_its_reason_names(self):
         late = {'verdict': 'error', 'findings': [error('completion_source_not_quiescent', 'some new text')]}
