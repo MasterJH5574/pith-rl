@@ -240,11 +240,11 @@ def checker_message(item):
 
 
 def check_passed(item):
-    """Whether a CPU check of the gate passed: a clean verdict, or a review or error verdict whose findings
-    the gate found all unproven (harness_check.diagnostic: no failure_kind, status passed). Such a check
-    passes as a clean one does; its report keeps the checker's verdict and findings."""
+    """Whether a CPU check of the gate passed: a clean verdict, or a review verdict whose findings the gate found
+    all unproven (harness_check.diagnostic: no failure_kind, status passed). Such a check passes as a clean one
+    does; its report keeps the checker's verdict and findings. An error verdict never passes: the check stopped."""
     verdict = (item.get('report') or {}).get('verdict')
-    return verdict == 'clean' or (verdict in ('review', 'error') and 'error' not in item
+    return verdict == 'clean' or (verdict == 'review' and 'error' not in item
                                   and item.get('failure_kind') is None and item.get('status') == 'passed')
 
 

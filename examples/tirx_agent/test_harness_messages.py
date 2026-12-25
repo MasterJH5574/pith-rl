@@ -814,11 +814,11 @@ class EngineErrorSideTests(HarnessTool):
         uninit = engine_error('read of 64 uninitialized bytes', status='review', kind='uninitialized_read')
         alias = engine_error('stale read through a renamed view', status='review', kind='alias_stale_read')
         tmem = engine_error('TMEM lifetime needs review', status='review', kind='tmem_lifetime_review')
-        for verdict in ('review', 'error'):
-            self.assertEqual(self.failure_kind(uninit, alias, tmem, verdict=verdict), None)
-        # The review kinds never prove a defect, even at error level; any other review-level finding neither.
+        self.assertEqual(self.failure_kind(uninit, alias, tmem, verdict='review'), None)
+        # Under an error verdict the check stopped: they prove nothing, and it did not pass.
+        self.assertEqual(self.failure_kind(uninit, alias, tmem), 'checker_execution')
         for kind in ('uninitialized_read', 'alias_stale_read', 'tmem_lifetime_review'):
-            self.assertEqual(self.failure_kind(engine_error('x', kind=kind)), None)
+            self.assertEqual(self.failure_kind(engine_error('x', kind=kind)), 'checker_execution')
         self.assertEqual(self.failure_kind(engine_error('x', status='review', kind='data_race'), verdict='review'),
                          None)
         self.assertEqual(self.failure_kind(engine_error('x', status='review', kind='native_advisory_untyped'),
@@ -833,7 +833,7 @@ class EngineErrorSideTests(HarnessTool):
         # An error verdict with no finding at all is the checker's own failure.
         self.assertEqual(self.failure_kind(verdict='error'), 'checker_execution')
 
-    def test_bookkeeping_oob_alone_passes(self):
+    def test_bookkeeping_oob_alone_is_no_verdict(self):
         for message in [
                 # Recorded (v12o-v12q engines) and tirx-harness 0f9c751 forms.
                 'warp 10 failed: out-of-bounds access: raw shared address 18720 exceeds allocation or does not '
@@ -848,7 +848,9 @@ class EngineErrorSideTests(HarnessTool):
                 'not name a declared shared-memory view: the address is inside the CTA\'s shared memory (bytes [0, '
                 '196608)) but in no declared view']:
             with self.subTest(message=message):
-                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), None)
+                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), 'checker_execution')
+                with self.tool() as tool:  # it proves no defect, so the kernel goes on to the GPU tests
+                    self.assertEqual(tool.finding_class(engine_error(message, kind='oob')), 'unproven')
 
     def test_unsettled_oob_did_not_finish(self):
         # Past the end of the CTA's shared memory (perhaps a hardware fault: the GPU tests settle it), the
@@ -937,12 +939,12 @@ class EngineErrorSideTests(HarnessTool):
             with self.subTest(message=message):
                 self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), 'checker_findings')
 
-    def test_umbrella_kinds_alone_pass(self):
+    def test_umbrella_kinds_alone_are_no_verdict(self):
         for kind in ('completion_source_operation_failed', 'completion_source_not_quiescent',
                      'synchronization_collective_publication'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.failure_kind(engine_error('completion source failed: ...', kind=kind)),
-                                 None)
+                                 'checker_execution')
         # Not an umbrella kind, and in no list: unclassified, so the check did not finish.
         self.assertEqual(self.failure_kind(engine_error('x', kind='completion_sourcery')), 'checker_execution')
 
@@ -1002,11 +1004,11 @@ class EngineErrorSideTests(HarnessTool):
                                    ('deadlock', 'checker_execution'),
                                    ('setmaxnreg_divergence', 'checker_execution'),
                                    ('value_analysis_incomplete', 'checker_execution'),
-                                   ('schedule_dependent_atomic_value', None),
+                                   ('schedule_dependent_atomic_value', 'checker_execution'),
                                    ('tcgen_lifecycle_state_missing', 'checker_execution'),
                                    ('sync_causality_clock_overflow', 'checker_execution'),
                                    ('physical_race', 'checker_execution'),
-                                   ('completion_source_operation_failed', None)):
+                                   ('completion_source_operation_failed', 'checker_execution')):
                 with self.subTest(kind=kind):
                     result = tool.diagnostic({'tool': 'racecheck', 'report': {
                         'verdict': 'error', 'findings': [engine_error('x', kind=kind)]}})
@@ -1049,7 +1051,7 @@ class EngineErrorSideTests(HarnessTool):
                 self.assertEqual(result['failure_kind'], 'checker_findings', finding['kind'])
             result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [
                 {'kind': 'uninitialized_read', 'message': 'read'}]}})
-            self.assertIsNone(result['failure_kind'])
+            self.assertEqual(result['failure_kind'], 'checker_execution')
 
     def test_typed_kernel_findings_are_still_graded(self):
         for kind in ('oob', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
