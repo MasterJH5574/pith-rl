@@ -356,6 +356,18 @@ def start_steps(path, digest, start_kernel):
     return {f'{START_STEPS}/{name}': text.encode() for name, text in record['steps'].items()}
 
 
+def check_reuse_files(check_reuse, record, start_kernel):
+    """({sandbox path: bytes} for "check_reuse", why the step record [path, sha256] is not among them or None). A record
+    that is gone or was made again since the controller read it only means that the checks run."""
+    files = {CHECK_REUSE: b'on\n'} if check_reuse else {}
+    if not files or not record:
+        return files, None
+    try:
+        return {**files, **start_steps(*record, start_kernel)}, None
+    except Exception as error:  # whatever it is, the episode can go on without the record
+        return files, f'{type(error).__name__}: {error}'
+
+
 def start_guide(files, guide):
     """The verified sandbox files with the task guide worded for a start-kernel episode; raises unless
     the guide has the from-scratch sentence exactly once."""
@@ -1377,10 +1389,8 @@ def main():
     if args.start_kernel:
         spec_files = start_guide(spec_files, guide)
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
-    if args.check_reuse:
-        spec_files[CHECK_REUSE] = b'on\n'
-        if args.start_steps:
-            spec_files.update(start_steps(*args.start_steps, args.start_kernel))
+    reuse_files, unused_steps = check_reuse_files(args.check_reuse, args.start_steps, args.start_kernel)
+    spec_files.update(reuse_files)
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
@@ -1461,7 +1471,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         raise RuntimeError(f'Enroot startup failed: {startup}')
     print(json.dumps({'ready': True, 'memory_limit': step_memory_limit(),
                       'cpus': sorted(os.sched_getaffinity(0)), 'started': started,
-                      'numsim_prebuilt': seed}), flush=True)
+                      'numsim_prebuilt': seed, **({'start_steps_unused': unused_steps} if unused_steps else {})}), flush=True)
     judge_builds = 0
     try:
         while line := sys.stdin.buffer.readline(2_000_001):

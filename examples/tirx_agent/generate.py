@@ -293,8 +293,9 @@ def one_gate_run_setting(config):
 
 def long_check_setting(config):
     """"long_check_from_probe" (default false): evaluate checks bytes whose check in a command of this episode seems to have
-    taken longer than the gate's budget once, with the retry's CPUs and time limit (checked_evaluator.long_check). It
-    needs commands that may run longer than the budget ("sandbox_command_seconds")."""
+    taken longer than the gate's budget once, with the retry's CPUs and time limit (checked_evaluator.long_check; with
+    "check_reuse" also bytes whose kept steps together took longer, start_steps.kept_seconds). It needs commands that may
+    run longer than the budget ("sandbox_command_seconds")."""
     from .checked_evaluator import CPU_GATE_SECONDS
     known = config.get('long_check_from_probe', False)
     if not isinstance(known, bool):
@@ -926,6 +927,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
             checked.load_check = getattr(env, 'load_check', None)
+            unused = (getattr(env, 'ready', None) or {}).get('start_steps_unused')
+            if unused:
+                sample.metadata['tirx_start_steps'] = {'available': False, 'reason': f'the sandbox did not get the record: {unused}'}
+                print(f'{directory.name}: start kernel {start.id}: its checks run as usual ({unused})', flush=True)
+            if long_check_from_probe and check_reuse:
+                checked.kept_seconds = lambda sha256: start_steps.kept_seconds(env, sha256)
             if runner:
                 await run_tool.seed(env, launch_deadline=launch_deadline)
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',

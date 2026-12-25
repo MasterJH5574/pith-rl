@@ -635,6 +635,8 @@ def check_expression_size(func):
             PROGRESS.large_expression(size, getattr(found[0], 'loc', None))
     except Exception:
         return
+    if size is None:
+        cut_short()
     if size is not None and size > EXPRESSION_NODES:
         raise ExpressionTooLarge(
             f'The kernel cannot be compiled: one expression has more than {EXPRESSION_NODES:,} operations once written '
@@ -687,11 +689,12 @@ def ranges(numbers):
 
 
 def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monotonic):
-    """SHUFFLE_WARNING for each kernel statement among IR `nodes` whose constant operands leave lanes their own value."""
+    """SHUFFLE_WARNING for each kernel statement among IR `nodes` whose constant operands leave lanes their own value; None
+    when the walk takes more than `seconds`."""
     started, found, target = clock(), {}, os.path.realpath(str(path))
     for number, node in enumerate(nodes):
         if number % 1024 == 0 and clock() - started > seconds:
-            return []
+            return None
         if getattr(getattr(node, 'op', None), 'name', None) != 'tirx.ptx.shfl_sync':
             continue
         # (destination, source, b, c, membermask, mode, type, ...)
@@ -732,9 +735,12 @@ def note_warnings(func, path):
         return
     try:
         from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
-        WARNINGS[:] = shuffle_warnings(post_order_nodes(func.body), path)
+        found = shuffle_warnings(post_order_nodes(func.body), path)
+        WARNINGS[:] = found or []
     except Exception:
-        return
+        found = None
+    if found is None:
+        cut_short()
 
 
 # Two calls that tracing accepts and code generation cannot turn into CUDA code. The model's own checks refuse them as a
@@ -2010,14 +2016,20 @@ STOPPED_RUN_END = 300
 BEGAN = time.monotonic()
 
 
+def cut_short():
+    """Tell Steps that a time limit, or trouble of its own, ended a part of the step that runs: the step is not kept."""
+    if STEPS:
+        STEPS.cut = True
+
+
 def in_time(run, seconds):
     """(run()'s report from a forked child, None), or (None, why there is none: a key of SECOND_RUN)."""
     try:
         report, why = _forked(run, seconds) if seconds > 0 else (None, 'no time')
     except OSError:  # no process or temporary file
         report, why = None, 'failed'
-    if STEPS and report is None:
-        STEPS.cut = True
+    if report is None:
+        cut_short()
     return report, why
 
 
@@ -3276,9 +3288,9 @@ OWN_IMPORTS = frozenset(('__future__', 'collections', 'dataclasses', 'functools'
                          'tirx_kernels', 'tvm_tirx', 'typing'))
 OUTSIDE_NAMES = frozenset(('__import__', '__loader__', '__spec__', '__builtins__', 'compile', 'eval', 'exec', 'globals', 'hash',
                            'id', 'input', 'open', 'vars'))
-# The command's deadline, which differs in every command (Steps.cut), and what the shell itself changes.
+# The command's deadline, which differs in every command (cut_short), and what the shell itself changes.
 OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', 'PWD', 'OLDPWD', 'SHLVL', '_'))
-IMPORT_FILES = 100
+IMPORT_FILES, IMPORT_BYTES = 100, 64 * 1024**2
 STEPS = None  # main's Steps while the model's own check runs in a sandbox with CHECK_REUSE; None in the CPU gate
 
 
@@ -3295,7 +3307,8 @@ def self_contained(source):
             return False
         if isinstance(node, ast.Name) and node.id in OUTSIDE_NAMES:
             return False
-        if isinstance(node, ast.Attribute) and node.attr.startswith('__'):
+        # Two start kernels set kernel.__annotations__, which the source contract allows; it leads to nothing outside the file.
+        if isinstance(node, ast.Attribute) and node.attr.startswith('__') and node.attr != '__annotations__':
             return False
     return True
 
@@ -3305,13 +3318,22 @@ def digests(files):
 
 
 def import_files(folders):
-    """The files in these folders; OSError for too many."""
-    found = []
-    for file in (file for folder in folders for file in folder.rglob('*')):
-        if '__pycache__' not in file.parts and file.is_file():
-            found.append(file)
-        if len(found) > IMPORT_FILES:
-            raise OSError(f'more than {IMPORT_FILES} files')
+    """The files in these folders of the import path; OSError for too many or too large ones, and where an import may read more
+    than this walk does: an archive in place of a folder, or a link to a folder, which rglob does not enter."""
+    found, size = [], 0
+    for folder in folders:
+        if folder.exists() and not folder.is_dir():
+            raise OSError(f'{folder} is not a folder')
+        for file in folder.rglob('*'):
+            if '__pycache__' in file.parts:
+                continue
+            if file.is_symlink() and file.is_dir():
+                raise OSError(f'{file} is a link to a folder')
+            if file.is_file():
+                found.append(file)
+                size += file.stat().st_size
+            if len(found) > IMPORT_FILES or size > IMPORT_BYTES:
+                raise OSError(f'more than {IMPORT_FILES} files or {IMPORT_BYTES} bytes')
     return sorted(found)
 
 
@@ -3323,20 +3345,26 @@ def settled(result):
 class Steps:
     """The step results that a command can use in place of a run, and those that it keeps for later commands.
 
-    One file for each result: the sha256 of the rest, then JSON with the step, the bytes' sha256, when it ran, check()'s own
-    result, and what else the step left for main: WARNINGS, MBARRIERS and the files of a dump. Main words a kept result as it
-    words one of a step that ran."""
+    One file for each result: the sha256 of the rest, then JSON with the step, the bytes' sha256, the entry, the seconds it
+    ran (these four first, for start_steps.kept_seconds), when it ran, check()'s own result, and what else the step left for
+    main: WARNINGS, MBARRIERS and the files of a dump. Main words a kept result as it words one of a step that ran.
 
-    def __init__(self, path, entry, workspace):
-        self.path, self.entry, self.workspace = str(path), entry, workspace
+    Trouble of the store never fails a command: a step without a name, or whose file cannot be read, runs."""
+
+    def __init__(self, path, entry, workspace, find=True):
+        """find: whether kept results are used; False where main could not word one."""
+        self.path, self.entry, self.workspace, self.finds = str(path), entry, workspace, find
         self.again = {}   # {step: (where, when)} of the steps that did not run again
         self.dumped = {}  # the files of the dump that runs (write_dump)
-        self.cut = False  # whether a time limit ended a part of the step that runs (in_time)
+        self.cut = False  # whether a part of the step that runs did not end by itself (cut_short)
         # As the command began: a library that a step imports may change both for the steps after it.
         self.environment = sorted(item for item in os.environ.items() if item[0] not in OTHER_ENVIRONMENT)
-        folders = dict.fromkeys(Path(entry).resolve() for entry in sys.path)
-        writable = [Path(top).resolve() for top in (workspace, tempfile.gettempdir())]  # the sandbox has one in the workspace
-        self.imports = [folder for folder in folders if any(folder.is_relative_to(top) for top in writable)]
+        try:
+            folders = dict.fromkeys(Path(entry).resolve() for entry in sys.path)
+            writable = [Path(top).resolve() for top in (workspace, tempfile.gettempdir())]  # the sandbox has one in the workspace
+            self.imports = [folder for folder in folders if any(folder.is_relative_to(top) for top in writable)]
+        except Exception:  # such as a loop of links: no step has a name (key)
+            self.imports = None
 
     def key(self, step):
         """(the name of the step's file, the sha256 of the kernel's bytes, the kernel file's stat), or None where the step
@@ -3345,20 +3373,20 @@ class Steps:
         try:
             stat = os.stat(self.path)
             source = Path(self.path).read_bytes()
-            if not self_contained(source.decode()):
+            if self.imports is None or not self_contained(source.decode()):
                 return None
             read = [*sorted(Path(__file__).resolve().parent.glob('*.py')), *sorted(TASKS.glob('*.json')),
                     *import_files(self.imports)]
             sha256 = hashlib.sha256(source).hexdigest()
             parts = [sha256, os.path.realpath(self.path), KERNEL_FILE, step, self.entry, digests(read), self.environment]
-        except (OSError, UnicodeDecodeError):
+        except Exception:  # whatever it is, the step can still run
             return None
         name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
         return f'{name}.json', sha256, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
     def find(self, step):
         """The kept result of the step for the bytes that the file has now, with a dump's files written; None without one."""
-        key = self.key(step)
+        key = self.key(step) if self.finds else None
         for folder, where in ((START_STEPS, BEFORE), (self.workspace / STEP_STORE, HERE)) if key else ():
             kept = self.read(folder / key[0], step, key[1])
             if kept is None:
@@ -3385,34 +3413,44 @@ class Steps:
             kept = json.loads(text)
             result, files, kept['mbarriers'] = kept['result'], kept['files'], dict(kept['mbarriers'])
             texts = [kept['at'], *kept['warnings'], *files.values()]
+            report = result.get('report', {})
+            parts = [report, *(report.get('findings') or [])]
             same = (kept['step'], kept['sha256'], result['tool'], result['source_sha256']) == (step, sha256, step, sha256)
-            if (same and settled(result) and all(isinstance(text, str) for text in texts) and kept['path'] in (None, self.path)
+            if (same and settled(result) and all(isinstance(text, str) for text in texts)
+                    and all(isinstance(part, dict) for part in parts)
+                    and all(isinstance(lines, list) for lines in kept['mbarriers'].values()) and kept['path'] in (None, self.path)
                     and set(files) == set(dump_files() if step == 'dump' else ())):
                 return kept
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, MemoryError):
+        except Exception:
             pass
         return None
 
     def run(self, step, check):
-        """check()'s result, kept if the step ended with a verdict that no time limit had a part in, on these very bytes:
-        the file and all else the key covers are untouched since before the step."""
-        key, at = self.key(step), time.strftime(CHECKED_AT)
+        """check()'s result, kept if the step ended with a verdict on these very bytes: the file and all else the key covers
+        are untouched since before the step.
+
+        A step of which a time limit ended a part is not kept (cut_short): a run of its own (in_time), the walk for warnings
+        or for the size of an expression. The limits of checker_compat's two analyses (ANALYSIS_SECONDS, DATA_SECONDS) do not
+        count: past one the step runs the fuller check that needs no analysis, whose verdict holds as well, so a slow machine
+        can lead to that one being kept."""
+        key, at, began = self.key(step), time.strftime(CHECKED_AT), time.monotonic()
         self.dumped, self.cut = {}, False
         result = check()
+        seconds = round(time.monotonic() - began, 1)
         if (key is not None and settled(result) and not self.cut and key == self.key(step)
                 and (result.get('tool'), result.get('source_sha256')) == (step, key[1])):
             try:
-                self.keep(step, key, at, result)
-            except (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError, MemoryError):
+                self.keep(step, key, at, seconds, result)
+            except Exception:
                 pass  # the next one runs
         return result
 
-    def keep(self, step, key, at, result):
+    def keep(self, step, key, at, seconds, result):
         if step == 'dump' and dict.fromkeys(dump_files()) | self.dumped != {
                 name: (self.workspace / name).read_text() for name in dump_files()}:
             return  # a dump beside this one replaced its files
-        content = {'step': step, 'sha256': key[1], 'at': at, 'path': None, 'result': result, 'warnings': WARNINGS,
-                   'mbarriers': sorted(MBARRIERS.items()), 'files': self.dumped}
+        content = {'step': step, 'sha256': key[1], 'entry': self.entry, 'seconds': seconds, 'at': at, 'path': None,
+                   'result': result, 'warnings': WARNINGS, 'mbarriers': sorted(MBARRIERS.items()), 'files': self.dumped}
         parts, size = [], 0
         for part in json.JSONEncoder().iterencode(content):  # a report can be too large to write out at all (bound_result)
             parts.append(part)
@@ -3431,9 +3469,9 @@ class Steps:
             os.replace(scratch, folder / key[0])
         finally:
             scratch.unlink(missing_ok=True)
-        total = 0
+        total = 0  # of every file: a command killed as it wrote one left its scratch file
         for count, (_, size, file) in enumerate(sorted(((one.stat().st_mtime_ns, one.stat().st_size, one)
-                                                        for one in folder.glob('*.json')), reverse=True), 1):
+                                                        for one in folder.iterdir() if one.is_file()), reverse=True), 1):
             total += size
             if count > STEPS_KEPT or total > STORE_BYTES:
                 file.unlink(missing_ok=True)
@@ -3461,11 +3499,24 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = arguments(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
+    steps = Steps(options.path, options.entry, workspace) if CHECK_REUSE.is_file() else None
+    try:
+        return command(options, workspace, stdout, steps)
+    except OSError:  # nobody reads the output, or the disk is full
+        raise
+    except Exception:
+        if not (steps and steps.again):
+            raise
+        # A kept result that is none of this tool's, whatever is odd in it: the steps run, and their results replace it.
+        return command(options, workspace, stdout, Steps(options.path, options.entry, workspace, find=False))
+
+
+def command(options, workspace, stdout, steps):
+    """The command's exit code, its result printed and saved. steps: Steps, or None without CHECK_REUSE."""
     global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH, STEPS
     KERNEL_FILE = Path(options.path).name
     KERNEL_PATH = None if KERNEL_FILE == 'kernel.py' else os.path.realpath(options.path)
     artifact = str(workspace / (options.mode + '-report.json'))
-    steps = Steps(options.path, options.entry, workspace) if CHECK_REUSE.is_file() else None
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
 
     def saved(result):

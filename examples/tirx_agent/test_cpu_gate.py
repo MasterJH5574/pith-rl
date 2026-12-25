@@ -1249,11 +1249,12 @@ class UnseededSandboxTests(unittest.IsolatedAsyncioTestCase):
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
 
-    async def evaluate(self, *gates, runtime=None, **options):
+    async def evaluate(self, *gates, runtime=None, kept_seconds=None, **options):
         from .checked_evaluator import CheckedEvaluator
         with tempfile.TemporaryDirectory() as directory:
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused',
                                          execution_runtime=runtime or {'backend': 'enroot'}, **options)
+            evaluator.kept_seconds = kept_seconds
             self.assertEqual(evaluator.cpu_gate_seconds, 600)
             evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.0})
             with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=list(gates)) as made:
@@ -1448,6 +1449,13 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('one_run', json.dumps(tool_result(report, 1, None, next_steps='v2')))
             # As a retry costs the model's clock: the budget at most.
             self.assertEqual({k: round(v) for k, v in clock.waits.items()}, {'cpu_gate_overrun': 300} if known else {})
+
+    async def test_kept_steps_that_ran_longer_than_the_budget_have_the_retrys_limit_and_no_say_in_the_verdict(self):
+        from .checked_evaluator import CPU_GATE_SECONDS, ESCALATION_SECONDS
+        for seconds, limit in ((CPU_GATE_SECONDS + 1, ESCALATION_SECONDS), (float('inf'), ESCALATION_SECONDS), (CPU_GATE_SECONDS, 600),
+                               (float('nan'), 600), (None, 600)):
+            report, count, _, _ = await self.evaluate(killed_gate(clean=True), kept_seconds=seconds and AsyncMock(return_value=seconds))
+            self.assertEqual((report['correct'], count, self.made.call_args.kwargs['command_timeout']), (True, 1, limit), seconds)
 
     def test_a_long_check_is_guessed_from_a_command_on_the_same_bytes(self):
         from .checked_evaluator import CPU_GATE_SECONDS, long_check

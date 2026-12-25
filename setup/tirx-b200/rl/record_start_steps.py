@@ -6,6 +6,8 @@ $TIRX_RL_RUNTIME/start-steps, where the runs of the same executor with "check_re
 whose runs set that option; no judge request.
 
 A kernel whose probe did not pass, or left a step out, is not recorded and makes the exit status 1: its checks run as always.
+A record that a run of this setup can use is never replaced: its kernel is not probed again. To make one again, move it away
+while no run starts.
 
 usage (see record_start_steps.sh): record_start_steps.py OUTPUT_DIR [--parallel N] [VARIANT...]   (default: every variant)
 """
@@ -24,7 +26,7 @@ from examples.tirx_agent import run_tool, start_kernel, start_steps  # noqa: E40
 from examples.tirx_agent.task_registry import SANDBOX_MEMORY  # noqa: E402
 
 PROBE_SECONDS = 3600
-STORE = '/workspace/.cache/tirx-checks'  # harness_check.STEP_STORE
+STORE = start_steps.STORE
 # A command's output is captured to 16,000 bytes, so a file leaves the sandbox compressed and in pieces.
 PIECE = 12_000
 READ = ('import base64,gzip,sys;d=base64.b64encode(gzip.compress(open(sys.argv[1],"rb").read(),mtime=0)).decode();'
@@ -78,6 +80,10 @@ async def main():
         async with slots:
             try:
                 image = default_image(runtime, variant.task)
+                kept, said = start_steps.find(variant, image, runtime)
+                if kept:
+                    print(f"{variant.id}: kept the record made at {said['recorded_at']}, {kept['path']}", flush=True)
+                    return True
                 async with make_environment(image, task=variant.task, runtime=runtime, log_dir=args.output / variant.id,
                                             memory=SANDBOX_MEMORY, workspace_size='4g', command_timeout=PROBE_SECONDS,
                                             start_kernel=variant.sha256, check_reuse=True) as env:

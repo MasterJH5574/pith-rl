@@ -1132,6 +1132,41 @@ class CheckScriptTests(unittest.IsolatedAsyncioTestCase):
                      'needs the controller environment')
 class GenerateTests(unittest.IsolatedAsyncioTestCase):
     """generate() itself, its model, sandbox and evaluator faked: the config key reaches run_episode."""
+    ready = None  # what the sandbox's worker said when it was ready
+
+    async def test_only_check_reuse_looks_for_the_step_record_and_hands_it_to_the_sandbox(self):
+        from . import start_steps
+        record, said = {'path': '/p', 'sha256': 'd'}, {'available': True}
+        gone = {'available': False, 'reason': 'the sandbox did not get the record: gone'}
+        with tempfile.TemporaryDirectory() as scratch:
+            for name, setting, ready, found, given, told in (
+                    ('off', {}, None, 0, {}, None), ('on', {'check_reuse': True}, {'ready': True}, 1,
+                                                     {'check_reuse': True, 'start_steps': record}, said),
+                    ('lost', {'check_reuse': True}, {'start_steps_unused': 'gone'}, 1,
+                     {'check_reuse': True, 'start_steps': record}, gone)):
+                with self.subTest(name), mock.patch.object(start_steps, 'find', return_value=(record, said)) as find, \
+                        mock.patch.object(self, 'ready', ready):
+                    sample, _, _ = await self.run_generate(Path(scratch) / name, **setting)
+                    self.assertEqual(find.call_count, found)
+                    self.assertEqual([{k: one[k] for k in ('check_reuse', 'start_steps') if k in one} for one in self.sandboxes], [given])
+                    self.assertEqual(sample.metadata.get('tirx_start_steps'), told)
+
+    async def test_the_evaluator_can_ask_for_the_seconds_of_kept_steps(self):
+        class Asking:
+            kept_seconds = None
+
+            def __init__(self, evaluator):
+                self.evaluator = evaluator
+
+            async def __call__(self, source, metadata):
+                asked.append(self.kept_seconds and await self.kept_seconds('a' * 64))
+                return await self.evaluator(source, metadata)
+        long = {'long_check_from_probe': True, 'sandbox_command_seconds': 900}
+        with tempfile.TemporaryDirectory() as scratch:
+            for number, (setting, seconds) in enumerate((({'check_reuse': True}, None), (long, None), ({'check_reuse': True, **long}, 700.))):
+                asked = []
+                await self.run_generate(Path(scratch) / str(number), wrap=Asking, **setting)
+                self.assertEqual(asked, [seconds])
 
     async def run_generate(self, directory, latency=None, source=VARIANT.source, wrap=lambda evaluator: evaluator,
                            **setting):
@@ -1142,6 +1177,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         from slime.utils.types import Sample as SlimeSample
 
         directory.mkdir()
+        self.sandboxes = sandboxes = []  # the arguments of each
         config = {'runtime_id': 'r', 'judge_url': 'u', 'context_tokens': 131072, 'episode_turns': 180,
                   'episode_generated_tokens': 163840, 'episode_seconds': 5400, 'compaction': False,
                   'low_context_tokens': 4096, 'turn_generation_tokens': 6144, 'observation_lines': 120, **setting}
@@ -1156,6 +1192,8 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         reads = list(source) if isinstance(source, list) else [source]  # kernel.py at each read, then the last again
 
         class Sandbox:
+            ready = self.ready
+
             async def __aenter__(self):
                 return self
 
@@ -1163,7 +1201,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 return None
 
             async def run(self, command):
-                return {'exit_code': 0, 'output': '', 'timed_out': False}
+                return {'exit_code': 0, 'output': '700.0' if 'kept = {}' in command else '', 'timed_out': False}
 
             async def artifact(self):
                 return reads.pop(0) if len(reads) > 1 else reads[0]
@@ -1186,7 +1224,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch('slime.utils.http_utils.post', post), \
                 mock.patch.object(explore_b200, 'observation_formatter', lambda *_: qwen_observation), \
                 mock.patch.object(explore_b200, 'assistant_turn_end', lambda *_: '<|im_end|>'), \
-                mock.patch.object(generate, 'make_environment', lambda *_, **__: Sandbox()), \
+                mock.patch.object(generate, 'make_environment', lambda *_, **given: sandboxes.append(given) or Sandbox()), \
                 mock.patch('examples.tirx_agent.checked_evaluator.CheckedEvaluator', lambda *_, **__: wrap(evaluator)):
             segments = await generate.generate(args, sample, {'temperature': 1})
         return sample, segments, evaluator

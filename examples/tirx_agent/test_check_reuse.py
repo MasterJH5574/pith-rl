@@ -1,5 +1,6 @@
 """harness_check.py with "check_reuse": the finished steps on the same bytes answer later commands (Steps)."""
 import contextlib
+import functools
 import hashlib
 import io
 import itertools
@@ -124,7 +125,13 @@ class StepTests(Reuse):
         with self.harness() as tool:
             self.check(tool, 'racecheck')
             left, tool.CHECKED_AT = dict(tool.MBARRIERS), 'later'
-            tool.MBARRIERS.clear()
+            find = tool.Steps.find
+
+            def after_another_step(steps, step):
+                tool.MBARRIERS.clear()
+                tool.MBARRIERS[24] = ['of the step before']
+                return find(steps, step)
+            tool.Steps.find = after_another_step
             _, printed, report = self.check(tool, 'racecheck')
             self.assertEqual((tool.MBARRIERS, len(self.ran)), (left, 1))
             self.assertIn(report['checked']['at'], printed['repeated'])  # when it ran, not when it was asked for again
@@ -199,6 +206,31 @@ class StepTests(Reuse):
             self.check(tool)
             self.assertEqual(self.runs(tool)[0], ['synccheck'])
 
+    def test_a_step_whose_walk_for_warnings_or_sizes_ran_out_of_time_is_not_kept(self):
+        import types
+        modules = {name: types.ModuleType(name) for name in ('tirx_harness', 'tirx_harness.numsim', 'tirx_harness.numsim.transpiler',
+                                                             'tirx_harness.numsim.transpiler.native_frontend')}
+        for walk in ('note_warnings', 'check_expression_size'):
+            for name, nodes, runs in (('whole', lambda body: iter(()), []), ('late', lambda body: iter([None]), ['racecheck']),
+                                      ('trouble', mock.Mock(side_effect=RuntimeError), ['racecheck'])):
+                if (walk, name) == ('check_expression_size', 'trouble'):
+                    continue
+                with self.subTest(walk, name=name), self.harness() as tool, mock.patch.dict('sys.modules', modules):
+                    modules['tirx_harness.numsim.transpiler.native_frontend'].post_order_nodes = nodes
+                    if name == 'late':
+                        tool.EXPRESSION_SECONDS = -1
+                        tool.shuffle_warnings = functools.partial(tool.shuffle_warnings, seconds=-1)
+                    step = tool.check_registry_task
+
+                    def walked(path, mode, task):
+                        result = step(path, mode, task)
+                        getattr(tool, walk)(*[types.SimpleNamespace(body=None), path][:2 if walk == 'note_warnings' else 1])
+                        return result
+                    tool.check_registry_task = walked
+                    source = SOURCE + f'# {walk} {name}\n'
+                    self.check(tool, 'racecheck', source=source)
+                    self.assertEqual(self.runs(tool, 'racecheck', source=source)[0], runs)
+
     def test_a_killed_step_leaves_nothing_and_the_finished_ones_stay(self):
         with self.harness() as tool:
             step = tool.check_registry_task
@@ -269,6 +301,45 @@ class StepTests(Reuse):
                     for i in range(tool.IMPORT_FILES):
                         (folder / f'{i}.txt').write_text('')
                     for _ in range(2):
+                        self.assertEqual(self.runs(tool, 'racecheck')[0], ['racecheck'])
+
+    def test_the_checkers_own_files_are_a_part_of_the_name(self):
+        with self.harness() as tool:
+            (self.root / 'opt').mkdir()
+            tool.__file__ = str(self.root / 'opt/harness_check.py')
+            for text in ('1', '2'):
+                (self.root / 'opt/checker_compat.py').write_text(text)
+                self.assertEqual(self.runs(tool, 'racecheck')[0], ['racecheck'])
+                self.assertEqual(self.runs(tool, 'racecheck')[0], [])
+
+    def test_a_step_whose_imports_cannot_all_be_read_runs(self):
+        def loop(folder):
+            folder.symlink_to(folder.name)
+
+        def huge(folder):
+            folder.mkdir()
+            with (folder / 'big.bin').open('w') as file:
+                os.truncate(file.name, 1 << 27)  # sparse
+
+        def linked(folder):
+            (folder / 'real').mkdir(parents=True)
+            (folder / 'package').symlink_to('real')
+
+        def archive(folder):
+            folder.write_text('a zip file')
+        for number, make in enumerate((loop, huge, linked, archive)):
+            folder = self.work / make.__name__
+            make(folder)
+            with self.subTest(make.__name__), self.harness() as tool, mock.patch.object(tool.sys, 'path', [*tool.sys.path, str(folder)]):
+                for _ in range(2):
+                    self.assertEqual(self.runs(tool, 'racecheck', source=SOURCE + f'# {number}\n'), (['racecheck'], None))
+
+    def test_any_trouble_with_the_name_or_the_file_only_means_a_run(self):
+        for name in ('digests', 'self_contained'):
+            for error in (MemoryError, RuntimeError, AttributeError):
+                with self.subTest(name, error=error), self.harness() as tool:
+                    self.check(tool, 'racecheck', source=SOURCE)
+                    with mock.patch.object(tool, name, side_effect=error):
                         self.assertEqual(self.runs(tool, 'racecheck')[0], ['racecheck'])
 
     def test_a_result_that_names_the_file_is_for_the_same_spelling(self):
@@ -346,7 +417,10 @@ class StepTests(Reuse):
                          "X = open('t').read()", "X = eval('1')", 'X = math.__loader__', 'X = ('):
                 with self.subTest(line):
                     self.assertFalse(tool.self_contained(SOURCE + line + '\n'))
-            self.assertTrue(tool.self_contained(VARIANT.source))
+            for name in start_kernel.variants():
+                self.assertTrue(tool.self_contained(start_kernel.get_variant(name).source), name)
+            self.assertTrue(tool.self_contained(SOURCE + 'def kernel(A):\n    pass\nkernel.__annotations__ = {"A": int}\n'))
+            self.assertFalse(tool.self_contained(SOURCE + 'def kernel(A):\n    pass\nX = kernel.__globals__\n'))
             for _ in range(2):
                 self.assertEqual(self.runs(tool, 'racecheck', source=SOURCE + 'import helper\n')[0], ['racecheck'])
 
@@ -385,6 +459,17 @@ class StepTests(Reuse):
                     file.write_text(text)
                     self.assertEqual(self.runs(tool, 'racecheck')[0], ['racecheck'])
                     self.assertEqual(self.runs(tool, 'racecheck')[0], [])
+            for name, text in {'a report that is none': signed(result={**result, 'report': 'x'}),
+                               'findings that are none': signed(result={**result, 'report': {'verdict': 'clean', 'findings': 3}}),
+                               'odd mbarriers': signed(mbarriers=[[8, 3]]),
+                               'a report that main cannot word': signed(result={**result, 'report': {'steps': {'a': 1}}})}.items():
+                for command in ('racecheck', 'probe'):
+                    with self.subTest(name, command=command):
+                        file.write_text(text)
+                        ran, note = self.runs(tool, command)
+                        self.assertIn('racecheck', ran)
+                        self.assertNotIn('racecheck', str(note))
+                        self.assertEqual(self.runs(tool, 'racecheck')[0], [])
             for name, plant in {'a folder': Path.mkdir, 'a pipe': os.mkfifo}.items():
                 with self.subTest(name):
                     file.unlink()
@@ -403,6 +488,13 @@ class StepTests(Reuse):
             tool.STORE_BYTES = 2 * max(file.stat().st_size for file in self.store().iterdir())
             self.check(tool, 'racecheck', source=SOURCE + '# 9\n')
             self.assertEqual(len(list(self.store().iterdir())), 2)
+            for i in range(3):  # what commands killed as they wrote left
+                left = self.store() / f'.{i}.json.99'
+                left.write_text('x')
+                os.utime(left, (i, i))
+            tool.STEPS_KEPT, tool.STORE_BYTES = 3, 1024**2
+            self.check(tool, 'racecheck', source=SOURCE + '# 10\n')
+            self.assertEqual([p.name[0] == '.' for p in self.store().iterdir()], [False] * 3)
             full = mock.patch.object(tool.os, 'replace', side_effect=OSError(28, 'No space left on device'))
             with full:
                 steps = tool.Steps(self.work / 'kernel.py', None, self.work)

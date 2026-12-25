@@ -92,7 +92,7 @@ ESCALATION_CPUS = 8
 # "one_cpu_gate_run" (generate.py; off by default, an experiment) gives every gate the retry's resources from the
 # start, so a check over the budget goes on instead of starting again. The model's clock is charged as before.
 # "long_check_from_probe" (generate.py; off by default) does so only for bytes whose check in a command of the episode
-# already took longer than the budget (long_check).
+# already took longer than the budget (long_check), or whose steps kept in the episode's sandbox did (kept_seconds).
 
 
 def gate_cpus(runtime):
@@ -299,6 +299,9 @@ class CheckedEvaluator:
         self.cpu_gate_times = {}  # sha256 -> the _gate_time of the gate run that cleared those bytes
         # The episode sandbox's load_check(source) (EnrootEnvironment), set once that sandbox is open; None: the gate only.
         self.load_check = None
+        # kept_seconds(sha256): the seconds of the check steps whose results the episode sandbox keeps for these bytes, set
+        # with load_check where commands can be answered from them: such a command is short whatever its check takes.
+        self.kept_seconds = None
         self.gate_runs = []  # the CPU gate runs since the last report (cpu_gate_runs)
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         # sha256 -> (gate run at its time limit, its preflight), while no sandbox for the longer run could be set up
@@ -409,7 +412,8 @@ class CheckedEvaluator:
         # The retry's resources from the start, and the option that gave them. They change no check and no verdict, only
         # how long a check may take.
         one_run = ('one_cpu_gate_run' if self.one_gate_run else
-                   'long_check_from_probe' if self.known_long(source_hash) else None)
+                   'long_check_from_probe' if self.known_long(source_hash) or self.kept_seconds is not None
+                   and await self.kept_seconds(source_hash) > CPU_GATE_SECONDS else None)
         # Bytes whose first run is known to reach its limit go straight to the longer run.
         result, original = (None, stem.name) if one_run else self.unescalated.get(source_hash, (None, stem.name))
         known = result is not None

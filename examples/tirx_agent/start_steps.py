@@ -8,17 +8,19 @@ probe left in the sandbox's own store, byte for byte, and an episode's sandbox h
 checker's files and the environment, so a file of anything else is never read.
 
 What such a name cannot cover is the image and the executor, so a record is only for the setup that made it (identity).
-Without one for this setup the checks run as always, and the episode's tirx_start_steps says so. evaluate has no record.
+Without one for this setup the checks run as always, and the episode's tirx_start_steps says so. No trouble with a record
+fails anything. evaluate has no record.
 """
 import hashlib
 import json
 import os
 from pathlib import Path
 
-from .enroot_worker import START_STEPS_LIMIT
+from .enroot_worker import START_STEPS, START_STEPS_LIMIT
 
 SCHEMA = 1
 STEPS = ('dump', 'racecheck', 'synccheck', 'numsim')
+STORE = '/workspace/.cache/tirx-checks'  # harness_check.STEP_STORE
 
 
 def _digest(value):
@@ -73,8 +75,8 @@ def save(content, directory=None):
 
 def find(variant, image, runtime, shape=None, directory=None):
     """({'path', 'sha256'} of the record file for the sandbox or None, the episode's tirx_start_steps)."""
-    parts = identity(variant, image, runtime, shape)
     try:
+        parts = identity(variant, image, runtime, shape)
         path = record_path(parts, directory)
         data = path.read_bytes()
         content = json.loads(data)
@@ -84,5 +86,39 @@ def find(variant, image, runtime, shape=None, directory=None):
                 {'available': True, 'recorded_at': content['at'], 'seconds': content['seconds']})
     except FileNotFoundError:
         return None, {'available': False, 'reason': 'no record of this start kernel for this setup'}
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except Exception as error:  # whatever it is, the checks can run
         return None, {'available': False, 'reason': f'unreadable record: {type(error).__name__}'}
+
+
+# The seconds that the steps kept for these bytes ran, from the start of each file (harness_check.Steps.keep): of a step kept
+# twice, by its place or before the episode, the longer one. --entry's test kernels are none of the gate's.
+KEPT_SECONDS = r"""timeout 20 python3 -I - <<'EOF'
+import os, re
+kept = {}
+for folder in FOLDERS:
+    for name in os.listdir(folder) if os.path.isdir(folder) else ():
+        try:
+            file = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                start = os.read(file, 400)
+            finally:
+                os.close(file)
+        except OSError:
+            continue
+        found = re.match(rb'[0-9a-f]{64}\n\{"step": "(STEPS)", "sha256": "DIGEST", "entry": null, "seconds": (\d+\.\d), ', start)
+        if found:
+            kept[found[1]] = max(float(found[2]), kept.get(found[1], 0))
+print(sum(kept.values()))
+EOF"""
+
+
+async def kept_seconds(environment, sha256):
+    """How long the check steps ran whose results this sandbox keeps for the bytes with this sha256, however short the
+    commands were that got them from there; 0 when that cannot be read. The model can write these files, so the number may
+    only choose a time limit (checked_evaluator), never a check or a verdict."""
+    try:
+        result = await environment.run(KEPT_SECONDS.replace('FOLDERS', repr((STORE, START_STEPS))).replace(
+            'STEPS', '|'.join(STEPS)).replace('DIGEST', sha256))
+        return 0. if result['exit_code'] or result['timed_out'] else float(result['output'])
+    except Exception:  # also a sandbox that has ended
+        return 0.
