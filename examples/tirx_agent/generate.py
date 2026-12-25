@@ -825,6 +825,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_reuse = config.get('evaluate_reuse', False)
     if not isinstance(evaluate_reuse, bool):
         raise ValueError('evaluate_reuse must be true or false')
+    # "check_reuse": true answers a CPU check command of the model on bytes that the same check already finished in
+    # this sandbox with that result, marked as repeated (harness_check.REPEATED); evaluate's checks always run. Off by default.
+    check_reuse = config.get('check_reuse', False)
+    if not isinstance(check_reuse, bool):
+        raise ValueError('check_reuse must be true or false')
     # "export_check": true answers an evaluate of a kernel.py that parses but has no export of either
     # form with core.NO_EXPORT, without evaluating it or recording a candidate; off by default.
     export_check = config.get('export_check', False)
@@ -906,6 +911,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                     log_dir=directory / 'commands', memory=sandbox_memory, workspace_size='4g',
                                     command_timeout=command_seconds,
                                     shape=sandbox_shape(task, shape), start_kernel=start.sha256 if start else None,
+                                    **({'check_reuse': True} if check_reuse else {}),
                                     step_seconds=episode_step_seconds(config, deferred_remeasure)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')

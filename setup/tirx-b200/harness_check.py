@@ -3299,6 +3299,133 @@ def note_removed(result, removed, workspace):
         dump['dump_files'] = DUMP_REMOVED.format(files=' and '.join(removed))
 
 
+# ---- The same check of the same bytes, asked again ---------------------------------------------------
+# In 20 GDN prefill episodes 30 of 171 checks repeated a finished one of the same file, 16% of the time spent on checks,
+# mostly because the command had kept only the last line of the output. An episode's sandbox with this file (config
+# "check_reuse", enroot_worker) answers such a command with what that check wrote and printed. The CPU gate's has none.
+CHECK_REUSE = Path('/opt/check_reuse')
+REPEATED = 'This is the result of the same check of the same bytes, made in this sandbox at {at}; the check did not run again.'
+CLOSING_REPEATED = '{tool}: {outcome}, from the same check of the same bytes at {at}; result in {file}'
+# The failures of a check that ran to its end. A check without a verdict, and one that stopped before the simulation (a
+# load or compile may have met a time limit), runs again.
+SETTLED_KINDS = (None, 'checker_findings', 'numerical_mismatch', 'out_of_bounds')
+REPEATS_KEPT, REPEAT_BYTES = 32, 16 * 1024**2
+# What a kernel file may use for its bytes alone to decide the check: nothing here reads another file, a clock or chance.
+OWN_IMPORTS = frozenset(('__future__', 'collections', 'dataclasses', 'functools', 'itertools', 'math', 'operator',
+                         'tirx_kernels', 'tvm_tirx', 'typing'))
+OUTSIDE_NAMES = frozenset(('__import__', '__loader__', '__spec__', '__builtins__', 'compile', 'eval', 'exec', 'globals', 'hash',
+                           'id', 'input', 'open', 'vars'))
+# Not the command's deadline (TIRX_COMMAND_LIMIT), which differs in every command and no result shows.
+CHECK_ENVIRONMENT = re.compile(r'(CARGO|LD|NUMSIM|OMP|OPENBLAS|PYTHON|RUST|TIRX|TVM)(?!_COMMAND_LIMIT)')
+
+
+def self_contained(source):
+    """Whether the file's bytes alone decide what it defines, as far as its text shows: False when in doubt."""
+    try:
+        nodes = list(ast.walk(ast.parse(source)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    for node in nodes:
+        if isinstance(node, ast.Import) and any(name.name.split('.')[0] not in OWN_IMPORTS for name in node.names):
+            return False
+        if isinstance(node, ast.ImportFrom) and (node.level or node.module.split('.')[0] not in OWN_IMPORTS):
+            return False
+        if isinstance(node, ast.Name) and node.id in OUTSIDE_NAMES:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr.startswith('__'):
+            return False
+    return True
+
+
+def repeat_record(options, workspace):
+    """(the file for the result of this check on these bytes, their sha256), or None where every check runs. Its name covers
+    what the result depends on: the bytes, the file's place, the check, the task's files, this checker and its environment."""
+    if not CHECK_REUSE.is_file():
+        return None
+    try:
+        source = Path(options.path).read_bytes()
+        if not self_contained(source.decode()):
+            return None
+        here = Path(__file__).resolve().parent
+        read = sorted(here.glob('*.py')) + sorted(TASKS.glob('*.json'))
+        parts = [hashlib.sha256(source).hexdigest(), os.path.realpath(options.path), options.mode, options.entry,
+                 [[path.name, hashlib.sha256(path.read_bytes()).hexdigest()] for path in read],
+                 sorted(item for item in os.environ.items() if CHECK_ENVIRONMENT.match(item[0]))]
+    except (OSError, UnicodeDecodeError):
+        return None
+    name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+    return workspace / '.cache/tirx-checks' / f'{name}.json', parts[0]
+
+
+def settled(result):
+    """Whether every check in the result ran to its end with a verdict."""
+    steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
+    return all(outcome(one) in ('passed', 'failed') and one.get('failure_kind') in SETTLED_KINDS
+               for one in [result, *(steps or {}).values()])
+
+
+def keep_repeat(record, options, workspace, result, code, report, printed):
+    """Keep what a settled check wrote and printed, for the same check of the same bytes."""
+    path, sha256 = record
+    if result.get('source_sha256') != sha256 or not settled(result):
+        return
+    try:
+        files = {name: (workspace / name).read_text() for name in dump_files()} if options.mode in ('dump', 'probe') else {}
+        text = json.dumps({'sha256': sha256, 'mode': options.mode, 'at': json.loads(report)['checked']['at'], 'code': code,
+                           'printed': printed, 'report': report, 'files': files})
+        if len(text) > REPEAT_BYTES:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = path.with_name(f'.{path.name}.{os.getpid()}')
+        try:
+            scratch.write_text(text)
+            os.replace(scratch, path)
+        finally:
+            scratch.unlink(missing_ok=True)
+        for old in sorted(path.parent.glob('*.json'), key=lambda one: one.stat().st_mtime)[:-REPEATS_KEPT]:
+            old.unlink(missing_ok=True)
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        pass  # the next one runs
+
+
+def repeated_check(record, options, workspace, stdout=None):
+    """The exit code of a check answered from the finished one of the same bytes: its files written and its result printed as
+    that check did, with `repeated` beside the reason. None, with nothing done, when there is none."""
+    path, sha256 = record
+    artifact = workspace / f'{options.mode}-report.json'
+    try:
+        kept = json.loads(path.read_text())
+        note, code = REPEATED.format(at=kept['at']), int(kept['code'])
+
+        def noted(text):
+            result = json.loads(text)
+            first = {k: result[k] for k in ('not_the_submission', 'status', 'reason') if k in result}
+            return json.dumps({**first, 'repeated': note, **result}, separators=(',', ':'))
+        printed, report = noted(kept['printed']), noted(kept['report'])
+        files = dict(kept['files'])
+        same = (kept['sha256'], kept['mode'], json.loads(report)['source_sha256']) == (sha256, options.mode, sha256)
+        if not same or len(printed.encode()) > PRINTED_BUDGET or not set(files) <= set(dump_files()):
+            return None
+        mark_outdated(options.path, options.mode, workspace)
+        history = workspace / 'harness-reports'
+        history.mkdir(exist_ok=True)
+        for name, text in files.items():
+            (workspace / name).write_text(text)
+        artifact.write_text(report)
+        (history / f'{options.mode}-{sha256}.json').write_text(report)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    show(printed, stdout)
+    stream = progress_stream() if stdout is None else None
+    if stream is not None:
+        try:
+            os.write(stream, (CLOSING_REPEATED.format(tool=options.mode, outcome=closing_outcome(json.loads(report)),
+                                                      at=kept['at'], file=artifact) + '\n').encode())
+        except OSError:
+            pass
+    return code
+
+
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = arguments(argv)
     if options.entry and options.mode == 'numsim':
@@ -3307,6 +3434,11 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     KERNEL_FILE = Path(options.path).name
     KERNEL_PATH = None if KERNEL_FILE == 'kernel.py' else os.path.realpath(options.path)
     artifact = str(workspace / (options.mode + '-report.json'))
+    record = repeat_record(options, workspace)
+    if record is not None:
+        code = repeated_check(record, options, workspace, stdout)
+        if code is not None:
+            return code
 
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
 
@@ -3352,7 +3484,10 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = saved(result)  # the printed result is bounded further, to fit the tool output
-    emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
+    whole = result
+    written = emit(dict(result), options.mode, workspace, label, stdout, checked=(options.path, started))
+    if record is not None:
+        keep_repeat(record, options, workspace, whole, 1 if failed else 0, *written)
     if progress is not None:
         progress.line(CLOSING_FINISHED.format(tool=options.mode, outcome=closing_outcome(result), file=artifact))
     return 1 if failed else 0
@@ -3360,7 +3495,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
 
 def emit(result, mode, workspace, label, stdout=None, checked=None):
     """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape). checked:
-    the file and when its check started, which the report files say after the reason (mark_outdated)."""
+    the file and when its check started, which the report files say after the reason (mark_outdated). Returns both texts."""
     whole = one_shape(result)
     said = {'checked': {'file': str(Path(checked[0]).resolve()), 'sha256': result['source_sha256'],
                         'at': checked[1]}} if checked and result['source_sha256'] else {}
@@ -3385,7 +3520,14 @@ def emit(result, mode, workspace, label, stdout=None, checked=None):
     printed = without_counts(one_shape({**label, **bound_result(result, budget, compact=True)}, whole))
     printed['full_report'] = artifact
     printed['archived_report'] = str(archived)
-    print(json.dumps(printed, separators=(',', ':'), default=str), file=stdout)
+    line = json.dumps(printed, separators=(',', ':'), default=str)
+    show(line, stdout)
+    return serialized, line
+
+
+def show(text, stdout=None):
+    """Print the result, and tell supervise that it is out."""
+    print(text, file=stdout)
     if PRINTED is not None:
         sys.stdout.flush()
         os.write(PRINTED, b'1')
