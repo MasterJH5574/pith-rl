@@ -23,9 +23,10 @@ A value may be off by one rounding to bfloat16 (half its spacing at the exact va
 error bound for FP32 arithmetic: with S = 16 sum_k |A W| for x, r = 1 / sqrt(mean(x^2) + EPS) and
     e = |NORM_W| r (S + |x| r rms(S)) + |y|
 it is S for V, e in channels 96 to 127 of Q and K, and |c| (e_i + |y_i|) + |s| (e_j + |y_j|) for a rotated pair.
-The 16 is for sums on tensor cores, which add 16 channels at a time. If each of these K / 16 = 336 additions is off by less
-than one unit in the last place of a partial sum, whatever the direction, the projection is off by at most
-336 2^-23 = 2^-14.6 of sum_k |A W|; the bound allows 2^-13, 3 times that.
+The 16 is for sums on tensor cores, which add 16 channels at a time: the products are cut to 2 bits below the last place of
+the partial sum and the sum is cut towards zero, so one of these K / 16 = 336 additions can lose several units in the last
+place (B200: 1.5 on average on the case `cancellation`). The worst input built for this model is off by 2^-13.4 of sum_k |A W|;
+the bound allows 2^-13.
 """
 import numpy as np
 

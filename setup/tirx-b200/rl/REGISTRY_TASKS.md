@@ -449,17 +449,19 @@ GEMM of 512 x 6144 x 5376 whose Q and K heads are normalized and rotated by a 3D
 input norm, AdaLN and the packing for several GPUs are left out. FlashInfer 0.6.18 has no such kernel. Of tirx_kernels,
 the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and a rotation, but no norm and another output.
 - Tolerance: one BF16 rounding plus 2^-17 of a forward error bound, in which the summed magnitudes of the projection
-  count 16 times: 2^-13 of them. 336 additions of 16 channels, each off by less than one unit in the last place, give at
-  most 2^-14.6; 2 gamma_K in the other GEMM tasks is 2^-10.6. Over 912 runs (orders, groupings, up to 84 accumulators,
+  count 16 times: 2^-13 of them. the B200 loses up to several units in the last
+  place per addition of 16 channels (worst input built for its rounding: 2^-13.4); 2 gamma_K in the other GEMM tasks is
+  2^-10.6. Over 912 runs (orders, groupings, up to 84 accumulators,
   three roundings), steps of 16 channels or more reach 9% of the 2^-13 and single channels rounded to nearest 3%; single
   channels rounded towards zero reach 128%. 43 wrong kernels fail the visible case; tokens with few channels show a
   second rounding to BF16, which the sum of all channels would hide.
 - The bound, the visible case and the case one_axis changed on December 24. Verdicts and timings of this task from before
   that are void; no calibration had been recorded.
-- Open: before the 16, the judge failed 4647 values of the control on sums that cancel, at up to 1.23 of the bound (step
-  5501454.1092); NumSim passes it. Rounding to nearest cannot give that on the same inputs (0 values fail). Rounding
-  towards zero after every 16 channels gives errors of that size (1.41), but fails 118553 values, so how the tensor cores
-  round is not settled.
+- Before the 16, the judge failed 4647 values of the control on sums that cancel, at up to 1.23 of the bound (step
+  5501454.1092); NumSim passes it. The cause is the hardware (step 5498018.3886): PyTorch's DeepGEMM and cuBLASLt forms are
+  off in the same way. A model of the tensor core (16 products cut to 2 bits below the last place of the partial sum, the
+  sum cut towards zero) gives all reported statistics and the 8 worst values of V. Rounded, the libraries would fail 4381
+  values of V under the old bound and none under this one (at most 0.17 of it). Q and K were not modelled.
 - POSITIONS steers addresses, so synccheck and racecheck run on the public ones. The control is
   `gemm_2048`'s with another epilogue and 96 tiles of 128x256: synccheck takes 50 s and racecheck 84 s with 8 CPUs of a
   GPU node. It passes NumSim on every case.
