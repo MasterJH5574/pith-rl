@@ -262,7 +262,7 @@ DOCS = ' See /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/docs/
 ORDERS = {
     'mma read, then copy':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
-        'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
+        'tcgen05.mma (async proxy); a barrier, a wait or a proxy fence alone does not count. The write by cp.async may have been '
         'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
         'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
@@ -272,7 +272,7 @@ ORDERS = {
         + DOCS + 'memory_proxies.md.',
     'copy, then mma read':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
-        'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
+        'tcgen05.mma (async proxy); a barrier, a wait or a proxy fence alone does not count. The write by cp.async may have been '
         'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
         'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
@@ -300,7 +300,7 @@ ORDERS = {
         + DOCS + 'memory_proxies.md.',
     'tcgen05.cp, then store':
         'The checker found no order between the write by st (generic memory proxy) and the read by tcgen05.cp '
-        '(async proxy); a barrier or wait alone does not count. The finding does not say which of them should '
+        '(async proxy); a barrier, a wait or a proxy fence alone does not count. The finding does not say which of them should '
         'come first. Orders it accepts, in the thread of the write: if the read needs this write, '
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.cp; if the write '
         'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
@@ -330,7 +330,7 @@ ORDERS = {
         'Two threads write overlapping bytes with the same statement, and nothing orders the writes.',
     'copy, then mma read of another warp':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
-        'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
+        'tcgen05.mma (async proxy); a barrier, a wait or a proxy fence alone does not count. The write by cp.async may have been '
         'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
         'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
@@ -362,7 +362,8 @@ class RaceOrderTests(HarnessTool):
 
     def test_the_one_line_reason_names_the_missing_order_before_the_two_places(self):
         # Six blockwise-FP8 episodes saw this line end before "no async->generic proxy bridge".
-        missing = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
+        missing = {'missing_proxy_bridge': 'no order found between the two accesses; two threads need a synchronization and '
+                                           'a proxy fence (see memory_proxies.md)',
                    'async_lifetime_not_drained': 'the completion of an asynchronous access is not ordered with the other access',
                    'missing_same_warp_lane_order': 'nothing orders two threads of one warp',
                    'missing_inter_actor_sync': 'no synchronization orders the two accesses'}
