@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -777,43 +778,86 @@ class TaskMountTests(unittest.TestCase):
         self.assertEqual(env.last_run, {'cpu_seconds': .1, 'time_limit_seconds': 220, 'output_bytes': 26100,
                                         'output_limit_bytes': 16000})
 
-        # The processes that ended with the command: the line of the command's shell is no output of the command.
-        for errors, kept, ended in (('late\n\ntirx-still-running 2\n', 'late\n', 2), ('\ntirx-still-running 1\nx', 'x', 1),
-                                    ('none\n', 'none\n', None)):
-            replies.append({'exit_code': 0, 'timed_out': False, 'truncated': False, 'stdout': b'out\n', 'stderr': errors,
-                            'worker_cpu_seconds': {'user': .1, 'system': 0.}, 'wall_seconds': 12.3})
-            self.assertEqual(asyncio.run(env.run('python probe.py &'))['output'], 'out\n' + kept)
-            self.assertEqual(env.last_run, {'cpu_seconds': .1, 'time_limit_seconds': 220, 'wall_seconds': 12.3,
-                                            **({'ended_processes': ended} if ended else {})})
+        # The processes that ended with the command.
+        for ended in ({'ended_processes': 2}, {}):
+            replies.append({'exit_code': 0, 'timed_out': False, 'truncated': False, 'stdout': b'out\n', 'stderr': 'late\n',
+                            'worker_cpu_seconds': {'user': .1, 'system': 0.}, 'wall_seconds': 12.3, **ended})
+            self.assertEqual(asyncio.run(env.run('python probe.py &'))['output'], 'out\nlate\n')
+            self.assertEqual(env.last_run, {'cpu_seconds': .1, 'time_limit_seconds': 220, 'wall_seconds': 12.3, **ended})
 
     def test_the_commands_shell_counts_the_processes_that_end_with_it(self):
         from . import enroot_worker
-        own = ['unshare', '-rmpf', '--mount-proc', '--kill-child']
-        if subprocess.run([*own, 'true'], capture_output=True).returncode:
-            self.skipTest('no process namespaces here')
         with tempfile.TemporaryDirectory() as directory:
-            end = Path(directory) / 'end.sh'
-            end.write_text(enroot_worker.COMMAND_END_SOURCE)
-            line = '\ntirx-still-running {}\n'.format
-            for command, code, out, errors in (
-                    ('echo a; false', 1, 'a\n', ''), ('echo a; exit 7', 7, 'a\n', ''),
-                    ('sleep 60 & echo a', 0, 'a\n', line(1)), ('sleep 60 & sleep 60 & exit 3', 3, '', line(2)),
-                    ('nohup setsid sleep 60 > /dev/null 2>&1 & sleep .1', 0, '', line(1)),
-                    ('set -euf -o pipefail; shopt -s failglob; sleep 60 & true', 0, '', line(1)), ('set -x; exit 4', 4, '', '+ exit 4\n'),
-                    ('sleep .05 & true', 0, '', ''), ('echo a > >(cat)', 0, 'a\n', ''), ('(sleep 60 &); wait', 0, '', line(1)),
-                    ('yes | head -1', 0, 'y\n', ''), ('exec echo a', 0, 'a\n', ''),
+            end, count = Path(directory) / 'end.sh', Path(directory) / 'count'
+            count.touch()
+            self.assertEqual(enroot_worker.COMMAND_END_SOURCE.count(enroot_worker.COMMAND_ENDED), 1)
+            end.write_text(enroot_worker.COMMAND_END_SOURCE.replace(enroot_worker.COMMAND_ENDED, str(count)))
+            # A process namespace whose process 1 is the shell, by whichever tool may make one here.
+            for own in (['unshare', '-rmpf', '--mount-proc', '--kill-child'],
+                        ['bwrap', '--unshare-pid', '--as-pid-1', '--die-with-parent', '--bind', '/', '/', '--proc', '/proc',
+                         '--dev', '/dev']):
+                if shutil.which(own[0]) and not subprocess.run([*own, 'true'], capture_output=True).returncode:
+                    break
+            else:
+                self.skipTest('no process namespaces here')
+
+            def run(command, *environment):
+                begun = time.monotonic()
+                result = enroot_worker.execute([*own, 'env', *environment, '/bin/bash', '-c', command], timeout=30, limit=16000)
+                self.assertLess(time.monotonic() - begun, 10)
+                self.assertAlmostEqual(result['wall_seconds'], time.monotonic() - begun, delta=1)
+                return result['exit_code'], result['stdout'].decode(), result['stderr'].decode()
+            log = f'{directory}/log'
+            for command, code, out, errors, ended in (
+                    ('echo a; false', 1, 'a\n', '', None), ('echo a; exit 7', 7, 'a\n', '', None),
+                    ('sleep 60 & echo a', 0, 'a\n', '', 1), ('sleep 60 & sleep 60 & exit 3', 3, '', '', 2),
+                    ('nohup setsid sleep 60 > /dev/null 2>&1 & sleep .1', 0, '', '', 1),
+                    ('set -euf -o pipefail; set -C; shopt -s failglob; sleep 60 & true', 0, '', '', 1),
+                    ('set -x; exit 4', 4, '', '+ exit 4\n', None),
+                    ('sleep .05 & true', 0, '', '', None), ('echo a > >(cat)', 0, 'a\n', '', None), ('(sleep 60 &); wait', 0, '', '', 1),
+                    ('yes | head -1', 0, 'y\n', '', None), ('exec echo a', 0, 'a\n', '', None),
+                    # Nothing of it reaches the output, wherever the command sent that.
+                    ('exec 2>&1; sleep 60 & echo a', 0, 'a\n', '', 1),
+                    (f'exec > {log} 2>&1; sleep 60 & echo a', 0, '', '', 1), (f'cat {log}', 0, 'a\n', '', None),
                     # A script and a shell that the command starts are not its shell.
-                    ('bash -c "sleep .3 & echo ${BASH_ENV-unset}"; sleep .6', 0, 'unset\n', ''),
-                    ("python3 -c 'import os; os.kill(os.getpid(), 9)'", 137, '', None)):
+                    ('bash -c "sleep .3 & echo ${BASH_ENV-unset}"; sleep .6', 0, 'unset\n', '', None),
+                    ("python3 -c 'import os; os.kill(os.getpid(), 9)'", 137, '', None, None)):
                 with self.subTest(command=command):
-                    begun = time.monotonic()
-                    result = enroot_worker.execute([*own, 'env', f'BASH_ENV={end}', '/bin/bash', '-c', command], timeout=30,
-                                                   limit=16000)
-                    self.assertEqual((result['exit_code'], result['stdout'].decode()), (code, out), result)
+                    result = run(command, f'BASH_ENV={end}')
+                    self.assertEqual(result[:2], (code, out), result)
                     if errors is not None:
-                        self.assertEqual(result['stderr'].decode(), errors)
-                    self.assertLess(time.monotonic() - begun, 10)
-                    self.assertAlmostEqual(result['wall_seconds'], time.monotonic() - begun, delta=1)
+                        self.assertEqual(result[2], errors)
+                    self.assertEqual(enroot_worker.take_ended(count), ended)
+                    self.assertEqual(count.read_bytes(), b'')
+            # A signal that reaches the shell leaves it running, as it does a process 1 without the trap: `pkill -f` finds
+            # its pattern in the shell's own command line. Each command ends as without the script.
+            kept = [f'kill -{name} $$; echo after' for name in
+                    ('HUP', 'INT', 'QUIT', 'USR1', 'USR2', 'PIPE', 'ALRM', 'TERM', 'XCPU', 'XFSZ', 'VTALRM')]
+            kept += ['pkill -f harness_check; echo after; exit 0', 'sleep 60 & pkill -f "sleep 60"; echo after',
+                     'exec > >(true); sleep .2; echo a; echo after >&2', 'kill -TERM -- -1; echo after']
+            for command in kept + ['trap "echo mine" TERM; kill -TERM $$; echo after', 'timeout -s TERM .2 sleep 5; echo after $?']:
+                with self.subTest(command=command):
+                    plain, shell = run(command), run(command, f'BASH_ENV={end}')
+                    self.assertEqual(shell[:2], plain[:2])
+                    self.assertIn('after', shell[1] + shell[2])
+                    enroot_worker.take_ended(count)
+            # The command's processes keep the signals' own effect: not ignored, no handler, and ended by one.
+            signals = 'python3 -c "import signal; print([s.name for s in signal.valid_signals() if ' \
+                      'signal.getsignal(s) in (signal.SIG_IGN, None)])"'
+            self.assertEqual(run(signals, f'BASH_ENV={end}'), run(signals))
+            for name, code in (('TERM', 143), ('HUP', 129), ('PIPE', 141)):
+                for child in (f"bash -c 'kill -{name} $$; echo no'", f'(kill -{name} $BASHPID; echo no)',
+                              f'sleep 60 & kill -{name} $!; wait $!'):
+                    with self.subTest(child=child):
+                        self.assertEqual(run(child + '; echo $?', f'BASH_ENV={end}')[1], f'{code}\n')
+
+    def test_the_count_of_ended_processes_is_taken_once_and_only_as_a_number(self):
+        from . import enroot_worker
+        with tempfile.TemporaryDirectory() as directory:
+            count = Path(directory) / 'count'
+            for text, value in (('3\n', 3), ('', None), ('0\n', None), ('-1\n', None), ('x\n', None), ('3', None), ('9' * 5000, None)):
+                count.write_text(text)
+                self.assertEqual((enroot_worker.take_ended(count), count.read_text()), (value, ''))
 
     def test_worker_counts_oom_kills_under_its_binding_step_limit(self):
         # memory.events counts the subtree's OOM kills; the worker reads the cgroup whose memory.max

@@ -477,9 +477,14 @@ def gate_files(pins, root=SPEC_ROOT):
 COMMAND_PYTHON = '/workspace/.tirx/python'
 # Read by a command's shell when it starts (BASH_ENV). That shell is process 1 of the sandbox, so every process still
 # running when it ends is killed; its EXIT trap counts them, after a moment for those that are ending (the tee of
-# `> >(tee log)`), and prints the count for EnrootEnvironment.run, which takes the line out of the output. A command that
-# replaces the shell (exec) or sets its own EXIT trap prints none. Built-in commands only, but for the sleep.
+# `> >(tee log)`), and writes the count to COMMAND_ENDED, a file of the worker's: the command may have redirected its
+# output. A command that replaces the shell (exec) or sets its own EXIT trap writes none. Built-in commands only, but for
+# the sleep. With an EXIT trap bash also handles the signals that end it, and one of them (`pkill -f X`, whose own
+# command line has the X) then ended the shell; without a handler the kernel keeps them from a process 1. So each is
+# trapped with a command that does nothing. The shell's children get these signals as they would without the trap; a
+# `wait` during which one arrives returns early.
 COMMAND_END = '/opt/tirx-command-end.sh'
+COMMAND_ENDED = '/run/tirx-command-ended'
 COMMAND_END_SOURCE = r"""unset BASH_ENV
 if [ $$ = 1 ]; then
   tirx_running() {
@@ -493,11 +498,20 @@ if [ $$ = 1 ]; then
   tirx_end() {
     shopt -u failglob nullglob; tirx_running
     if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
-    if [ $tirx_count != 0 ]; then printf '\ntirx-still-running %d\n' $tirx_count >&2; fi
-  }
+    if [ $tirx_count != 0 ]; then echo $tirx_count >| /run/tirx-command-ended; fi
+  } 2>/dev/null
   trap '{ set +eufx; } 2>/dev/null; tirx_end' EXIT
+  trap : HUP INT USR1 USR2 PIPE ALRM TERM XCPU XFSZ VTALRM
 fi
 """
+
+
+def take_ended(path):
+    """The count that the last command's shell wrote to `path` (COMMAND_ENDED), or None; the file is emptied for the next."""
+    with open(path, 'r+b') as file:
+        text = file.read(16)
+        file.truncate(0)
+    return int(text) if re.fullmatch(rb'[1-9][0-9]{0,3}\n', text) else None
 
 
 def sandbox_environment(task, cpus):
@@ -1319,6 +1333,11 @@ def main():
     specs.mkdir()
     subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=16m,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(specs)],
                    check=True)
+    # COMMAND_ENDED, which a command can write: in a mount of its own, so that it cannot fill the disk or the one above.
+    ended = state / 'ended'
+    ended.mkdir()
+    subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=64k,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(ended)], check=True)
+    (ended / 'count').touch()
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
     # The hardware threads the sandbox's processes may run on: its Slurm step's allotment, cut to --cpus.
     allotted_cpus = len(os.sched_getaffinity(0))
@@ -1349,6 +1368,7 @@ tmpfs /dev/shm tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=16m,mode=1777 0 -1
 tmpfs /tmp tmpfs x-create=dir,rw,nosuid,nodev,size={args.workspace_size},mode=1777 0 -1
 tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
 {state / 'loader'} /run/tirx-loader none x-create=dir,bind,ro,nosuid,nodev 0 -1
+{ended / 'count'} {COMMAND_ENDED} none x-create=file,bind,rw,nosuid,nodev,noexec 0 -1
 {workspace} /workspace none x-create=dir,bind,rw,nosuid,nodev 0 -1
 """.lstrip() + (start_copy(args.start_kernel, workspace, specs) if args.start_kernel else ''))
     rc = state / 'rc'
@@ -1432,6 +1452,9 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                              env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
                              gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None)
             result['cpu_time_limit'] = cpu_seconds
+            running = take_ended(ended / 'count')
+            if method == 'run' and running and not result['timed_out']:
+                result['ended_processes'] = running
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()
             result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),
@@ -1455,6 +1478,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     finally:
         subprocess.run(['umount', str(workspace)], check=True)
         subprocess.run(['umount', str(specs)], check=True)
+        subprocess.run(['umount', str(ended)], check=True)
         subprocess.run(['umount', str(image_opt)], check=True)
 
 
