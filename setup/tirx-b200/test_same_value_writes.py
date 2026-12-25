@@ -174,14 +174,22 @@ class SameValueWriteTests(unittest.TestCase):
                            '    txl.ptx.ld.global_.f32(other, X.ptr_to([tid]))\n'
                            '    with txl.if_(word != txl.float32(0)), txl.then_():\n'
                            '        txl.ptx.st.global_.f32(OUT.ptr_to([1]), other)\n    ')
-        for name, text in {
-                'a branch on data': source(BLOCK='4', VALUE='txl.float32(0)', LAST=behind_a_branch + copy),
-                'equal writes, no data steers': source(BLOCK='4', SOURCE='X.ptr_to([tid])', LAST=copy)}.items():
-            with self.subTest(name), mock.patch.object(harness_check, 'BEGAN', time.monotonic()):
+        analyzed, real = [], harness_check.data_independent
+
+        def data_independent(*args):
+            analyzed.append(real(*args))
+            return analyzed[-1]
+        for name, (text, independent) in {
+                'a branch on data': (source(VALUE='txl.float32(0)', LAST=behind_a_branch + copy), False),
+                'equal writes, no data steers': (source(SOURCE='X.ptr_to([tid])', LAST=copy), True)}.items():
+            with self.subTest(name), mock.patch.object(harness_check, 'BEGAN', time.monotonic()), \
+                    mock.patch.object(harness_check, 'data_independent', data_independent):
+                text = text.replace('alloc((4,)', 'alloc((32,)')
                 with mock.patch.object(harness_check, 'in_time', return_value=(None, 'late')):
                     result = self.check(text)
                 self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_execution'), result)
                 self.assertIn('was stopped at its time limit', result['report']['inputs'])
+                self.assertEqual(analyzed[-1][0], independent, analyzed)
                 result = self.check(text)
                 self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_findings'), result)
                 self.assertEqual(result['report']['findings'][0]['kind'], 'data_race')

@@ -2143,6 +2143,13 @@ def in_time(run, seconds):
     """(run()'s report from a forked child, None), or (None, why there is none: a key of SECOND_RUN)."""
     if seconds <= 0:
         return None, 'no time'
+    try:
+        return _forked(run, seconds)
+    except OSError:  # no process or temporary file
+        return None, 'failed'
+
+
+def _forked(run, seconds):
     parent = os.getpid()
     with tempfile.TemporaryFile() as answer:
         child = os.fork()

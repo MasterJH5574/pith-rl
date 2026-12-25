@@ -842,7 +842,11 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
                 # Beside another check that did not finish, only that one is said not to have finished.
                 _, _, _, both, _ = await self.evaluate([EQUAL_WRITES], [PANIC], race_verdict='incomplete', sync_verdict='error',
                                                        messages=messages)
-                for result in (shown, alone, failed, both):
+                self.assertEqual(both['message'], UNCHECKED_PASS.format(reason=f'{said} synccheck did not finish.'))
+                _, _, _, unread, _ = await self.evaluate([EQUAL_WRITES], [], race_verdict='incomplete', sync_verdict='incomplete',
+                                                         messages=messages)
+                self.assertEqual(unread['message'], both['message'])
+                for result in (shown, alone, failed, both, unread):
                     text = json.dumps(result)
                     for false in ('cannot analyze', 'limit of the evaluation system', 'racecheck did not finish', 'unsupported'):
                         self.assertNotIn(false, text)

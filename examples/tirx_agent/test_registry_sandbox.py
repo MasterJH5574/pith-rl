@@ -379,6 +379,9 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                     self.assertEqual(tool.in_time(run, 0.5), (None, why))
                 self.assertLess(time.monotonic() - began, 10)
             self.assertEqual(tool.in_time(lambda: {}, 0), (None, 'no time'))
+            for name in ('os.fork', 'tempfile.TemporaryFile'):
+                with mock.patch(name, side_effect=OSError('none left')):
+                    self.assertEqual(tool.in_time(lambda: {}, 20), (None, 'failed'))
             with self.assertRaises(ChildProcessError):
                 os.waitpid(-1, os.WNOHANG)
 

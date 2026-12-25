@@ -693,6 +693,15 @@ def unfinished_reason(report, messages, message=None):
         ('unfinished', CHECKS_UNFINISHED), ('not_started', CHECKS_NOT_STARTED)) if stopped.get(key))).strip()
 
 
+def _no_verdict_stop(checks, source, messages, engine=True):
+    """feedback.no_verdict_stop; after open equal writes, also which other check did not finish."""
+    stop = feedback.no_verdict_stop(checks, source, engine)
+    writes = {tool: check for tool, check in (checks or {}).items() if feedback.equal_writes(check)}
+    if writes and stop == feedback.no_verdict_stop(writes, source):
+        stop = f"{stop} {unfinished_reason({'cpu_checks': checks}, messages, '')}".strip()
+    return stop
+
+
 def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False,
                 findings=frozenset(), source=None, report_files=None, start_ms=None, same_as=None):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
@@ -783,7 +792,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
             # On a result without a GPU verdict an engine error's message is for the logs only.
-            stop = feedback.no_verdict_stop(unfinished or report.get('cpu_checks'), source, engine=bool(unchecked))
+            stop = _no_verdict_stop(unfinished or report.get('cpu_checks'), source, messages, engine=bool(unchecked))
             if unchecked:
                 shown['message'] = UNCHECKED_PASS.format(reason=stop or unfinished_reason(report, messages, shown['message']))
                 if stop:
@@ -836,7 +845,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             frames = _kernel_frames(check.get('traceback') or report.get('traceback'))
             if frames:
                 details['where'] = frames
-            stop = feedback.no_verdict_stop(unfinished, source)
+            stop = _no_verdict_stop(unfinished, source, messages)
             if stop or gate_stop.get('failure_kind'):
                 details['cpu_check'] = stop or unfinished_reason(gate_stop, messages)
         if details:
