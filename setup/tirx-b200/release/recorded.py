@@ -1,7 +1,8 @@
 """recorded.py first|rest: kernels that models wrote, through the gate, against what recorded.json says of each: status, failure kind, verdict and kinds of
 findings of both checks. "first" are the 40 that show the most kinds of outcomes in the least time. The sources are kept on the cluster (site: recorded_kernels),
 found by their digest. A stopped run goes on: each kernel's row is kept beside the results of its key. A row that differs is run once more; both rows are told.
-Of a kernel that needs the longer second try only its result counts, as in evaluate.
+Of a kernel that needs the longer second try only its result counts, as in evaluate. A row with "limit" gets one attempt of that many seconds: its checks take longer than
+evaluate allows, so evaluate gives no verdict, and only a longer run can show whether a change altered it.
 A check that says passed and ended without a verdict is never the recorded result, whatever was recorded. The rows with "no_verdict" name kernels where this is a known
 defect: the case named there fails for it. Here they are measured twice and told by name with every outcome, and count as neither the same nor different."""
 import asyncio, hashlib, json, os, sys
@@ -29,7 +30,7 @@ async def main():
         now = int(os.environ.get('RELEASE_GATE_GB') or 64); tries = [t for t in tries if (t.get('gate_gb') or 64) >= now]  # with less memory it says nothing of this run
         same = lambda t: not t['error'] and not no_verdict(t) and not r.get('no_verdict') and (t['checks'] == r['expected'] or bool(r.get('varies')) and {k: v[:3] for k, v in t['checks'].items()} == {k: v[:3] for k, v in r['expected'].items()} and all(set(v[3]) <= set(t['checks'][k][3]) for k, v in r['expected'].items()))
         while not any(map(same, tries)) and len(tries) < 2:
-            x = await gate(source, r['task'], name=f"{r['name']}-{len(tries)}", run=run)
+            x = await gate(source, r['task'], name=f"{r['name']}-{len(tries)}", run=run, limit=r.get('limit'))
             if x['exit'] is None: broke.append(f"{r['name']}: {x['error'][:200]}"); print('NONE', broke[-1], flush=True); return  # the node's fault: not kept, so the next run asks again
             tries.append({'checks': brief(x['checks']), 'seconds': x['seconds'], 'late': x['late'], 'error': x['error'], 'gate_gb': now})
             tmp = kept.with_suffix('.new'); tmp.write_text(json.dumps(tries)); os.replace(tmp, kept)
