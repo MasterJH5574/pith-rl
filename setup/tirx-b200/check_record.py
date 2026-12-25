@@ -415,7 +415,7 @@ RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} (
                'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. '
                'The finding does not say which step is missing.')
 RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy) and {r} ({pr} proxy); a barrier, a '
-                      'wait or a proxy fence alone does not count. {open} Orders it accepts{thread}: if the read needs this write, '
+                      'wait or a proxy fence alone may not be enough. {open} Orders it accepts{thread}: if the read needs this write, '
                       '{order}; if the write replaces data already read, {back}.')
 RACE_OPEN = 'The finding does not say which of them should come first.'
 RACE_OPEN_ASYNC = ('{X} may have been issued before or after the other access. Its completion, not '
@@ -444,8 +444,7 @@ RACE_FIRST = 'About the first finding: '
 # What is missing in a few words, to stand before the two accesses in a line that may be cut.
 # A missing bridge says nothing of whether the threads are synchronized: a gemv_decode kernel had the proxy fence and no
 # barrier between the readers and the refill, and "no proxy bridge" named the step that was there.
-RACE_MISSING = {'missing_proxy_bridge': 'no order found between the two accesses; two threads need a synchronization and '
-                                        'a proxy fence (see memory_proxies.md)',
+RACE_MISSING = {'missing_proxy_bridge': 'no complete order found between the two accesses (see memory_proxies.md)',
                 'async_lifetime_not_drained': 'the completion of an asynchronous access is not ordered with the other access',
                 'missing_same_warp_lane_order': 'nothing orders two threads of one warp',
                 'missing_inter_actor_sync': 'no synchronization orders the two accesses',

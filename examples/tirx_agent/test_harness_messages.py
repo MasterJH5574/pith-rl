@@ -1007,7 +1007,9 @@ class EngineErrorSideTests(HarnessTool):
         for address, past in ((196608, 'the first byte'), (233472, '36864 bytes')):
             for view in ('', f'; the nearest declared view is bytes [163840, 196608), 32768 bytes long, and the address is {past} past its end'):
                 # ldmatrix and stmatrix .x1 and .x2 take no address from lanes 8-31 and 16-31.
-                for lane, op, proven in ((0, None, True), (7, 'tirx.ptx.ldmatrix', True), (31, 'tirx.ptx.ld', True),
+                # Neither isspacep nor a declaration, whose finding names no operation, accesses the address.
+                for lane, op, proven in ((0, 'tirx.ptx.st', True), (0, None, False), (0, 'tirx.ptx.isspacep_shared', False),
+                                         (9, 'tirx.ptx_legacy.ldmatrix', False), (7, 'tirx.ptx.ldmatrix', True), (31, 'tirx.ptx.ld', True),
                                          (8, 'tirx.ptx.cp_async', True), (8, None, False), (31, 'tirx.ptx.ldmatrix', False),
                                          (8, 'tirx.ptx.stmatrix', False)):
                     finding = engine_error(

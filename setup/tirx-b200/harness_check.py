@@ -282,11 +282,18 @@ def misaligned_access(finding):
                 op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
 
 
-def past_shared_end(message, op=''):
+# Operations that use the addresses of lanes 0-7 only, or not of every lane (PAST_SHARED_END).
+MATRIX_OPS = ('tirx.ptx.ldmatrix', 'tirx.ptx.stmatrix', 'tirx.ptx_legacy.ldmatrix', 'tirx.ptx_legacy.stmatrix')
+
+
+def past_shared_end(message, op=None):
     """Whether an error proves an access at or past the end of the CTA's shared memory (PAST_SHARED_END). op: the operation's
-    TIRx name; without one only lanes 0-7 count, whose addresses every operation uses."""
+    TIRx name in a finding, '' when it names none: a tensor's declaration, which like isspacep resolves an address that the
+    kernel need not access. None: numsim's error, which never names one; there only lanes 0-7 count."""
     found = PAST_SHARED_END_ERROR.search(message)
-    return bool(found) and (int(found['lane']) < 8 or bool(op) and not op.startswith(('tirx.ptx.ldmatrix', 'tirx.ptx.stmatrix')))
+    if not found or op is not None and (not op or 'isspacep' in op):
+        return False
+    return int(found['lane']) < 8 or op is not None and not op.startswith(MATRIX_OPS)
 
 
 def finding_class(finding):
