@@ -1,17 +1,17 @@
 # B200 causal convolution with a history state and SiLU
 
-Write `/workspace/kernel.py` exporting `causal_conv_silu(X, W, BIAS, OFFSETS, STATE, OUT)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction. X is contiguous BF16
-[4096,5376] (token row, channel): the packed tokens of 2048 sequences, OFFSETS (int32 [2049]) giving the
-rows of each. W is FP32 [5376,4], the taps of each channel, BIAS is FP32 [5376] and STATE is BF16
-[2048,3,5376], the three input rows before each sequence's first token, the oldest first. OUT is
-contiguous BF16 [10240,5376]: rows 0 to 4095 hold SiLU of the causal convolution of the token in the
-same row of X, and rows 4096+3n to 4098+3n the new state of sequence n, the last three rows of its old
-state followed by its tokens. A sequence with fewer than three tokens so keeps the newest rows of its
-old state, and one without tokens keeps all three. Rows OFFSETS[2048] to 4095 are padding: OUT stays
-bit-identical there. Your task prompt states the exact semantics and the accepted error. Preserve inputs
-and write every row of OUT but the padding. No instruction family or originality is required. There is
-no starter or designated example.
+Write `/workspace/kernel.py` exporting `causal_conv_silu(X, W, BIAS, OFFSETS, STATE, OUT)` as a
+TIRx-lite Kernel, written directly or returned by a factory function. X is contiguous BF16 [4096,5376]
+(token row, channel): the packed tokens of 2048 sequences, OFFSETS (int32 [2049]) giving the rows of
+each. W is FP32 [5376,4], the taps of each channel, BIAS is FP32 [5376] and STATE is BF16 [2048,3,5376],
+the three input rows before each sequence's first token, the oldest first. OUT is contiguous BF16
+[10240,5376]: rows 0 to 4095 hold SiLU of the causal convolution of the token in the same row of X, and
+rows 4096+3n to 4098+3n the new state of sequence n, the last three rows of its old state followed by
+its tokens. A sequence with fewer than three tokens so keeps the newest rows of its old state, and one
+without tokens keeps all three. Rows OFFSETS[2048] to 4095 are padding: OUT stays bit-identical there.
+Your task prompt states the exact semantics and the accepted error. Preserve inputs and write every row
+of OUT but the padding. No instruction family or originality is required. There is no starter or
+designated example.
 
 ## Submission ABI
 
@@ -27,9 +27,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `causal_conv_silu(X,W,BIAS,OFFSETS,STATE,OUT)` or
 `causal_conv_silu = native_factory(...)`. Supported imports are `from tvm_tirx.script import tirx as T`,

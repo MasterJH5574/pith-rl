@@ -1,21 +1,19 @@
 # B200 causal convolution with a history state and SiLU
 
-Write `/workspace/kernel.py` exporting
-`causal_conv_silu(X, W, BIAS, OFFSETS, STATE, OUT)` as a
-native Function or TIRx-lite Kernel, including supported native factory
-construction. X is contiguous BF16 [16384,4096] (token row, channel): the packed
-tokens of 32 sequences, OFFSETS (int32 [33]) giving the rows of each. W is FP32
-[4096,4], the taps of each channel, BIAS is FP32 [4096] and STATE is BF16
-[32,3,4096], the three input rows before each sequence's first token, the oldest
-first. OUT is contiguous BF16 [16480,4096]: rows 0 to 16383 hold SiLU of the causal
-convolution of the token in the same row of X, and rows 16384+3n to 16386+3n the new
-state of sequence n, the last three rows of its old state followed by its tokens. A
-sequence with fewer than three tokens so keeps the newest rows of its old state,
-and one without tokens keeps all three. Rows OFFSETS[32] to 16383 are padding: OUT
-stays bit-identical there.
-Your task prompt states the exact semantics and the accepted error.
-Preserve inputs and write every row of OUT but the padding. No instruction family or
-originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `causal_conv_silu(X, W, BIAS, OFFSETS, STATE,
+OUT)` as a TIRx-lite Kernel, written directly or returned by a factory function. X
+is contiguous BF16 [16384,4096] (token row, channel): the packed tokens of 32
+sequences, OFFSETS (int32 [33]) giving the rows of each. W is FP32 [4096,4], the
+taps of each channel, BIAS is FP32 [4096] and STATE is BF16 [32,3,4096], the three
+input rows before each sequence's first token, the oldest first. OUT is contiguous
+BF16 [16480,4096]: rows 0 to 16383 hold SiLU of the causal convolution of the token
+in the same row of X, and rows 16384+3n to 16386+3n the new state of sequence n, the
+last three rows of its old state followed by its tokens. A sequence with fewer than
+three tokens so keeps the newest rows of its old state, and one without tokens keeps
+all three. Rows OFFSETS[32] to 16383 are padding: OUT stays bit-identical there.
+Your task prompt states the exact semantics and the accepted error. Preserve inputs
+and write every row of OUT but the padding. No instruction family or originality is
+required. There is no starter or designated example.
 
 ## Knowledge base
 
@@ -102,10 +100,8 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`,
 `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
 `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and
 coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names
-`Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The source is at most 100 KB. Native factory submissions use the separate
-ABI below.
+`gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native
+factory submissions use the separate ABI below.
 
 
 ## Submission ABI
@@ -146,10 +142,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

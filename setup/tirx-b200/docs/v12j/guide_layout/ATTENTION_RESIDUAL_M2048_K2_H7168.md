@@ -1,17 +1,16 @@
 # B200 attention-residual mixing
 
 Write `/workspace/kernel.py` exporting
-`attention_residual(PREFIX, DELTA, BLOCKS, NORM_W, QK_W, OUT_W, OUT)` as a native Function or TIRx-lite
-Kernel, including supported native factory construction. PREFIX and DELTA are contiguous BF16
-[2048,7168] (token, channel), the running residual and its increment; BLOCKS is BF16 [2048,2,7168], the
-outputs of 2 earlier blocks for each token; NORM_W, QK_W and OUT_W are BF16 [7168]. OUT is contiguous
-BF16 [2,2048,7168]: OUT[0] is the new residual, PREFIX + DELTA rounded to BF16. OUT[1] is the mix of
-three candidates, the 2 blocks and that rounded residual: each scores the sum of candidate x NORM_W x
-QK_W over its root mean square, the softmax of the three scores weights them, and the weighted sum is
-divided by its own root mean square and multiplied by OUT_W. Both root mean squares have an epsilon of
-1e-5 under the root. Your task prompt states the exact semantics and the accepted error. Preserve inputs
-and write every output element. No instruction family or originality is required. There is no starter or
-designated example.
+`attention_residual(PREFIX, DELTA, BLOCKS, NORM_W, QK_W, OUT_W, OUT)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. PREFIX and DELTA are contiguous BF16 [2048,7168] (token,
+channel), the running residual and its increment; BLOCKS is BF16 [2048,2,7168], the outputs of 2 earlier
+blocks for each token; NORM_W, QK_W and OUT_W are BF16 [7168]. OUT is contiguous BF16 [2,2048,7168]:
+OUT[0] is the new residual, PREFIX + DELTA rounded to BF16. OUT[1] is the mix of three candidates, the 2
+blocks and that rounded residual: each scores the sum of candidate x NORM_W x QK_W over its root mean
+square, the softmax of the three scores weights them, and the weighted sum is divided by its own root
+mean square and multiplied by OUT_W. Both root mean squares have an epsilon of 1e-5 under the root. Your
+task prompt states the exact semantics and the accepted error. Preserve inputs and write every output
+element. No instruction family or originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -27,9 +26,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `attention_residual(PREFIX,DELTA,BLOCKS,NORM_W,QK_W,OUT_W,OUT)` or
 `attention_residual = native_factory(...)`. Supported imports are
