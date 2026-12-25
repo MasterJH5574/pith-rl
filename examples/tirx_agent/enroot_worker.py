@@ -335,8 +335,25 @@ def start_copy(sha256, workspace, specs, root=SPEC_ROOT):
     return f'{Path(specs) / name} {START_COPY} none bind,ro,nosuid,nodev 0 -1\n'
 
 
-# The read-only file with which harness_check.py answers a finished check of the same bytes from its result ("check_reuse").
+# The read-only file with which harness_check.py uses the result of a finished step of a check again ("check_reuse"), and
+# the folder with such results of the start kernel, made before the run (start_steps.py).
 CHECK_REUSE = '/opt/check_reuse'
+START_STEPS = '/opt/start_steps'
+START_STEPS_LIMIT = 6 * 1024**2  # beside the other files in the worker's 16 MB
+
+
+def start_steps(path, digest, start_kernel):
+    """{sandbox path: bytes} of the step results in a record, which must have this digest and be about this start kernel."""
+    with open(path, 'rb') as handle:
+        data = handle.read(START_STEPS_LIMIT + 1)
+    if len(data) > START_STEPS_LIMIT or hashlib.sha256(data).hexdigest() != digest:
+        raise RuntimeError("The start kernel's step record does not have the bytes the controller read")
+    record = json.loads(data)
+    if not start_kernel or record['identity']['sha256'] != start_kernel:
+        raise RuntimeError('The step record is not about this start kernel')
+    if not all(re.fullmatch(r'[0-9a-f]{64}\.json', name) for name in record['steps']):
+        raise RuntimeError('The step record names a file that is none of a step')
+    return {f'{START_STEPS}/{name}': text.encode() for name, text in record['steps'].items()}
 
 
 def start_guide(files, guide):
@@ -1335,7 +1352,9 @@ def main():
     parser.add_argument('--start-kernel', metavar='SHA256',
                         help='a start-kernel episode: its guide (start_guide) and its read-only start kernel (start_copy)')
     parser.add_argument('--check-reuse', action='store_true',
-                        help='harness_check.py answers a finished check of the same bytes from its result (CHECK_REUSE)')
+                        help='harness_check.py uses the results of finished steps on the same bytes again (CHECK_REUSE)')
+    parser.add_argument('--start-steps', nargs=2, metavar=('PATH', 'SHA256'),
+                        help='the recorded step results of the start kernel (start_steps), for --check-reuse')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -1360,6 +1379,8 @@ def main():
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     if args.check_reuse:
         spec_files[CHECK_REUSE] = b'on\n'
+        if args.start_steps:
+            spec_files.update(start_steps(*args.start_steps, args.start_kernel))
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.

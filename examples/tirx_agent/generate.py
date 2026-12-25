@@ -29,7 +29,7 @@ from .core import (CUT_TURN_CLOSES, GENERATED_STATED, OBSERVATION_ELISIONS, THIN
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
 from .performance_reward import apply_reward_formula, resolve_reward, reward_terms, withhold_unjudged
-from . import episode_clock, inference_records, kernel_stub, start_kernel
+from . import episode_clock, inference_records, kernel_stub, start_kernel, start_steps
 from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
@@ -825,11 +825,18 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_reuse = config.get('evaluate_reuse', False)
     if not isinstance(evaluate_reuse, bool):
         raise ValueError('evaluate_reuse must be true or false')
-    # "check_reuse": true answers a CPU check command of the model on bytes that the same check already finished in
-    # this sandbox with that result, marked as repeated (harness_check.REPEATED); evaluate's checks always run. Off by default.
+    # "check_reuse": true gives a CPU check command of the model the results of the steps that already finished on the same
+    # bytes in this sandbox, or on the unchanged start kernel before the run (start_steps.py), and says so
+    # (harness_check.Steps); evaluate's checks always run. Off by default.
     check_reuse = config.get('check_reuse', False)
     if not isinstance(check_reuse, bool):
         raise ValueError('check_reuse must be true or false')
+    step_record = None
+    if check_reuse and start is not None:
+        step_record, said = start_steps.find(start, image, execution_runtime, sandbox_shape(task, shape))
+        sample.metadata['tirx_start_steps'] = said
+        if step_record is None:
+            print(f'{directory.name}: start kernel {start.id}: its checks run as usual ({said["reason"]})', flush=True)
     # "export_check": true answers an evaluate of a kernel.py that parses but has no export of either
     # form with core.NO_EXPORT, without evaluating it or recording a candidate; off by default.
     export_check = config.get('export_check', False)
@@ -912,6 +919,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                     command_timeout=command_seconds,
                                     shape=sandbox_shape(task, shape), start_kernel=start.sha256 if start else None,
                                     **({'check_reuse': True} if check_reuse else {}),
+                                    **({'start_steps': step_record} if step_record else {}),
                                     step_seconds=episode_step_seconds(config, deferred_remeasure)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
