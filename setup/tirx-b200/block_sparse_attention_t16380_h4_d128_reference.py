@@ -108,6 +108,16 @@ def _extreme_lists(rng):
     return lists
 
 
+def _filled(lists):
+    """The lists with random blocks added in the second half, until one entry of BLOCK_INDICES is padding: a read of two
+    entries past the last list leaves the buffer. The first half keeps its short lists."""
+    rng, lists = np.random.default_rng(1), [set(map(int, blocks)) for blocks in lists]
+    while (short := CAP - 1 - sum(map(len, lists))) > 0:
+        for m in rng.permutation(np.arange(QN // 2, QN - 1))[:short]:
+            lists[m].add(int(rng.choice(sorted(set(range(KN)) - lists[m]))))
+    return [sorted(blocks) for blocks in lists]
+
+
 def _case(lists, q, k, v):
     q, k, v = ao.bf16_inputs(q, k, v)
     indices = np.full(CAP, -1, dtype='int32')
@@ -179,13 +189,14 @@ def cases(seed):
 
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
-    mistakes (examples/tirx_agent, assert_rejected). Lists at the bounds and random ones; rising, falling, peaked and
-    plain scores by head (attention_oracle.mixed_queries). In the last head, the first and the last token of every
-    fourth key block score about 160 above all others, for the query blocks that list them and for those that do not."""
+    mistakes (examples/tirx_agent, assert_rejected). Lists at the bounds and random ones, which fill BLOCK_INDICES up to
+    one entry; rising, falling, peaked and plain scores by head (attention_oracle.mixed_queries). In the last head, the
+    first and the last token of every fourth key block score about 160 above all others, for the query blocks that list
+    them and for those that do not."""
     rng = np.random.default_rng(0)
     normal = lambda *dims: rng.standard_normal(size=dims, dtype='float32')
     k = ao.rising_keys(normal(T, H, D), np.arange(T))
-    lists, q, v = _extreme_lists(rng), ao.mixed_queries(normal(T, H, D)), normal(T, H, D)
+    lists, q, v = _filled(_extreme_lists(rng)), ao.mixed_queries(normal(T, H, D)), normal(T, H, D)
     token = np.arange(T)
     q[:, -1, 0] = 160 / SCALE / 64
     k[:, -1, 0] = np.where((token // KB % 4 == 1) & np.isin(token % KB, (0, KB - 1)), 64, 0)
