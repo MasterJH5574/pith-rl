@@ -333,14 +333,10 @@ ERROR_STOP = ('{tool} gives no verdict: the checker stopped on an error that doe
 # error at the end of the kernel names a copy that was never waited for.
 STOPPED_AT = 'The simulation stopped with an error about the operation that warp {warp} issued at {place}.'
 STOPPED_PLACE = re.compile(r'The simulation stopped with an error about the operation that warp \d+ issued at ')
-COPIES = ('A block-scaled tcgen05.mma read the tensor-memory copies of one scale byte of operand {operand} and two copies differ. '
-          'It is scale {index}, counted from 0 along {dimension}: {cells}.')
-COPY_DIMENSION = {'A': 'the rows (M) that this CTA computes', 'B': 'the columns (N)'}
-COPY_VALUE = 'lane {lane}, column {column}, byte {byte} reads as {value:#04x}'
-# synccheck and racecheck read a byte that no operation wrote as 0 (memory.rs read_reviewed_bytes_into_prevalidated).
-COPY_ZERO = ' 0x00 can also stand for a byte that was never written.'
-COPY_CTA = 'CTA {cta_in_cluster} of the cluster'
-COPY_CTAS = 'the copies in {ctas} at lane {lane}, column {column}, byte {byte}'
+COPIES = ('A block-scaled tcgen05.mma needs equal copies of each scale in tensor memory. Two copies of scale {index} of operand '
+          '{operand} differ: {first} and {second}.')
+COPY = 'lane {lane}, column {column}, byte {byte}'
+COPY_CTA = COPY + ' in CTA {cta_in_cluster} of the cluster'
 # racecheck ran to its end and lists the writes whose values were equal on zeros and may differ on other data
 # (harness_check.without_verdict): the one race of status incomplete.
 EQUAL_WRITES_STOP = '{seen} The check could not show that the values are always equal, so it gives no verdict.'
@@ -930,13 +926,8 @@ def _copies_seen(record):
     if facts is None:
         return None
     first, second = facts['cells']
-    if None in (first['value'], second['value']):
-        cells = COPY_CTAS.format(ctas=' and '.join(COPY_CTA.format(**cell) for cell in facts['cells']), **{
-            k: first[k] for k in ('lane', 'column', 'byte')})
-    else:
-        cells = '; '.join(COPY_VALUE.format(**cell) for cell in facts['cells']) + f' (tensor memory of {COPY_CTA.format(**first)})'
-    return COPIES.format(operand=facts['operand'], index=facts['index'], dimension=COPY_DIMENSION[facts['operand']], cells=cells) + (
-        COPY_ZERO if 0 in (first['value'], second['value']) else '')
+    copy = COPY if first['cta_in_cluster'] == second['cta_in_cluster'] else COPY_CTA
+    return COPIES.format(operand=facts['operand'], index=facts['index'], first=copy.format(**first), second=copy.format(**second))
 
 
 def stopped_at(finding, kernel):

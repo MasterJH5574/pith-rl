@@ -265,8 +265,8 @@ class SimulatorErrorTests(Checks):
             return error
         replicas = 'raw TCGEN block-scale replicas disagree'
         place = 'The simulation stopped with an error about the operation that warp 5 issued at kernel.py:2 `mma(d, a, b)`. '
-        copies = ('A block-scaled tcgen05.mma read the tensor-memory copies of one scale byte of operand {} and two copies differ. '
-                  'It is scale 5, counted from 0 along {}: ')
+        copies = ('A block-scaled tcgen05.mma needs equal copies of each scale in tensor memory. Two copies of scale 5 of operand {} '
+                  'differ: {}.\n')
         source = 'x = 1\nmma(d, a, b)\n'
         with self.tool() as tool:
             tool.WARNINGS = []
@@ -274,13 +274,11 @@ class SimulatorErrorTests(Checks):
             def shown(error, kernel=None):
                 return tool.simulator_error(str(error), error, kernel or tool.checked_kernel(source))
             one = stopped(replicas, subject={'operand': 'A', 'index': 5, 'cells': [cell(), cell(lane=37, value=0)]})
-            self.assertEqual(shown(one), place + copies.format('A', 'the rows (M) that this CTA computes') + 'lane 5, column 64, byte 0 '
-                             'reads as 0x7f; lane 37, column 64, byte 0 reads as 0x00 (tensor memory of CTA 0 of the cluster). 0x00 can also stand '
-                             'for a byte that was never written.\n' + str(one))
+            self.assertEqual(shown(one), place + copies.format('A', 'lane 5, column 64, byte 0 and lane 37, column 64, byte 0') + str(one))
             two = stopped('raw TCGEN SFB copies disagree across CTAs', subject={
                 'operand': 'B', 'index': 5, 'cells': [cell(value=None), cell(cta=1, value=None)]})
-            self.assertEqual(shown(two), place + copies.format('B', 'the columns (N)') + 'the copies in CTA 0 of the cluster and CTA 1 of '
-                             'the cluster at lane 5, column 64, byte 0.\n' + str(two))
+            self.assertEqual(shown(two), place + copies.format('B', 'lane 5, column 64, byte 0 in CTA 0 of the cluster and lane 5, column 64, '
+                                                                'byte 0 in CTA 1 of the cluster') + str(two))
             # An error about no operand has its line; a line of the library is not the kernel's.
             tmem = stopped('TMEM access columns [24944, 24948) are outside [0, 512)')
             self.assertEqual(shown(tmem), f'{place.strip()}\n{tmem}')
@@ -296,7 +294,7 @@ class SimulatorErrorTests(Checks):
             self.assertEqual(tool.failure({'tool': 'racecheck'}, 'checker_execution', one, source=source)['error'], str(one))
             # A checker that ended on the same error (synccheck, racecheck) uses the same record.
             finding = one.finding
-            self.assertIn('two copies differ', tool.check_record._error_seen(tool.check_record.finding_record(finding, tool.checked_kernel(source))))
+            self.assertIn('Two copies of scale 5 of operand A differ', tool.check_record._error_seen(tool.check_record.finding_record(finding, tool.checked_kernel(source))))
 
     def test_the_length_and_the_gate(self):
         with self.tool() as tool:
