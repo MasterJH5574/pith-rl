@@ -134,7 +134,7 @@ def checks_and_diagnosis(path):
             if c['source_sha256'] != compiled['source_sha256']:
                 raise RuntimeError('Compiler/checker identity mismatch')
             c['compile_diagnostic'] = {k: compiled[k] for k in
-                ('source_sha256','status','stage','failure_kind','error','compiler') if k in compiled}
+                ('source_sha256','status','stage','failure_kind','error','compiler','compiler_output') if k in compiled}
             if compiler_diagnosis(compiled):
                 c.update(status='failed', stage='compile', failure_kind='compile_error',
                          error=compiled['error'])
@@ -164,8 +164,9 @@ def compiler_diagnosis(compiled):
     and the same NVRTC compile when its measure step loads the library), or the CUDA codegen
     diagnostic below. A failure naming the build environment (ENVIRONMENT_ERRORS), an unknown tool
     crash, a failure after the build (the dump's dump_module and its nvcc), or a successful build
-    establishes nothing about a non-clean synchronization/race check."""
-    error = compiled.get('error') or ''
+    establishes nothing about a non-clean synchronization/race check. It is read from the compiler's own output
+    (compiler_output) where the error is only what that says about errors."""
+    error = compiled.get('compiler_output') or compiled.get('error') or ''
     return (compiled.get('failure_kind') == 'compile_error' and not ENVIRONMENT_ERRORS.search(error) and (
         compiled.get('compiler') == 'tvm'
         or bool(re.fullmatch(r'Unknown threadscope [\w.]+', error)
@@ -185,16 +186,16 @@ def preflight(path):
         raise ChildKilled(signum)
     compiled, compile_signum = in_child(compile_check, path)
     if compile_signum is None and compiler_diagnosis(compiled):
-        error = compiled['error']
+        said = {k: compiled[k] for k in ('error', 'compiler_output') if k in compiled}
     elif compile_signum in CRASH_SIGNALS:
-        error = (f'Loading and compiling the kernel for sm_100a as the GPU evaluation does (tvm.compile) '
-                 f'crashed (signal {compile_signum}), as the CPU checks did (signal {signum}): no kernel '
-                 'binary can be built from these bytes.')
+        said = {'error': f'Loading and compiling the kernel for sm_100a as the GPU evaluation does (tvm.compile) '
+                         f'crashed (signal {compile_signum}), as the CPU checks did (signal {signum}): no kernel '
+                         'binary can be built from these bytes.'}
     else:
         raise ChildKilled(signum)
     sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     return {name: {'source_sha256': sha, 'tool': name, 'status': 'failed', 'stage': 'compile',
-                   'failure_kind': 'compile_error', 'error': error, 'checker_crash_signal': signum}
+                   'failure_kind': 'compile_error', **said, 'checker_crash_signal': signum}
             for name in ('synccheck', 'racecheck')}
 
 

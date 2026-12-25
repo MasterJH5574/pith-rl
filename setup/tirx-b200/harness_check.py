@@ -2466,8 +2466,8 @@ NVRTC_ERROR_LINE = re.compile(r': (?:catastrophic )?error\b|errors? detected')
 
 def nvrtc_errors_first(text):
     """An NVRTC failure's text with its error lines first: its "NVRTC compilation failed" line, the
-    error lines, a blank line, then the whole text. NVRTC's log lists warnings before errors, so a
-    bounded message keeps the errors. Any other text is returned unchanged (task_worker has a copy)."""
+    error lines, a blank line, then the whole text. NVRTC's log lists warnings before errors, so the bounded
+    compiler_output, which cpu_gate.compiler_diagnosis reads, keeps them. Any other text is returned unchanged."""
     lines = text.splitlines()
     head = next((line for line in lines if line.startswith('NVRTC compilation failed')), None)
     errors = [line for line in lines if NVRTC_ERROR_LINE.search(line)]
@@ -2493,8 +2493,8 @@ def compile_kernel(func):
         raise
     except Exception as exc:
         # NVRTC runs inside tvm.compile when CUDA code generation compiles the source (this image), or
-        # in compile_device_source; either way its log leads with the errors.
-        error = TVMCompileError(nvrtc_errors_first(str(exc).replace('\0', '')))  # NVRTC's log ends with a NUL
+        # in compile_device_source.
+        error = TVMCompileError(str(exc).replace('\0', ''))  # NVRTC's log ends with a NUL
         error.func = func  # for scope_cause
         raise error from exc
 
@@ -2523,7 +2523,8 @@ def dump_report(func):
     files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
     for suffix, name in files.items():
         Path(name).write_text(str(getattr(dump, suffix)))
-    return {'ok': dump.ok, 'errors': dump.errors, **files,
+    errors = [endless_iteration.compiler_errors(text, STRING_KEPT) or text for text in dump.errors]
+    return {'ok': dump.ok, 'errors': errors, **({'compiler_output': dump.errors} if errors != dump.errors else {}), **files,
             'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
 
 
@@ -2585,9 +2586,16 @@ def failure(identity, stage, exc, message=None):
     if isinstance(exc, UnsupportedTIRxError):
         result['failure_kind'] = 'checker_unsupported'
     if isinstance(exc, TVMCompileError):
-        # TVM states the diagnostic first and then prints the offending IR.
+        # TVM states the diagnostic first and then prints the offending IR. Of a compiler's output, the error is what it says
+        # about errors, after the cause that explain found; compiler_output has the output itself, for the report files and
+        # the CPU gate (compiler_diagnosis).
         result['compiler'] = 'tvm'
-        result['error'] = (message or str(exc))[:4000]
+        text = str(exc)
+        said, whole = message or text, nvrtc_errors_first(text)
+        errors = endless_iteration.compiler_errors(text, ERROR_KEPT)
+        result['error'] = said.replace(text, errors or whole)[:ERROR_KEPT]
+        if errors:
+            result['compiler_output'] = said.replace(text, whole)[:ERROR_KEPT]
     return {**result, **diagnostic(result)}
 
 
@@ -3045,6 +3053,20 @@ def printed_report(report):
     return {k: report[k] for k in PRINTED_KEYS if k in report}
 
 
+def without_compiler_output(result):
+    """The printed result without the compiler's whole output, which the saved one has: compiler_output, and the traceback
+    of that failure, which repeats it. The errors are in `error`."""
+    left_out = ('compiler_output', 'traceback') if 'compiler_output' in result else ()
+    result = {k: v for k, v in result.items() if k not in left_out}
+    report = result.get('report')
+    if isinstance(report, dict):
+        report = result['report'] = {k: v for k, v in report.items() if k != 'compiler_output'}
+        if isinstance(report.get('steps'), dict):
+            report['steps'] = {name: without_compiler_output(step) if isinstance(step, dict) else step
+                               for name, step in report['steps'].items()}
+    return result
+
+
 # Every result the model's command prints or saves has the same fields: `reason`, one line that says why the check
 # did not pass (null when it passed), and `report`, for a check without one an empty report that says so. Added
 # last, so that no other field, status or exit code depends on them.
@@ -3480,6 +3502,7 @@ def emit(result, mode, workspace, label, stdout=None, checked=None, keep=None):
             name: {**step, 'report': printed_report(step['report'])}
             if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
             else step for name, step in steps.items()}}
+    result = without_compiler_output(result)
     budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0) + stop_text_growth(result)
     printed = without_counts(one_shape({**label, **bound_result(result, budget, compact=True)}, whole))
     printed['full_report'] = artifact

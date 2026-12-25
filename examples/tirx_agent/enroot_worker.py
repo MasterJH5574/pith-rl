@@ -54,7 +54,7 @@ JUDGE_ENTRIES = REGISTRY_ENTRIES
 JUDGE_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py', 'gemm_2048_reference.py',
                'harness_benchmark_common.py', 'kernel.py',
                'gpu_timing.py', 'factory_contract.py', 'zoo_reference.py',
-               'exploration_contract.py', 'public_case.py',
+               'exploration_contract.py', 'public_case.py', 'endless_iteration.py',
                'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py',
                'gdn_decode_reference.py', 'grouped_fp8_gemm_reference.py', 'attention_oracle.py',

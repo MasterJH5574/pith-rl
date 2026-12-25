@@ -650,6 +650,21 @@ class CheckerCrashDiagnosisTests(unittest.TestCase):
                                   checks[mode]['checker_crash_signal']), ('compile_error', 'compile', signal.SIGABRT))
                 self.assertEqual(checks[mode]['error'], error)
 
+    def test_the_compilers_whole_output_decides_and_its_errors_are_reported(self):
+        gate = load_gate(flood)
+        env = 'NVRTC compilation failed:\nk.cu(3): warning: No such file or directory\nk.cu(9): error: x'
+        compiled = {'failure_kind': 'compile_error', 'compiler': 'tvm', 'error': 'NVRTC compilation failed:\nk.cu(9): error: x'}
+        self.assertTrue(gate.compiler_diagnosis(compiled))
+        self.assertFalse(gate.compiler_diagnosis({**compiled, 'compiler_output': env}))
+        self.assertTrue(gate.compiler_diagnosis({**compiled, 'compiler_output': 'k.cu(3): warning: w\n' + compiled['error']}))
+
+        def compile_check(path):
+            return {**self.compiled(compiled['error'])(path), 'compiler_output': 'whole'}
+        status, out = self.run_forked(self.crashing(), compile_check)
+        self.assertTrue(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status)
+        for check in json.loads(out).values():
+            self.assertEqual((check['error'], check['compiler_output'], check['stage']), (compiled['error'], 'whole', 'compile'))
+
     def test_a_crash_the_compile_shares_is_a_compile_error(self):
         status, out = self.run_forked(self.crashing(), lambda path: os.abort())
         self.assertTrue(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status)
