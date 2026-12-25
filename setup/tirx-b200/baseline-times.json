@@ -16,6 +16,28 @@
    "calibration_ms": 0.11003,
    "calibration_requests": 9
   },
+  "attention_residual_bf16_b200_1024_8_7168_v1": {
+   "baseline_ms": 0.29922,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.29646,
+   "p90_ms": 0.3529,
+   "min_ms": 0.29646,
+   "max_ms": 0.3529,
+   "calibration_ms": 0.29922,
+   "calibration_requests": 9
+  },
+  "attention_residual_bf16_b200_2048_2_7168_v1": {
+   "baseline_ms": 0.17552,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.16155,
+   "p90_ms": 0.21142,
+   "min_ms": 0.16155,
+   "max_ms": 0.21142,
+   "calibration_ms": 0.17552,
+   "calibration_requests": 9
+  },
   "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1": {
    "baseline_ms": 0.41438,
    "baseline_from": "all requests",

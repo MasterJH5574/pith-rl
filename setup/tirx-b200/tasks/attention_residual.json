@@ -1,6 +1,6 @@
 {
   "name": "attention_residual",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Attention-residual mixing (Kimi K3's AttnRes) of 1024 tokens of 7168 BF16 channels: add the increment to the residual, score it and the outputs of 8 earlier blocks by their RMS-normalized dot product with a weight, and mix the nine by the softmax of the scores, with an output RMSNorm.",
   "entry": "attention_residual",
   "parameters": ["PREFIX", "DELTA", "BLOCKS", "NORM_W", "QK_W", "OUT_W", "OUT"],

@@ -1298,14 +1298,53 @@
         "cupti",
         "cupti"
       ]
+    },
+    "attention_residual_bf16_b200_1024_8_7168_v1": {
+      "reference_ms": 0.06384,
+      "reference_from": "control",
+      "control_ms": 0.06384,
+      "pytorch_ms": 0.2992155,
+      "pytorch_range_ms": [
+        0.2964635,
+        0.35289550000000003
+      ],
+      "requests": 9,
+      "worker": "attention_residual_worker.py",
+      "worker_sha256": "70a3f1636b2ac27c4b39a696191488e41e23de26933afaf109c0f49bbe8bbbb8",
+      "reference_sha256": "6d668a5eec1b0c702d630add94ec1863c8600f0807b35600a2619af8270a7c26",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "attention_residual_bf16_b200_2048_2_7168_v1": {
+      "reference_ms": 0.038272,
+      "reference_from": "control",
+      "control_ms": 0.038272,
+      "pytorch_ms": 0.17552,
+      "pytorch_range_ms": [
+        0.161552,
+        0.2114235
+      ],
+      "requests": 9,
+      "worker": "attention_residual_m2048_k2_h7168_worker.py",
+      "worker_sha256": "c7bce203a3a1309d2a57d817595a0a8ae350b48c093e34d913cdd828e200582f",
+      "reference_sha256": "ed14ec97821a67012bb71f059649d3d61079af75728910832598203a0c4c1e61",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "attention_residual_bf16_b200_2048_2_7168_v1": {
-      "worker": "attention_residual_m2048_k2_h7168_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh attention_residual --shape m2048_k2_h7168 (control rl/controls/attention_residual_m2048_k2_h7168.py), then record it with rl/record_calibration.py"
-    },
     "causal_conv_silu_bf16_b200_2048_4096_5376_w4_v1": {
       "worker": "causal_conv_silu_n2048_t4096_c5376_w4_worker.py",
       "reference_ms": null,
@@ -1315,11 +1354,6 @@
       "worker": "video_qkv_projection_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh video_qkv_projection (control rl/controls/video_qkv_projection.py), then record_calibration.py moves this entry into tasks"
-    },
-    "attention_residual_bf16_b200_1024_8_7168_v1": {
-      "worker": "attention_residual_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh attention_residual (control rl/controls/attention_residual.py), then record_calibration.py moves this entry into tasks"
     }
   }
 }

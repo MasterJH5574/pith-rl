@@ -424,7 +424,7 @@ tirx_kernels have no such kernel. flash-linear-attention 0.6.0 has one: its kern
 - Only OFFSETS steers the control (16 rows per CTA, the next 4 loaded ahead). With the public ones, synccheck takes 22 s
   and racecheck 24 s with 8 CPUs of a GPU node. It passes NumSim on every case.
 
-Attention-residual mixing (`attention_residual`, `attention_residual_bf16_b200_1024_8_7168_v1`, cpu_only): Kimi K3's
+Attention-residual mixing (`attention_residual`, `attention_residual_bf16_b200_1024_8_7168_v1`, active December 25): Kimi K3's
 AttnRes as in FlashInfer main's `kimi_k3_attn_res`, with the residual increment and the output norm. 1024 tokens of 7168
 BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and tirx_kernels have no such kernel.
 - The new residual and the mix share OUT, since a kernel writes one buffer. The residual is compared bit for bit, and
@@ -435,6 +435,9 @@ BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and ti
   the visible case.
 - Shape `m2048_k2_h7168`, for evaluation: 2048 tokens and 2 earlier blocks. Its control is clean (synccheck 30 s,
   racecheck 37 s) and passes every case.
+- Calibration, nine correct requests each. Main shape (step 5498018.3822): median 63.8 us (63.8 to 63.9), PyTorch 299 us
+  (296 to 353). `m2048_k2_h7168` (step 5498018.3858): median 38.3 us (38.0 to 38.3), PyTorch 176 us (162 to 211). The
+  wrong kernel of each, a softmax that does not subtract the largest score, was rejected on the GPU.
 - No input steers the control (one CTA per token). Synccheck takes 41 s and racecheck 51 s with 8 CPUs of a GPU node. It
   passes NumSim on every case.
 - flash-linear-attention 0.6.0 has a kernel for the mix. Its Gluon version took 43.4 us on the judge on December 24

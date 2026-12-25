@@ -188,6 +188,7 @@ class CausalConvSiluShortTests(CausalConvSiluTests):
 
 class AttentionResidualTests(MixingContract, unittest.TestCase):
     TASK = 'attention_residual'
+    ACTIVE = True
     # Correct FP32 kernels: the order of the sums, how the norm is taken, and the softmax over all scores at once or
     # block by block.
     CORRECT = {'pairwise': {}, 'one_channel_after_the_other': {'order': 'sequential'},
@@ -345,6 +346,7 @@ class AttentionResidualTests(MixingContract, unittest.TestCase):
 
 class AttentionResidualEarlyTests(AttentionResidualTests):
     SHAPE = 'm2048_k2_h7168'
+    CALIBRATED = True
     REJECTED = {name: (options, cases[:1]) for name, (options, cases) in AttentionResidualTests.REJECTED.items()}
 
 
