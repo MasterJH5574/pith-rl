@@ -51,14 +51,14 @@ isolated kcoral GPU correctness/timing worker; a defect found by a CPU check fai
 Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a kernel
 changed since its last evaluation is evaluated once first.
 
-`python /opt/harness_check.py probe /workspace/kernel.py` runs `dump` (compilation), `synccheck`,
-`racecheck`, then one `numsim` case, stopping at the first failure. It prints one JSON object, also
+`python /opt/harness_check.py probe /workspace/kernel.py` runs `dump` (compilation), `racecheck`,
+`synccheck`, then one `numsim` case, stopping at the first failure. It prints one JSON object, also
 saved as `/workspace/probe-report.json`: `status`, `stage`, `failure_kind` and the result of each step
-that ran under `report.steps`. A synccheck or racecheck that stops on an error proving no defect does
-not end the probe. Each result has `report`, and `reason`: why it did not pass. While it runs, stderr
-names the running step and the file holds the finished ones. For an API or layout question in a small
-kernel, `--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim) check the file's
-kernel NAME, whatever its parameters, not the submission. A passing probe is CPU evidence only.
+that ran under `report.steps`. A step that ends without a verdict does not end the probe. Each result
+has `report`, and `reason`: why it did not pass. While it runs, stderr names the running step and the
+file holds the finished ones. For an API or layout question in a small kernel, `--entry NAME` makes
+dump, synccheck, racecheck or probe (then without NumSim) check the file's kernel NAME, whatever its
+parameters, not the submission. A passing probe is CPU evidence only.
 
 `numsim` is a test you can use: it runs one mixed unequal-groups case; GPU evaluation independently
 tests random, extreme, boundary and changed inputs. A defect that a CPU check proves fails the kernel;
