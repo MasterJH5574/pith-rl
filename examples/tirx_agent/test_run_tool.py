@@ -2103,6 +2103,21 @@ class ExpressionTest(unittest.TestCase):
             self.assertIn(' MATCH', self.launched(narrow, ['--set', f"X=np.load('{directory}/i.npy')", '--expect', 'Y=X'],
                                                   copy))
 
+    def test_expect_says_where_a_difference_is_no_number(self):
+        nan, inf, size = float('nan'), float('inf'), '1 of 4 elements'
+
+        def line(actual, expected):
+            text = self.launched([('Y', (4,), 'float32')], ['--fill', '0', '--expect', f'Y={expected}'],
+                                 lambda a: {'Y': __import__('numpy').array(actual, 'float32')})
+            return next(row for row in text.splitlines() if row.startswith('expect Y: '))[len('expect Y: '):]
+        head = '{}: {} of 4 elements differ (atol=0.0, rtol=0.0); '
+        self.assertEqual(line([1, 2, 3, 4], '[1, 2, 3, 6]'), head.format('MISMATCH', 1) + 'max |actual-expected| = 2')
+        self.assertEqual(line([nan] * 4, '[np.nan] * 4'), head.format('MATCH', 0) + 'both are NaN at 4 of 4 elements')
+        self.assertEqual(line([nan, inf, 3, 4], '[np.nan, np.inf, 3, 4]'), head.format('MATCH', 0)
+                         + f'max |actual-expected| = 0; both are NaN at {size}; both are the same infinity at {size}')
+        self.assertEqual(line([nan, inf, inf, 4], '[1, -np.inf, np.nan, 4]'), head.format('MISMATCH', 3)
+                         + 'max |actual-expected| = 0; one is NaN or infinite and the other differs at 3 of 4 elements')
+
     def test_the_check_before_a_run_covers_expect_and_save_only_together(self):
         params = [('X', (4,), 'bfloat16'), ('Y', (4,), 'bfloat16')]
 

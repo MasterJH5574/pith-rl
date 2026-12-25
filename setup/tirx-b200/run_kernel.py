@@ -723,13 +723,19 @@ def compare_values(printer, name, actual, expected, atol, rtol, part_of=None):
     same_nan = np.isnan(actual) & np.isnan(expected)
     close = np.isclose(actual, expected, rtol=rtol, atol=atol, equal_nan=True) | same_nan
     bad = np.argwhere(~close)
-    difference = np.abs(actual - expected)
+    with np.errstate(invalid='ignore'):  # the difference of two infinities is no number: counted below
+        difference = np.abs(actual - expected)
     finite = np.isfinite(difference)
-    largest = float(difference[finite].max()) if finite.any() else 0.0
     status = 'MATCH' if not len(bad) else 'MISMATCH'
+    # What the largest difference leaves out: elements whose difference is no finite number.
+    same_inf = np.isinf(actual) & (actual == expected)
+    other = int((~finite & ~same_nan & ~same_inf).sum())
+    notes = [f'max |actual-expected| = {float(difference[finite].max()):.6g}'] if finite.any() else []
+    notes += [f'{text} {count} of {actual.size} elements' for text, count in (
+        ('both are NaN at', int(same_nan.sum())), ('both are the same infinity at', int(same_inf.sum())),
+        ('one is NaN or infinite and the other differs at', other)) if count]
     printer.add(f'expect {name}: {status}: {len(bad)} of {actual.size} elements differ '
-                f'(atol={atol}, rtol={rtol}); max |actual-expected| = {largest:.6g}'
-                + ('' if finite.all() else f'; {int((~finite).sum())} non-finite differences'))
+                + '; '.join([f'(atol={atol}, rtol={rtol})', *notes]))
     for index in bad[:MISMATCHES]:
         at = tuple(int(i) for i in index)
         printer.add(f'  {"" if part_of else name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
