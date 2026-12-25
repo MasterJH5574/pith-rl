@@ -1520,7 +1520,9 @@ class ExplainedContractTests(HarnessTool):
         'entry_twice': GOOD + '\n\ndef mxfp8_quantize():\n    pass\n',
         'no_export': FACTORY.replace('mxfp8_quantize =', 'other ='),
         'export_value': FACTORY.replace('= make()', '= 3'),
-        'factory_functions': 'mxfp8_quantize = make()\n',
+        'export_twice': FACTORY + 'mxfp8_quantize = make()\n',
+        'no_function': 'mxfp8_quantize = make()\n',
+        'import_name': FACTORY.replace('make', 'math'),
         'parameter_kinds': GOOD.replace(PARAMETERS, 'X, *Q'),
         'parameter_count': GOOD.replace(PARAMETERS, 'X'),
         'parameter_order': GOOD.replace(PARAMETERS, 'Q, X'),
@@ -1544,7 +1546,8 @@ class ExplainedContractTests(HarnessTool):
             'denied_parser_name': 'w = T.macro(lambda: 0)\n    @T.macro\n    def m():\n        return tvm',
             'denied_exception': 'raise SystemExit',
             'denied_class_pattern': 'match v:\n        case int():\n            pass',
-            'denied_launch_stream': 'f(stream=0)'}.items()}}
+            'denied_launch_stream': 'f(stream=0)',
+            'denied_launch_options': 'txl.LaunchConfig(**v)'}.items()}}
 
     def test_every_rule_has_a_row_and_every_row_a_rule(self):
         """The rules that the sources record, the rows of the table and the kernels above are the same, and each row's
@@ -1603,7 +1606,7 @@ class ExplainedContractTests(HarnessTool):
             tool.validate(GOOD.replace(BODY, '    w = list(v)\n' + BODY), entry='mxfp8_quantize', parameters=('X', 'Q'))
         text = self.explain(GOOD.replace(BODY, '    T.call_packed("runtime.cuTensorMapEncodeTiled", v)\n' + BODY))
         self.assertIn('call_packed is not accepted in kernel source: it builds a host call', text)
-        self.assertIn('is accepted only in the factory form. In the inline form use txl.cu_tensor_map_encode_tiled(', text)
+        self.assertIn('is accepted only in the factory form, called through T or txl itself. In the inline form use txl.cu_tensor_map_encode_tiled(', text)
         self.assertNotIn('cu_tensor_map_encode_tiled', self.explain(GOOD.replace(
             BODY, '    T.call_packed("other", v)\n' + BODY)))
 

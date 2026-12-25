@@ -39,15 +39,20 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # tensor maps. Any Python is accepted except the routes the inline form denies too, and here: the one
     # host call is the literal tensor-map encode, and the one attribute assignment besides other values'
     # is a function's __annotations__, whole or by entry.
-    functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-    if not functions or functions & set(IMPORT_NAMES):
-        raise ContractViolations([Violation('factory_functions')])
+    functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    if not functions:
+        raise ContractViolations([Violation('no_function')])
+    for name, node in functions.items():
+        if name in IMPORT_NAMES:
+            raise ContractViolations([Violation('import_name', node, name=name)])
     exports = [n for n in tree.body if isinstance(n, ast.Assign) and
                len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == entry]
     if len(exports) != 1 or not isinstance(exports[0].value, ast.Call) or not isinstance(exports[0].value.func, ast.Name) or exports[0].value.func.id not in functions:
-        assigned = next((n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and any(
-            isinstance(t, ast.Name) and t.id == entry for t in getattr(n, 'targets', None) or [n.target])), None)
-        raise ContractViolations([Violation('export_value' if assigned else 'no_export', assigned, entry=entry)])
+        assigned = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and any(
+            isinstance(t, ast.Name) and t.id == entry for t in getattr(n, 'targets', None) or [n.target])]
+        if len(assigned) > 1:
+            raise ContractViolations([Violation('export_twice', assigned[-1], entry=entry)])
+        raise ContractViolations([Violation('export_value' if assigned else 'no_export', *assigned, entry=entry)])
     # Every violation below is collected and raised together (exploration_contract.ContractViolations).
     violations = []
     packed_calls = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)

@@ -108,7 +108,8 @@ class Rule(NamedTuple):
 FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined: {functions}), so the file was '
                 'checked as a factory-form export ({entry} = make(...)).')
 PRIVATE_ATTRIBUTE = ('attribute .{name} is refused: attributes starting with _ are, except self._x in a method of a class '
-                     'defined in this file; rename this attribute.')
+                     'defined in this file, unless the name is one under which a library keeps a module, such as '
+                     '_sys; rename this attribute.')
 DENIED_NAME = ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
                'outside these checks (the call_* builders, T.Call, T.Op, func_call, printf, external_kernel, jit, compile).')
 DENIED_BUILTIN = ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the host '
@@ -132,7 +133,10 @@ RULES = {
     'export_value': Rule('Export {entry} = native_factory(...)',
                          'the module-level assignment to {entry} must be `{entry} = make(...)`, a call of a function '
                          'defined in this file (functions defined: {functions}).'),
-    'factory_functions': Rule('Factory requires native DSL functions', FACTORY_FORM + ' It failed: {message}.'),
+    'export_twice': Rule('Export {entry} = native_factory(...)', '{entry} is assigned more than once at module level.'),
+    'no_function': Rule('Factory requires native DSL functions', FACTORY_FORM + ' The file defines no function.'),
+    'import_name': Rule('Factory requires native DSL functions', FACTORY_FORM + ' The function {name} has the name of an '
+                        'import, which this form does not accept.'),
     'parameter_kinds': Rule(PARAMETERS, 'the entry must have {count} plain parameters, as in def {signature}: no defaults, '
                                         '*args, **kwargs, keyword-only or positional-only parameters.'),
     'parameter_count': Rule(PARAMETERS, 'the entry must have {count} parameters and has {own}.'),
@@ -160,8 +164,8 @@ RULES = {
     # deny_violations: each text names the route.
     'denied_name': Rule('Denied name: {name}', DENIED_NAME),
     'denied_tensor_map': Rule('Denied name: {name}', DENIED_NAME + ' The tensor-map host encode '
-                              'T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted only in the factory form. In '
-                              'the inline form use txl.cu_tensor_map_encode_tiled(descriptor, dtype, rank, data, *operands), '
+                              'T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted only in the factory form, '
+                              'called through T or txl itself. In the inline form use txl.cu_tensor_map_encode_tiled(descriptor, dtype, rank, data, *operands), '
                               'with the operands in the same order.'),
     'denied_host_route': Rule('Denied host route: {name}',
                               'attribute .{name} is refused wherever it is read; rename this attribute.'),
@@ -183,6 +187,9 @@ RULES = {
     'denied_launch_stream': Rule('Denied launch stream: {name}',
                                  '{name} is not accepted: the evaluator times the kernel on the current stream, so the '
                                  'launch must use it (leave stream unset).'),
+    'denied_launch_options': Rule('Denied launch stream: {name}',
+                                  '{name} in LaunchConfig is not accepted: it can set stream, and the evaluator times the '
+                                  'kernel on the current stream.'),
 }
 
 
@@ -306,7 +313,7 @@ def deny_violations(tree, packed_calls=frozenset()):
         if isinstance(n, ast.Call) and (dsl_chain(n.func, aliases) or '').endswith('LaunchConfig'):
             for keyword in n.keywords:
                 if keyword.arg is None:
-                    found.append(Violation('denied_launch_stream', keyword, name=ast.unparse(keyword)[:80]))
+                    found.append(Violation('denied_launch_options', keyword, name=ast.unparse(keyword)[:80]))
     # Inside a function the parser parses in its namespace (decorated with T.function, T.macro or T.inline, or
     # passed to one), a parser name the file does not bind.
     roots = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and any(

@@ -407,7 +407,7 @@ PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker
 TEST_KERNEL_STEP = (' To check a small test kernel with another name or other parameters, add --entry NAME (dump, '
                     'synccheck, racecheck and probe); that is not a check of the submission.')
 # The rules (exploration_contract.RULES) whose refusal it follows.
-ENTRY_RULES = {'no_export', 'export_value', 'parameter_kinds', 'parameter_count', 'parameter_order'}
+ENTRY_RULES = {'no_export', 'export_value', 'export_twice', 'parameter_kinds', 'parameter_count', 'parameter_order'}
 NOT_THE_SUBMISSION = ('--entry {name}: this result is for the test kernel {name}, not a check of the submission. '
                       "evaluate accepts only the task's own entry.")
 NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffers, so it does not take --entry; use "
