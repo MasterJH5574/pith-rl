@@ -2848,7 +2848,7 @@ BOUNDED = 'over {budget} bytes: only status, counts and the first findings are k
 # error, next step, counts and its first findings in the report's order (a failed check lists the
 # findings that prove a defect first), each finding cut to COMPACT_KEYS.
 BOUNDED_COMPACT = ('over {budget} bytes: each check keeps its status, counts and first findings in report order, '
-                   'each without its details; findings_not_shown counts the rest. The full report is the '
+                   'each without its details; findings_not_shown counts the rest. The saved report is the '
                    'full_report file.')
 COMPACT_TIERS = ((512, FALLBACK_FINDINGS), (256, 3), (128, 1), (64, 1))
 PASSED_STEP_FINDINGS = 2

@@ -661,7 +661,7 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(shown['next_step'], order(race(104, 192)) + ff.RECHECK['racecheck'])
         path = ff.REPORT_FILE.format(candidate=3, tool='racecheck')
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=ALL, report_files={'racecheck': path})
-        self.assertEqual(shown['next_step'], order(race(104, 192)) + f' The full report is in {path}.')
+        self.assertEqual(shown['next_step'], order(race(104, 192)) + f' The saved report is in {path}.')
         self.assertNotIn('harness_check', shown['next_step'])
         self.assertEqual(shown['details']['full_report'], path)
 
@@ -684,7 +684,7 @@ class NextStepTests(unittest.TestCase):
         path = ff.REPORT_FILE.format(candidate=3, tool='synccheck')
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'report_file'}),
                             report_files={'synccheck': path})
-        self.assertEqual(shown['next_step'], ff.GENERIC_STEPS['synccheck'] + f' The full report is in {path}.')
+        self.assertEqual(shown['next_step'], ff.GENERIC_STEPS['synccheck'] + f' The saved report is in {path}.')
 
 
 class UnlocatedTests(unittest.TestCase):

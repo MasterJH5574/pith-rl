@@ -71,8 +71,8 @@ BUDGET_PARAGRAPH_V11 = (
 BUDGET_PARAGRAPH_V12 = (
     'Budget\n- The episode has {generated} generated tokens, {context} context tokens and {turns} turns.\n'
     '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
-    '  summaries of earlier conversation. Every tool result reports what is left of each. The\n'
-    '  episode ends when any of them runs out, and is scored as above.')
+    '  summaries of earlier conversation. The first tool result of each turn reports what is left\n'
+    '  of each. The episode ends when any of them runs out, and is scored as above.')
 PROMPT_BUDGET = re.compile(r'^Budget: (\d+) turns, (\d+) context tokens\.$', re.MULTILINE)
 LOW_GENERATED = ('The generated-token budget is nearly exhausted and no candidate has been evaluated: '
                  'write /workspace/kernel.py now and call evaluate.')
@@ -1044,6 +1044,23 @@ def unclosed_call(text):
     if '</think>' in text:
         text = text.rsplit('</think>', 1)[1]
     return text.rfind('<tool_call>') > text.rfind('</tool_call>')
+
+
+UNPAIRED_TAG = 'Malformed native tool call: a {tag} tag has no {other} tag.'
+
+
+def unpaired_tag(text):
+    """UNPAIRED_TAG for the first <tool_call> tag of the text without its closing tag, or closing tag without its
+    opening one; None when they pair up."""
+    unclosed = UNPAIRED_TAG.format(tag='<tool_call>', other='closing')
+    is_open = False
+    for tag in re.findall('</?tool_call>', text):
+        if is_open == (tag == '<tool_call>'):
+            return unclosed if is_open else UNPAIRED_TAG.format(tag='</tool_call>', other='opening')
+        is_open = not is_open
+    return unclosed if is_open else None
+
+
 UNKNOWN_TOOL = ("There is no tool named {name}; the tools are {tools}. Use run_command to read and write files "
                 "(for example sed -n '1,80p' FILE to read lines 1-80).")
 
@@ -1083,6 +1100,9 @@ def parse_action(text, edit_tool=False):
         if text.count("<tool_call>") != 1 or text.count("</tool_call>") != 1:
             if text.count("<tool_call>") == text.count("</tool_call>") + 1 and unclosed_call(text):
                 raise ValueError(INCOMPLETE_CALL)
+            unpaired = unpaired_tag(text)
+            if unpaired:
+                raise ValueError(unpaired)
             raise ValueError("Return exactly one tool call per turn.")
         match = re.search(r"<tool_call>\s*(.*?)\s*</tool_call>", text, flags=re.DOTALL)
         if not match:
@@ -1184,7 +1204,7 @@ def parse_actions(text, edit_tool=False):
         if block is None:
             # The last call cut off by the end of the turn, or a stray tag.
             calls.append(ValueError(INCOMPLETE_CALL if block is blocks[-1] and unclosed_call(text)
-                                    else 'Malformed native tool call: a <tool_call> tag is not closed.'))
+                                    else unpaired_tag(text.rsplit('</think>', 1)[-1])))
             continue
         try:
             calls.append(parse_action(block, edit_tool))
@@ -1261,8 +1281,8 @@ def compute_reward(report):
 # candidate, and at the episode's end each is a missing kernel.py (a failed read after a second try: finalize).
 KERNEL_ERRORS = {
     'missing': 'Write /workspace/kernel.py before evaluating.',
-    'too_large': '/workspace/kernel.py exceeds the 1 MB size limit the evaluator accepts. '
-                 'Make it smaller before evaluating.',
+    'too_large': '/workspace/kernel.py is over 1 MB, so it was not evaluated. '
+                 "A kernel's source is at most 100,000 characters.",
     'unreadable': '/workspace/kernel.py could not be read as UTF-8 text. '
                   'Write it as a regular text file before evaluating.',
 }
