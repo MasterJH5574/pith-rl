@@ -1,0 +1,235 @@
+{
+ "why": "For each task and size: the day its times in harness-calibration.json were recorded, the timer and the control they were recorded with, and every other form of the operation that was timed on the same data ({form: {ms, at}}: a library kernel, another PyTorch form). checklist.py fails when a recorded form is faster than the reference, or when the timer or the control changed since; it warns after 30 days. Who records a time records it here in the same commit.",
+ "tasks": {
+  "gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "a02bd28c82f7df8f",
+   "library_forms": {}
+  },
+  "gemm:1024": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "dff978e53f4523f3",
+   "library_forms": {}
+  },
+  "gemm:2048": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "0ee03673f9a6ff71",
+   "library_forms": {}
+  },
+  "silu_and_mul": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "391969fb66de0f6c",
+   "library_forms": {}
+  },
+  "silu_and_mul:t512_d14336": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "79d85caed246800c",
+   "library_forms": {}
+  },
+  "add_rmsnorm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "0f8c1923f991e065",
+   "library_forms": {}
+  },
+  "add_rmsnorm:t768_d7168": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "08eb3a810096fbd3",
+   "library_forms": {}
+  },
+  "mxfp8_quantize": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "7da9d6364bb691a1",
+   "library_forms": {}
+  },
+  "mxfp8_quantize:t512_d14336": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "12f8cea349c1ae10",
+   "library_forms": {}
+  },
+  "nvfp4_quantize": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "67cec5166818a7a8",
+   "library_forms": {}
+  },
+  "nvfp4_quantize:t512_d14336": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "7b5b690abe81d019",
+   "library_forms": {}
+  },
+  "gdn_decode": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "ba108274fe243d53",
+   "library_forms": {}
+  },
+  "grouped_fp8_gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "b48aa904dccd04fb",
+   "library_forms": {}
+  },
+  "gqa_window_attention": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "1e7f3cf813e1e7be",
+   "library_forms": {}
+  },
+  "gqa_window_attention:s8192_hq4_hkv1_d256_w512": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "6ed78aec24de6539",
+   "library_forms": {}
+  },
+  "gqa_causal_prefill": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "8a15b7e2e45700c9",
+   "library_forms": {}
+  },
+  "gqa_prefill_d256": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "1dd95594a1cf5edc",
+   "library_forms": {}
+  },
+  "paged_gqa_decode": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "ace685a9c627b9e8",
+   "library_forms": {}
+  },
+  "paged_gqa_decode:b64_hq32_hkv8_d128_p16": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "0ac1a2b6816e4c90",
+   "library_forms": {}
+  },
+  "gemm_mlp": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "10ff518859565e2a",
+   "library_forms": {}
+  },
+  "gemm_mlp:m128_n14336_k4096": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "d95b3c5b9e23e005",
+   "library_forms": {}
+  },
+  "fp8_blockwise_gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "7576a8599e6f700b",
+   "library_forms": {}
+  },
+  "gemm_swiglu": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "9c54f9a396caf5e8",
+   "library_forms": {}
+  },
+  "gemv_decode": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "dbd4a4c1f5c7ef24",
+   "library_forms": {}
+  },
+  "gemv_decode:m16_n4096_k14336": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "d6e462e3d702c75a",
+   "library_forms": {}
+  },
+  "grouped_gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "7e42c588dd78512c",
+   "library_forms": {}
+  },
+  "gdn_verify": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "8455e505655f647d",
+   "library_forms": {}
+  },
+  "gdn_prefill": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "db3bdd142fbb2189",
+   "library_forms": {}
+  },
+  "kda_decode": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "77e05365dd2ef858",
+   "library_forms": {}
+  },
+  "kda_prefill": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "d710706f79679a7c",
+   "library_forms": {}
+  },
+  "mxfp8_gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "57f7a755f930cc57",
+   "library_forms": {}
+  },
+  "nvfp4_gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "d5e51cab958a3f87",
+   "library_forms": {}
+  },
+  "gqa_varlen_prefill": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "64400ebcf3fe0e28",
+   "library_forms": {}
+  },
+  "mla_decode": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "04911f3850bd0747",
+   "library_forms": {}
+  },
+  "moe_routing": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "659671ff14f88a72",
+   "library_forms": {}
+  },
+  "top_k_top_p": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "24c10b0a7e4573b7",
+   "library_forms": {}
+  },
+  "grouped_mxfp8_gemm": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "086d2d179c425d07",
+   "library_forms": {}
+  },
+  "rope_kv_append": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "c7b642230a15aebf",
+   "library_forms": {},
+   "bytes": 67108864,
+   "bytes_why": "only the new tokens of the cache are written"
+  }
+ }
+}

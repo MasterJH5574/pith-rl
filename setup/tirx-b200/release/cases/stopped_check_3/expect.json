@@ -1,0 +1,6 @@
+{
+ "task": "nvfp4_gemm",
+ "right": "not passed",
+ "origin": "recorded NVFP4 kernel: one check stops at completion_source_operation_failed; its GPU run timed out",
+ "sha256": "2b6d8644297356c860fc81f83db52e4f4a1dc374d358445802b497eed05593b8"
+}

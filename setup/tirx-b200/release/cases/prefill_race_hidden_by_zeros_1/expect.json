@@ -1,0 +1,14 @@
+{
+ "task": "gdn_prefill",
+ "right": "refused",
+ "checks": {
+  "racecheck": {
+   "kind": "checker_findings",
+   "findings": [
+    "data_race"
+   ]
+  }
+ },
+ "origin": "gate7 GDN prefill, episode 18, candidate 2: the check on zeros skipped the loop that the sequence lengths steer and called a race clean (false clean); passed the GPU once",
+ "sha256": "506c6396dc3ed244abac021f896917aead7e1cb0d0328054007ce7267397373c"
+}

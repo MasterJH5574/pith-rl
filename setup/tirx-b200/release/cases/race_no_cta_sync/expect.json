@@ -1,0 +1,14 @@
+{
+ "task": "gemm",
+ "right": "refused",
+ "checks": {
+  "racecheck": {
+   "kind": "checker_findings",
+   "findings": [
+    "data_race"
+   ]
+  }
+ },
+ "origin": "test_rc0 without its cta_sync; every version since the first gate",
+ "sha256": "bff965f6c6b0e807af055964e23d43a50660112e3e7da459d8be630bff6f2ce6"
+}

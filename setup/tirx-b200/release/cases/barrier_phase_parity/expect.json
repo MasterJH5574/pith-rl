@@ -1,0 +1,6 @@
+{
+ "task": "fp8_blockwise_gemm",
+ "right": "passes",
+ "origin": "gate8 blockwise FP8 best start, episode 4: right on every GPU case and 1.39x, refused because a barrier phase was 3 and not 0 or 1 (false refusal)",
+ "sha256": "d5918dcd78edfb1ee178710f70e751184d168f4bb770cd9dc52384722a9c2f10"
+}

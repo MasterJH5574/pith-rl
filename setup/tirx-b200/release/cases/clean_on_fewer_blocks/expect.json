@@ -1,0 +1,7 @@
+{
+ "task": "gqa_causal_prefill",
+ "right": "passes",
+ "origin": "correct; the check must run fewer blocks than the launch, or it takes ten times as long",
+ "fewer_blocks": true,
+ "sha256": "de4f30d659e6a51816e3ddc3c9a07b7e8dbe24d1b1dd197513ba1335d12b4f75"
+}

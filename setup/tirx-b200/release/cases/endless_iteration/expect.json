@@ -1,0 +1,15 @@
+{
+ "task": "fp8_blockwise_gemm",
+ "right": "refused",
+ "checks": {
+  "racecheck": {
+   "kind": "trace_error"
+  }
+ },
+ "says": [
+  "is a TIRx value",
+  "the iteration never ends"
+ ],
+ "origin": "v12q: ungraded after 1,036 s and out of memory; the load unpacks a TIRx value",
+ "sha256": "5270af8c7536b40c8fd3f24b667b6533080a7e080ab24de5ef2e9655b32acf69"
+}
