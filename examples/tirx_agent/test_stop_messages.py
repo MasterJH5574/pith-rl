@@ -253,6 +253,50 @@ class SimulatorErrorTests(Checks):
             self.assertIn('warp 5 failed', printed['reason'])
             self.assertEqual(tool.failure({'tool': 'numsim'}, 'checker_execution', RuntimeError(raw))['error'], raw)  # the gate
 
+    def test_a_stopped_simulation_says_the_line_the_operand_and_the_cells(self):
+        raw = 'NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 5 failed: '
+        cell = lambda cta=0, lane=5, value=127: {'cta_in_cluster': cta, 'lane': lane, 'column': 64, 'byte': 0, 'value': value}
+
+        def stopped(text, line=2, file='/workspace/kernel.py', **details):
+            error = RuntimeError(raw + text)
+            error.finding = {'status': 'error', 'kind': 'engine_error', 'message': text, 'details': {
+                'operation': {'kernel_index': 0, 'global_warp_id': 5, 'per_warp_sequence': 7, 'source_op_id': 9, 'source': {
+                    'op_name': 'tirx.ptx.tcgen05_mma_ss', 'source_span': {'kind': 'span', 'source_name': file, 'line': line}}}, **details}}
+            return error
+        replicas = 'raw TCGEN block-scale replicas disagree'
+        place = 'The simulation stopped in warp 5 at kernel.py:2 `mma(d, a, b)`. '
+        copies = ('A block-scaled tcgen05.mma read the tensor-memory copies of one scale byte of operand {} and two copies differ. '
+                  'It is scale 5, counted from 0 along {}: ')
+        source = 'x = 1\nmma(d, a, b)\n'
+        with self.tool() as tool:
+            tool.WARNINGS = []
+
+            def shown(error, kernel=None):
+                return tool.simulator_error(str(error), error, kernel or tool.checked_kernel(source))
+            one = stopped(replicas, subject={'operand': 'A', 'index': 5, 'cells': [cell(), cell(lane=37, value=0)]})
+            self.assertEqual(shown(one), place + copies.format('A', 'the rows (M) that this CTA computes') + 'lane 5, column 64, byte 0 '
+                             'holds 0x7f; lane 37, column 64, byte 0 holds 0x00 (tensor memory of CTA 0 of the cluster).\n' + str(one))
+            two = stopped('raw TCGEN SFB copies disagree across CTAs', subject={
+                'operand': 'B', 'index': 5, 'cells': [cell(value=None), cell(cta=1, value=None)]})
+            self.assertEqual(shown(two), place + copies.format('B', 'the columns (N)') + 'the copies in CTA 0 of the cluster and CTA 1 of '
+                             'the cluster at lane 5, column 64, byte 0.\n' + str(two))
+            # An error about no operand has its line; a line of the library is not the kernel's.
+            tmem = stopped('TMEM access columns [24944, 24948) are outside [0, 512)')
+            self.assertEqual(shown(tmem), f'{place.strip()}\n{tmem}')
+            result = tool.failure({'tool': 'numsim'}, 'checker_execution', tmem, source=source)
+            self.assertNotIn('records no kernel.py line', tool.with_facts(result, source + 'x["tcgen05.ld"]')['error'])
+            self.assertEqual(shown(stopped('other', file='/opt/pipeline.py')), raw + 'other')
+            self.assertIn(tool.REPLICAS_SEEN, shown(stopped(replicas)))
+            # run_kernel --cpu passes its own file.
+            kernel = tool.checked_kernel(source, '/workspace/x.py')
+            text = tool.file_named(shown(stopped('other', file='/workspace/x.py'), kernel), kernel.file)
+            self.assertEqual(text, f'The simulation stopped in warp 5 at x.py:2 `mma(d, a, b)`.\n{raw}other')
+            tool.WARNINGS = None  # the gate
+            self.assertEqual(tool.failure({'tool': 'racecheck'}, 'checker_execution', one, source=source)['error'], str(one))
+            # A checker that ended on the same error (synccheck, racecheck) uses the same record.
+            finding = one.finding
+            self.assertIn('two copies differ', tool.check_record._error_seen(tool.check_record.finding_record(finding, tool.checked_kernel(source))))
+
     def test_the_length_and_the_gate(self):
         with self.tool() as tool:
             for text in ('x' * 4000, 'start' + 'x' * 5000 + 'end', DEADLOCK * 9):

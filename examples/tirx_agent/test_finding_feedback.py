@@ -435,6 +435,34 @@ class RaceOrderTests(HarnessTool):
         for case, finding in RACES.items():
             self.assertLessEqual(len(step([finding, other], plain)), 1024, case)
 
+    def test_two_warps_that_the_checker_saw_synchronized_have_one_order(self):
+        def flagged(case, warp=None):
+            finding = copy.deepcopy(RACES[case])
+            finding['details']['issued_first'] = 'prior'
+            if warp is not None:
+                finding['details']['current']['operation']['global_warp_id'] = warp
+            return finding
+        store = order(flagged('store, then tcgen05.cp', warp=1))
+        self.assertTrue(store.startswith(
+            'The write by st (generic memory proxy) was issued before the read by tcgen05.cp (async proxy): a synchronization of their '
+            'threads puts them in this order. It is not a complete order for the checker, which does not take a barrier or wait alone '
+            'as one. An order it accepts, in the thread of the write: `fence.proxy.async.shared::cta`, then synchronize with the '
+            'thread that issues tcgen05.cp. The threads are synchronized; the checker found no proxy fence between the store and that '
+            'synchronization.'), store)
+        copied = order(flagged('copy, then mma read of another warp'))  # its completion can be missing as well
+        self.assertTrue(copied.startswith('The write by cp.async (generic memory proxy) was issued before the read by tcgen05.mma '), copied)
+        self.assertIn('The finding does not say which step is missing.', copied)
+        read = order(flagged('tcgen05.cp, then store'))
+        self.assertTrue(read.startswith('The read by tcgen05.cp (async memory proxy) was issued before the write by st '), read)
+        for text in (store, copied, read):
+            self.assertNotIn('which of them should come first', text)
+        # One warp issued both: its sequence is the order already, and the text stays.
+        self.assertEqual(order(flagged('store, then tcgen05.cp')), ORDERS['store, then tcgen05.cp'])
+        plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
+        other = {'kind': 'data_race', 'message': 'some new text'}
+        for case in RACES:
+            self.assertLessEqual(len(step([flagged(case, warp=99), other], plain)), 1024, case)
+
     def test_an_issue_order_is_claimed_only_within_one_warp(self):
         later = 'which the same warp issued later'
         for write, read in (('cp_async_ca_src_size', 'tcgen05_mma_ss'), ('st', 'tcgen05_cp'),

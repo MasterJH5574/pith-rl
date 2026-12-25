@@ -414,9 +414,11 @@ NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffe
                   'dump, synccheck, racecheck or probe for a test kernel')
 
 
-def checked_kernel(source):
-    """The file that main checks, for the records of its report."""
-    return Kernel(source, KERNEL_FILE, KERNEL_PATH, MBARRIERS)
+def checked_kernel(source, path=None):
+    """The file that main checks, or that at path, for the records of its report."""
+    if path is None:
+        return Kernel(source, KERNEL_FILE, KERNEL_PATH, MBARRIERS)
+    return Kernel(source, Path(path).name, None if Path(path).name == 'kernel.py' else os.path.realpath(path))
 
 
 def stop_record(result, source=''):
@@ -470,7 +472,7 @@ TMEM_SHOWN = 6
 
 def tmem_accesses(error, source):
     """TMEM_ACCESSES for that error: the source lines with a tcgen05 ld, st, cp or mma, else None."""
-    if not TMEM_OUTSIDE.search(error):
+    if not TMEM_OUTSIDE.search(error) or check_record.STOPPED_PLACE.match(error):  # a checker that records the line
         return None
     lines = [f'line {n}: `{uncommented(line).strip()[:120]}`' for n, line in enumerate(source.splitlines(), 1)
              if re.search(r'\btcgen05\.(?:ld|st|cp|mma)\b', uncommented(line))]
@@ -2498,15 +2500,20 @@ def check_declared(func, spec):
 # numsim's error for a raw pointer past the end of a buffer names neither: two GDN prefill episodes read
 # "buffer physical_pointer: pointer byte range [16777216, 16777220) exceeds 16777216 bytes".
 PAST_BUFFER = re.compile(r'buffer physical_pointer: pointer byte range \[\d+, \d+\) exceeds (\d+) bytes')
-PAST_PARAMETERS = ('The error records no kernel.py line and no buffer name. If the buffer is a parameter, it is one '
-                   'with exactly {size} bytes: {names}.')
+PAST_PARAMETERS = ('The error records no {missing}. If the buffer is a parameter, it is one with exactly {size} bytes: {names}.')
 
 
-def past_parameters(error, inputs):
-    """PAST_PARAMETERS for that error, from the arrays the kernel ran on; None when no parameter has the size."""
+def names_place(exc, source=''):
+    """Whether the engine recorded the kernel line of the error that stopped a simulation."""
+    recorded = getattr(exc, 'finding', None)
+    return bool(recorded and check_record.finding_record(recorded, checked_kernel(source))['places'])
+
+
+def past_parameters(error, inputs, placed=False):
+    """PAST_PARAMETERS for that error, from the arrays the kernel ran on; None when no parameter has the size. placed: names_place."""
     found = PAST_BUFFER.search(error)
     names = [name for name, array in inputs.items() if found and array.nbytes == int(found[1])]
-    return PAST_PARAMETERS.format(size=found[1], names=', '.join(names)) if names else None
+    return PAST_PARAMETERS.format(missing='buffer name' if placed else 'kernel.py line and no buffer name', size=found[1], names=', '.join(names)) if names else None
 
 
 # numsim's errors for an access outside a buffer, which prove it on the inputs of its case. These are measured on the whole
@@ -2594,8 +2601,8 @@ def check_registry_task(path, mode, spec):
         proven, note = False, None
         if mode == 'numsim' and stage == 'checker_execution':
             proven, note = outside_access(str(exc), inputs, func)
-            note = note or past_parameters(str(exc), inputs)
-        result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said), exc)
+            note = note or past_parameters(str(exc), inputs, names_place(exc, source))
+        result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said, source), exc)
         if proven and WARNINGS is not None:  # only the model's own check: no evaluation runs numsim
             result.update(stage=mode, failure_kind='out_of_bounds')
         from tirx_harness.numsim import UnsupportedTIRxError
@@ -2794,10 +2801,13 @@ REPLICAS_SEEN = ('A block-scaled tcgen05.mma read the TMEM copies of one scale b
                  'not report which scale (A or B), which cells or which kernel line.')
 
 
-def simulator_error(error):
-    """A checker's error text for the model's own check: a deadlock (deadlock_text) or REPLICAS in plain words first, and the
-    start and the end of a long one."""
-    found = deadlock_text(error) or (REPLICAS_SEEN if REPLICAS.search(error) else None)
+def simulator_error(error, exc=None, kernel=None):
+    """A checker's error text for the model's own check: a deadlock (deadlock_text), or the place and the operand that the engine
+    recorded with the exception (check_record.stopped_at) in plain words first, and the start and the end of a long one."""
+    recorded = getattr(exc, 'finding', None)
+    found = deadlock_text(error) or (check_record.stopped_at(recorded, kernel or checked_kernel('')) if recorded else None)
+    if REPLICAS.search(error) and not (recorded and recorded['details'].get('subject')):  # an older checker
+        found = ' '.join(filter(None, [found, REPLICAS_SEEN]))
     text = f'{found}\n{error}' if found else error
     if len(text) <= ERROR_KEPT:
         return text
@@ -2815,7 +2825,7 @@ def deadlock_text(error):
     return say(check_record.finding_record({'kind': 'deadlock', 'message': error}, checked_kernel('')), 'deadlock')
 
 
-def failure(identity, stage, exc, message=None):
+def failure(identity, stage, exc, message=None, source=''):
     # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
     if isinstance(exc, ModuleRefused):
         stage = 'source_contract'  # its failure kind in the GPU evaluation
@@ -2826,7 +2836,7 @@ def failure(identity, stage, exc, message=None):
     # A name hint (explain, NAME_HINT) leads the error; a long error keeps it and its last characters.
     head = error.split('\n', 1)[0] if 'did you mean' in error.split('\n', 1)[0] else ''
     if WARNINGS is not None and stage == 'checker_execution':
-        error = simulator_error(error)
+        error = simulator_error(error, exc, checked_kernel(source))
     error = error if len(error) <= 4000 else (head + '\n' + error[-(3999 - len(head)):] if head else error[-4000:])
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
               'error': error}
@@ -3195,15 +3205,16 @@ KERNEL_PATH = None  # its path, when the name is another: a span of the library'
 KERNEL_PLACE = re.compile(r'(?<![\w/.-])kernel\.py(?=:\d)|(?<=\bno )kernel\.py(?= line recorded)')
 
 
-def file_named(node):
-    """A result, or a text of it, with KERNEL_FILE as the file of its line numbers. The checker's own details stay."""
-    if KERNEL_FILE == 'kernel.py':
+def file_named(node, file=None):
+    """A result, or a text of it, with file (KERNEL_FILE) as the file of its line numbers. The checker's own details stay."""
+    file = file or KERNEL_FILE
+    if file == 'kernel.py':
         return node
     if isinstance(node, dict):
-        return {k: v if k == 'details' else file_named(v) for k, v in node.items()}
+        return {k: v if k == 'details' else file_named(v, file) for k, v in node.items()}
     if isinstance(node, list):
-        return [file_named(value) for value in node]
-    return KERNEL_PLACE.sub(lambda _: KERNEL_FILE, node) if isinstance(node, str) else node
+        return [file_named(value, file) for value in node]
+    return KERNEL_PLACE.sub(lambda _: file, node) if isinstance(node, str) else node
 
 
 def with_where(result, source):

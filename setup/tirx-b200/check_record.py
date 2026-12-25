@@ -327,6 +327,17 @@ ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
 # blockwise FP8 episode read it as "synccheck passed".
 ERROR_STOP = ('{tool} gives no verdict: the checker stopped on an error that does not prove a defect. {seen} Operations '
               'after that point, if any, were not checked. The cause may be the kernel or the checker.')
+# An error of an ordinary simulation (numsim, run_kernel --cpu) as the engine records it where it raises it: the operation, and
+# for an error about an operand's cells which operand and cells (engine-rs executor.rs ErrorSubject). Its own text says neither: four
+# blockwise FP8 episodes searched for the scale, and one never found it.
+STOPPED_AT = 'The simulation stopped in warp {warp} at {place}.'
+STOPPED_PLACE = re.compile(r'The simulation stopped in warp \d+ at ')
+COPIES = ('A block-scaled tcgen05.mma read the tensor-memory copies of one scale byte of operand {operand} and two copies differ. '
+          'It is scale {index}, counted from 0 along {dimension}: {cells}.')
+COPY_DIMENSION = {'A': 'the rows (M) that this CTA computes', 'B': 'the columns (N)'}
+COPY_VALUE = 'lane {lane}, column {column}, byte {byte} holds {value:#04x}'
+COPY_CTA = 'CTA {cta_in_cluster} of the cluster'
+COPY_CTAS = 'the copies in {ctas} at lane {lane}, column {column}, byte {byte}'
 # racecheck ran to its end and lists the writes whose values were equal on zeros and may differ on other data
 # (harness_check.without_verdict): the one race of status incomplete.
 EQUAL_WRITES_STOP = '{seen} The check could not show that the values are always equal, so it gives no verdict.'
@@ -422,8 +433,14 @@ RACE_FENCE = '`fence.proxy.async.shared::cta`'
 # Accesses of different proxies to shared memory: one order when one warp issued both, else both possible orders. The
 # model's command keeps a next step of up to 1,024 characters whole, so every text with its additions stays below that.
 RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} ({pb} proxy), which the same warp issued '
-               'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. '
-               'The finding does not say which step is missing.')
+               'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. {missing}')
+# issued_first: the checker saw a synchronization that puts the issue of `prior` before `current` (race_shadow.rs), so the order
+# of two warps' accesses is known. What a plain store then still lacks is the fence; an asynchronous access can lack its completion too.
+RACE_BRIDGE_SYNCED = ('{A} ({pa} memory proxy) was issued before {b} ({pb} proxy): a synchronization of their threads puts them in '
+                      'this order. It is not a complete order for the checker, which does not take a barrier or wait alone as one. An '
+                      'order it accepts{thread}: {order}. {missing}')
+RACE_STEP_OPEN = 'The finding does not say which step is missing.'
+RACE_STEP_FENCE = 'The threads are synchronized; the checker found no proxy fence between the store and that synchronization.'
 RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy) and {r} ({pr} proxy); a barrier or wait '
                       'alone does not count. {open} Orders it accepts{thread}: if the read needs this write, '
                       '{order}; if the write replaces data already read, {back}.')
@@ -462,9 +479,9 @@ RACE_LOOPS = (' First finding: {} (from 0, outermost first; Python loops are not
 
 
 def _race(finding, kernel, operations, places, loops_known):
-    """{failure, prior, current, first, same, passes, no_line} of a race. Each side is an access: its kind, op, proxy, space,
+    """{failure, prior, current, first, synced, same, passes, no_line} of a race. Each side is an access: its kind, op, proxy, space,
     warp and sequence (one operation of the warp), None for what is not said. first: the sides in the order in which one
-    warp issued them, or None. same: one statement that two threads execute. passes: [(kind, iterations of the txl loops
+    warp issued them or synchronization of two warps puts them, or None. synced: the latter. same: one statement that two threads execute. passes: [(kind, iterations of the txl loops
     around it)] of the two sides, None when not known. no_line: the kinds of the sides that have no line."""
     details, message = _dict(finding.get('details')), str(finding.get('message') or '')
     failure = details.get('ordering_failure') or next((name for name, cause in RACE_CAUSE if cause.search(message)), None)
@@ -495,10 +512,14 @@ def _race(finding, kernel, operations, places, loops_known):
     first = None  # two warps, or one operation
     if None not in (prior['warp'], prior['seq'], current['seq']) and prior['warp'] == current['warp'] and prior['seq'] != current['seq']:
         first = ['prior', 'current'] if prior['seq'] < current['seq'] else ['current', 'prior']
+    synced = details.get('issued_first') == 'prior' and None not in (prior['warp'], current['warp']) and prior['warp'] != current['warp']
+    if synced:
+        first = ['prior', 'current']
     same = prior['seq'] is not None and prior['seq'] == current['seq'] and prior['kind'] == current['kind'] == 'write' and bool(
         prior['warp'] == current['warp'] or sources[0][0] and sources[0] == sources[1] and sources[0][2] is not None)
     known = loops_known and all(kind in ('read', 'write') and frames is not None for kind, frames in passes)
-    return {'failure': failure, **sides, 'first': first, 'same': same, 'passes': passes if known else None, 'no_line': no_line}
+    return {'failure': failure, **sides, 'first': first, 'synced': synced, 'same': same,
+            'passes': passes if known else None, 'no_line': no_line}
 
 
 def _missing(record):
@@ -563,9 +584,11 @@ def _order(record):
             grouped, thread = prior['grouped'] or current['grouped'], f', in the thread of {generic["short"]}'
             if first:
                 a, b = first
-                text = RACE_BRIDGE.format(a=a['name'], b=b['name'], pa=a['proxy'], pb=b['proxy'],
-                                          thread='' if a['grouped'] else thread,
-                                          order=_race_bridge(a, b)) + (notes if a is generic else '')
+                shape = RACE_BRIDGE_SYNCED if facts.get('synced') else RACE_BRIDGE
+                missing = RACE_STEP_FENCE if facts.get('synced') and a['op'] == 'st' else RACE_STEP_OPEN
+                text = shape.format(a=a['name'], A=capital(a), b=b['name'], pa=a['proxy'], pb=b['proxy'],
+                                    thread='' if a['grouped'] else thread, order=_race_bridge(a, b),
+                                    missing=missing) + (notes if a is generic else '')
             elif {prior['kind'], current['kind']} == {'read', 'write'}:
                 write, read = (prior, current) if prior['kind'] == 'write' else (current, prior)
                 copy = next((side for side in sides if side['op'] == 'cp.async'), None)
@@ -643,12 +666,20 @@ def finding_record(finding, kernel, operations=None, loops_known=False):
     note('end_run', finding.get('end_run'), guessed=False)
     if finding.get('status') == 'incomplete' and kind not in ('analysis_incomplete', 'data_race'):
         note('unsupported', _unsupported(finding))
+    note('copies', _copies(finding), guessed=False)
     late, named = LATE_ARRIVAL.search(message), BARRIER_PLACE.search(message)
     if late:
         note('late_arrive', {'barrier': barrier(late[1], late[2]), 'phase': int(late[3]), 'warp': int(late[4])})
     if named:
         note('barrier_named', barrier(*named.groups()))
     return record
+
+
+def _copies(finding):
+    """The operand and the tensor-memory bytes that an error is about, as the checker records them (details.subject)."""
+    subject = _dict(_dict(finding.get('details')).get('subject'))
+    cells = [cell for cell in subject.get('cells') or [] if isinstance(cell, dict)]
+    return {'operand': subject['operand'], 'index': subject['index'], 'cells': cells} if len(cells) == 2 else None
 
 
 def _deadlock(finding, warp, barrier):
@@ -888,6 +919,29 @@ def _barrier_seen(record):
             if facts['event'] == 'wait overtaken' and int(numbers['h']) == int(numbers['g']) + 1 else ''), warps, record)
 
 
+def _copies_seen(record):
+    """Which copies of a scale differ; None for an error about something else."""
+    facts = record['evidence'].get('copies')
+    if facts is None:
+        return None
+    first, second = facts['cells']
+    if None in (first['value'], second['value']):
+        cells = COPY_CTAS.format(ctas=' and '.join(COPY_CTA.format(**cell) for cell in facts['cells']), **{
+            k: first[k] for k in ('lane', 'column', 'byte')})
+    else:
+        cells = '; '.join(COPY_VALUE.format(**cell) for cell in facts['cells']) + f' (tensor memory of {COPY_CTA.format(**first)})'
+    return COPIES.format(operand=facts['operand'], index=facts['index'], dimension=COPY_DIMENSION[facts['operand']], cells=cells)
+
+
+def stopped_at(finding, kernel):
+    """The place and the operand of the error that an ordinary simulation stopped at (NumSimExecutionError.finding), as sentences;
+    '' when it has neither."""
+    record = finding_record(finding, kernel)
+    warp = _dict(_dict(finding.get('details')).get('operation')).get('global_warp_id')
+    place = STOPPED_AT.format(warp=warp, place=statement(record['places'][0])) if record['places'] else ''
+    return ' '.join(filter(None, [place, _copies_seen(record)]))
+
+
 def _access_seen(record):
     facts = record['evidence']['access']
     seen = ACCESS_SEEN.format(op=_warp(facts), **facts)
@@ -917,7 +971,7 @@ def _error_seen(record):
     if late:
         seen = LATE_ARRIVAL_SEEN.format(warp=late['warp'], phase=late['phase'], barrier=_barrier_name(late['barrier'], set()))
     else:
-        seen = REPORTED.format(message=clip(record['raw'].strip(), MESSAGE_KEPT)) + '.'
+        seen = _copies_seen(record) or REPORTED.format(message=clip(record['raw'].strip(), MESSAGE_KEPT)) + '.'
         seen += f' It names {_barrier_name(barrier, set())}.' if barrier else ''
     return seen if barrier and barrier['initialized'] else f'{seen} Where: {_where(record)}.'
 
@@ -1031,7 +1085,9 @@ def _stop_reason(record):
 
 def _engine(record):
     found = record['engine']
-    return found and ENGINE_STOP.format(tool=record['tool'], where=_where(found), message=clip(found['raw'].strip(), ENGINE_KEPT))
+    seen = found and _copies_seen(found)
+    return found and ENGINE_STOP.format(tool=record['tool'], where=_where(found), message=clip(found['raw'].strip(), ENGINE_KEPT)) + (
+        f' {seen}' if seen else '')
 
 
 STOPS = {'deadlock': (DEADLOCK_STOP, _deadlock_seen, DEADLOCK_UNDECIDED), 'barrier': (BARRIER_STOP, _barrier_seen, UNDECIDED),
