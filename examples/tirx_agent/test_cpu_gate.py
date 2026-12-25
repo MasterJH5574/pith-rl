@@ -851,6 +851,30 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
                     for false in ('cannot analyze', 'limit of the evaluation system', 'racecheck did not finish', 'unsupported'):
                         self.assertNotIn(false, text)
 
+    async def test_an_undecided_error_at_the_buffers_end_is_said_as_that(self):
+        from .core import UNCHECKED_PASS
+        wrong = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness',
+                 'case': 'random', 'error': 'case random failed'}
+        out = {'status': 'incomplete', 'kind': 'oob', 'message': 'out-of-bounds access: pointer byte range [16, 20) exceeds 16 bytes',
+               'end_run': {'values': 'CU_SEQLENS = [8, 9]', 'own': "the numsim case's CU_SEQLENS", 'why': 'late'}}
+        for error in (out, {**out, 'kind': 'engine_error'}):
+            for messages in ('v9', 'v10', 'v11'):
+                with self.subTest(messages=messages, error=error['kind']):
+                    report, gpu, credit, shown, _ = await self.evaluate([UNINIT], [error, UNINIT], race_verdict='review',
+                                                                        sync_verdict='incomplete', messages=messages)
+                    self.assertEqual((report['failure_kind'], gpu, credit, shown['status']), ('checker_unsupported', 1, None, 'not_graded'))
+                    _, _, credit, failed, _ = await self.evaluate([UNINIT], [error, UNINIT], race_verdict='review',
+                                                                  sync_verdict='incomplete', gpu=wrong, messages=messages)
+                    self.assertEqual((credit, failed['status']), (-1., 'failed'))
+                    said = failed['details']['cpu_check']
+                    self.assertEqual(shown['message'], UNCHECKED_PASS.format(reason=said))
+                    for part in ('With CU_SEQLENS = [8, 9], a sequence that ends where the buffers end', out['message'],
+                                 "a check with the numsim case's CU_SEQLENS, which decides, was stopped at its time limit",
+                                 'So synccheck gives no verdict.'):
+                        self.assertIn(part, said)
+                    for false in ('cannot analyze', 'limit of the evaluation system', 'did not finish'):
+                        self.assertNotIn(false, json.dumps([shown, failed]))
+
     async def test_unproven_findings_beside_a_proven_defect_fail(self):
         report, gpu, credit, shown, calls = await self.evaluate([UNINIT, SHARED_MISS, RACE])
         self.assertEqual((report['failure_kind'], gpu, credit, shown['status'], calls),

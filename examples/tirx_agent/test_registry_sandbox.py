@@ -273,6 +273,96 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                     self.assertEqual(report['verdict'], verdict)
                     self.assertEqual("the numsim case's" in report['inputs'], len(runs) == 2)
 
+    def test_synccheck_also_runs_where_the_buffers_end(self):
+        public_case = importlib.import_module('public_case')
+        oob = 'error', [{'kind': 'oob', 'status': 'error', 'message': 'a read past K'}]
+        unproven = 'review', [{'kind': 'uninitialized_read', 'status': 'review'}]
+        self.assertEqual(set(public_case.END_INPUTS), {'gdn_prefill', 'kda_prefill'})
+        for task, ends in public_case.END_INPUTS.items():
+            oracle = importlib.import_module(f'{task}_reference')
+            short, end, own = oracle.CHECK_INPUTS['CU_SEQLENS'], ends['CU_SEQLENS'], oracle.CU
+            # One sequence, the last, that ends with the buffers; its start and length are the task's own modulo 128.
+            self.assertEqual((end[-1], end[0], end[1]), (own[-1], end[2], end[2]))
+            self.assertEqual((end[2] % 128, (end[3] - end[2]) % 128), (own[2] % 128, (own[3] - own[2]) % 128))
+            self.assertLess(end[3] - end[2], 128)
+            with tempfile.TemporaryDirectory() as directory, self.tool(task, self.untouched) as tool:
+                kernel = Path(directory) / 'kernel.py'
+                kernel.write_text('kernel source')
+                cut = []  # why the next extra runs have no report; None for one that has
+
+                def in_time(run, seconds):
+                    self.assertGreater(seconds, 0)
+                    why = cut.pop(0) if cut else None
+                    try:
+                        return (None, why) if why else (run(), None)
+                    except Exception:
+                        return None, 'failed'
+                for verdicts, stops, runs, kind, said in (
+                        (['clean', 'clean'], [], [short, end], None, 'found no defect either'),
+                        ([unproven, unproven], [], [short, end], None, 'found no defect either'),
+                        (['clean', oob, oob], [], [short, end, own], 'checker_findings', "the numsim case's CU_SEQLENS"),
+                        (['clean', oob, 'clean'], [], [short, end, own], None, 'a read past K. That proves no defect'),
+                        (['clean', oob, 'incomplete'], [], [short, end, own], 'checker_unsupported', 'stopped before its end. So this check has no verdict'),
+                        # The deciding run stopped on an error that proves nothing.
+                        (['clean', oob, 'error'], [], [short, end, own], 'checker_execution', "the numsim case's CU_SEQLENS"),
+                        (['clean', 'incomplete', 'error'], [], [short, end, own], 'checker_execution', "the numsim case's CU_SEQLENS"),
+                        (['clean', 'error', RuntimeError('engine')], [], [short, end, own], 'checker_unsupported', 'ended without a result'),
+                        (['clean', oob, RuntimeError('engine')], [], [short, end, own], 'checker_unsupported', 'ended without a result'),
+                        (['clean', 'incomplete', 'incomplete'], [], [short, end, own], None, 'stopped before its end'),
+                        (['clean', 'incomplete'], [None, 'late'], [short, end], None, 'was stopped at its time limit'),
+                        (['clean', 'incomplete', oob], [], [short, end, own], 'checker_findings', "the numsim case's CU_SEQLENS"),
+                        (['clean', RuntimeError('engine')], [], [short, end], None, 'ended without a result'),
+                        (['clean'], ['late'], [short], None, 'was stopped at its time limit'),
+                        (['clean'], ['no time'], [short], None, 'There was no time left'),
+                        (['clean', oob], [None, 'late'], [short, end], 'checker_unsupported', 'which decides, was stopped at its time limit'),
+                        (['clean', oob], [None, 'no time'], [short, end], 'checker_unsupported', 'there was no time left'),
+                        # Without a pass on the short input, today's result stands: the task's own values reach the end.
+                        (['error', 'clean'], [], [short, own], None, "the numsim case's CU_SEQLENS"),
+                        (['error', oob], [], [short, own], 'checker_findings', "the numsim case's CU_SEQLENS")):
+                    with self.subTest(task=task, verdicts=verdicts, stops=stops), mock.patch.object(tool, 'in_time', in_time):
+                        self.verdicts[:], cut[:] = verdicts, stops
+                        self.checked.clear()
+                        result = tool.check(kernel, 'synccheck')
+                        self.assertEqual([tuple(inputs['CU_SEQLENS']) for inputs in self.checked], runs)
+                        self.assertEqual(result['failure_kind'], kind, result)
+                        self.assertIn(said, result['report']['inputs'])
+                        if kind == 'checker_unsupported':  # an error that nothing decided: never a pass
+                            self.assertEqual((result['status'], result['report']['verdict']), ('unsupported', 'incomplete'))
+                            found, = result['report']['findings']
+                            self.assertEqual((found['status'], found['end_run']['own']), ('incomplete', "the numsim case's CU_SEQLENS"))
+                            step = tool.with_next_steps({**result, 'tool': 'synccheck'})
+                            self.assertIn(f'With CU_SEQLENS = {list(end)}, a sequence that ends where the buffers end', step['next_step'])
+                            self.assertIn(found['message'], step['reason'])
+                            self.assertIn(tool.check_record.END_WHY[found['end_run']['why']].format(own="the numsim case's CU_SEQLENS"), step['next_step'])
+                with mock.patch.object(tool, 'in_time', in_time):  # a kernel that data can steer: both its runs pass first
+                    self.independent, self.verdicts[:] = False, ['clean', 'clean', oob, oob]
+                    self.checked.clear()
+                    self.assertEqual(tool.check(kernel, 'synccheck')['failure_kind'], 'checker_findings')
+                    self.assertEqual([tuple(inputs['CU_SEQLENS']) for inputs in self.checked], [short, short, end, own])
+                    self.independent, self.verdicts[:] = True, ['clean']
+                    self.checked.clear()
+                    tool.check(kernel, 'racecheck')
+                    self.assertEqual(len(self.checked), 1)
+                    # A test kernel's other buffers may be smaller than the task's.
+                    self.verdicts[:] = ['clean', oob, oob]
+                    self.checked.clear()
+                    self.assertEqual(tool.check(kernel, 'synccheck', entry='probe')['status'], 'passed')
+                    self.assertEqual(len(self.checked), 1)
+
+    def test_the_run_at_the_buffers_end_leaves_the_check_its_time(self):
+        with self.tool('gdn_prefill', self.untouched) as tool:
+            for age, limit, seconds in ((0, None, 540), (500, None, 40), (590, None, -50), (700, None, 980), (1700, None, -20),
+                                        (0, 200, 100), (0, 5000, 540), (0, -10, -5)):
+                environment = {'TIRX_COMMAND_LIMIT': f'900 {time.time() + limit}' if limit else ''}
+                with (self.subTest(age=age, limit=limit), mock.patch.object(tool, 'BEGAN', time.monotonic() - age),
+                      mock.patch.object(tool, 'timeouts', list), mock.patch.dict(os.environ, environment)):
+                    self.assertAlmostEqual(tool.end_run_seconds(), seconds, delta=1)
+            with mock.patch.object(tool, 'timeouts', lambda: [('60', 60.0)]):
+                self.assertLessEqual(tool.end_run_seconds(), 30)
+            self.assertEqual(tool.GATE_FIRST_LIMIT, task_registry.CPU_GATE_SECONDS)
+            self.assertLess(tool.END_RUN_LAST, task_registry.CPU_GATE_SECONDS)
+            self.assertLess(tool.END_RUN_LAST_LONG, task_registry.ESCALATION_SECONDS)
+
     def test_a_kernel_its_data_may_steer_needs_both_runs(self):
         def reduced(*_):
             raise AssertionError('a reduced launch')
