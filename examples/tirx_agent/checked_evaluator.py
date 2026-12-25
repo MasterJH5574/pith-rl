@@ -280,6 +280,8 @@ class CheckedEvaluator:
         self.load_check = None
         self.gate_runs = []  # the CPU gate runs since the last report (cpu_gate_runs)
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
+        # sha256 -> (gate run at its time limit, its preflight), while no sandbox for the longer run could be set up
+        self.unescalated = {}
         self.task = task
         self.cpu_gate_seconds = CPU_GATE_SECONDS
         # A non-default registry shape's gate sandbox mounts that shape's oracle (sandbox_shape).
@@ -381,15 +383,20 @@ class CheckedEvaluator:
             report = {**copy.deepcopy(report), 'cpu_checks_reused_from': original}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
+        # Bytes whose first run is known to reach its limit go straight to the longer run.
+        result, original = self.unescalated.get(source_hash, (None, stem.name))
+        known = result is not None
+        if not known:
+            result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
         run, escalation = stem, None  # run: the files of the gate run whose result is used
         if result.returncode == 124:
             # The bytes exceed the budget: run the same checks again with the resources an
             # overrun needs (ESCALATION_CPUS, ESCALATION_SECONDS). The model's clock is charged what an
             # overrun cost it before, the budget at most: the first attempt leaves it, and so does
             # the escalated run's time beyond the budget.
-            first = {'attempt': stem.name, 'exit_code': 124, **_killed(result), **self._gate_time(result)}
-            episode_clock.exclude('cpu_gate_overrun', getattr(result, 'gate_seconds', None) or 0)
+            first = {'attempt': original, 'exit_code': 124, **_killed(result), **self._gate_time(result)}
+            if not known:
+                episode_clock.exclude('cpu_gate_overrun', getattr(result, 'gate_seconds', None) or 0)
             run = stem.with_name(stem.name + '-escalated')
             escalation = {'first_attempt': first, 'cpus': self._gate_cpus(escalated=True),
                           'limit_seconds': ESCALATION_SECONDS,
@@ -397,7 +404,9 @@ class CheckedEvaluator:
             try:
                 result = await self._run_cpu_gate(source, run, escalated=True)
             except UnseededGateSandbox as error:
+                self.unescalated[source_hash] = result, original
                 return self._unseeded_escalation(stem, source_hash, result, first, error)
+            self.unescalated.pop(source_hash, None)
             episode_clock.exclude('cpu_gate_overrun',
                                   (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
         if result.returncode == 124:
@@ -544,7 +553,7 @@ class CheckedEvaluator:
     def _unseeded_escalation(self, stem, source_hash, result, first, error):
         """The report of a gate run that reached its time limit (result) when neither sandbox for the longer run had the
         prebuilt simulator cache (UnseededGateSandbox): the first run's own result, not that the checks did not run.
-        It is stored as any overrun is, so the same bytes do not pay that limit again."""
+        Not in cpu_overruns: the same bytes evaluated again get the longer run (unescalated)."""
         report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                   'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis', 'exit_code': 124,
                   'sha256': source_hash, 'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds,
@@ -552,7 +561,6 @@ class CheckedEvaluator:
                   **self._gate_time(result), **_stopped_checks(result),
                   'error': 'CPU safety analysis exceeded its time limit on these exact bytes, and no sandbox for the '
                            f'longer run had a prebuilt simulator cache: {error}'}
-        self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         print(f'UNSEEDED CPU-CHECK SANDBOX (ours; the first run\'s result is kept): {stem.name}: {error}', flush=True)
         return report

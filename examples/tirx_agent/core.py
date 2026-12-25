@@ -607,9 +607,9 @@ def checks_clean(report):
     return all(one.get('verdict') == 'clean' and not one.get('findings') for one in reports)
 
 
-def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False):
+def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False, ours=False):
     """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
-    kind and evaluated_by are the report's; clean: its checks_clean."""
+    kind and evaluated_by are the report's; clean: its checks_clean; ours: no sandbox for a longer or repeated CPU check."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if kind == 'gpu_evaluator_error':
@@ -617,7 +617,7 @@ def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False):
     if shown.get('status') == 'not_graded':
         if kind == 'gpu_timeout':
             return NEXT_STEP_TIMEOUT
-        if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
+        if version == 'v2' and kind in DETERMINISTIC_UNGRADED and not ours:
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_SERVICE_FAILED if clean and kind in SERVICE_FAILURES else NEXT_STEP_NOT_GRADED
     stage = shown.get('stage')
@@ -855,7 +855,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
     failed_before = shown['status'] == 'not_graded' and same_as is not None and feedback.candidate(same_as['report'])['outcome'] == 'failed'
     if next_steps and not unchecked and not failed_before:
-        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), checks_clean(report))
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), checks_clean(report),
+                         bool(report.get('escalation_not_started')) or report.get('retry_outcome') == 'not_started')
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,
                                               (shown.get('details') or {}).get('full_report'))
