@@ -14,9 +14,10 @@
     "note": "The fork's ruihang/local-dev17-fixes: apache/tvm-tirx main at #268 (3b42a814f, 17 commits past v0.1.0, which the kcoral judge ran from 2026-12-07) plus two fixes. d27846f4 converts the pointer of an ld.local or st.local. 9814330f does not ask Z3 whether infinite floormod bounds are equal: compiles are faster, and the CUDA of a kernel can use a different, equivalent simplification. The judge runs the same version: the two change together. No wheel is published for it, so install_tirx_runtime.sh builds it from source (the CUDA runtime sidecar, then the wheel with it bundled, as publish_wheel.yml does) and installs it over the lock's 0.1.0. tirx-kernels 0.1.3 and tirx-harness still declare apache-tvm-tirx==0.1.0; those two requirement mismatches are the only ones uv pip check may report."
   },
   "tirx_kernels": {
-    "commit": "813beebcd3d9ff5300252ad590ab1c1e81823717",
+    "commit": "c4e9c3ba564b1a170df4154ca40acd3290dcf09d",
     "repository": "https://github.com/mlc-ai/TIRx-kernels.git",
-    "note": "mlc-ai/TIRx-kernels main at #39 (813beeb), 13 commits past v0.1.3. Since #34 (14c672d, the image before): #37 (flash_attention2: position bias, log scaling, sinks, GQA groups of 3), #38 (act_and_mul: a symbolic row count for BF16) and #39 (nvfp4_gemm: the epilogue warps synchronize before they release TMEM, a race). tirx_lite is unchanged. No release has it, so install_tirx_runtime.sh builds the wheel from this commit and installs it over the lock's 0.1.3 without its dependencies. It still declares apache-tvm-tirx==0.1.0, like 0.1.3."
+    "fork": "https://github.com/MasterJH5574/TIRx-kernels.git",
+    "note": "The fork's ruihang/check-shared-nodes-once (c4e9c3b): mlc-ai/TIRx-kernels main at #39 (813beeb), 13 commits past v0.1.3, plus one commit: the check at the end of @txl.kernel() visits a shared expression once, not once per use, which took exponential time. Since #34 (14c672d, the image before): #37 (flash_attention2: position bias, log scaling, sinks, GQA groups of 3), #38 (act_and_mul: a symbolic row count for BF16) and #39 (nvfp4_gemm: the epilogue warps synchronize before they release TMEM, a race). In tirx_lite only low_level_ir.py changed, which patch_tirx_lite.py does not touch. No release has it, so install_tirx_runtime.sh builds the wheel from this commit and installs it over the lock's 0.1.3 without its dependencies. It still declares apache-tvm-tirx==0.1.0, like 0.1.3."
   },
   "harness_commit": "655409d0a28e7cf46713704364e96ddb0afd2a1a",
   "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
@@ -35,7 +36,7 @@
     "apache-tvm-tirx": "0.1.1.dev19+g9814330fb",
     "apache-tvm-ffi": "0.1.16",
     "tirx-harness": "0.1.3",
-    "tirx-kernels": "0.1.4.dev13+g813beebcd",
+    "tirx-kernels": "0.1.4.dev14+gc4e9c3ba5",
     "kcoral": "0.1.2",
     "nvidia-cuda-nvrtc": "13.4.59"
   }
