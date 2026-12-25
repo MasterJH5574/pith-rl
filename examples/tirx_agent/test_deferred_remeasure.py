@@ -40,11 +40,14 @@ class DeferrableTests(unittest.TestCase):
         for report in (KILL, OWN_TIMEOUT, {**KILL, 'failure_kind': 'gpu_worker_killed'},
                        {**KILL, 'failure_kind': 'gpu_worker_teardown', 'phase': None},
                        {**KILL, 'failure_kind': 'gpu_worker_timeout', 'phase': None},
+                       {**KILL, 'failure_kind': 'gpu_worker_unreadable', 'phase': 'trusted_timing'},
                        {**KILL, 'phase': None}):
             with self.subTest(report=report):
                 self.assertTrue(deferrable(report))
         for report in (HANG, {**HANG, 'phase': 'candidate_timing'}, {**OWN_TIMEOUT, 'phase': 'candidate_run case 1'},
                        {**OWN_TIMEOUT, 'phase': None}, WRONG,
+                       {**KILL, 'failure_kind': 'gpu_worker_unreadable', 'phase': 'candidate_run case 1'},
+                       {**KILL, 'failure_kind': 'gpu_worker_unreadable', 'phase': 'candidate_build'},
                        {**KILL, 'failure_kind': 'kernel_timeout'}, {**KILL, 'failure_kind': 'cpu_check_budget_exceeded'},
                        {'correct': True, 'eligible': True, 'numerically_correct': True}):
             with self.subTest(report=report):

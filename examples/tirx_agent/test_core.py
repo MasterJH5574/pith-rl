@@ -1903,6 +1903,46 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                          "command does not extend this limit. Time the GPU tools in /workspace/.tirx spend waiting "
                          "for or running on the GPU does not count toward this limit.")
 
+    def test_a_stopped_check_is_named_with_its_unfinished_step(self):
+        from .core import unfinished_check
+        first = 'probe: running dump (1 of 4); finished steps are saved in /workspace/probe-report.json\nprobe: the kernel is loaded\n'
+        race = 'probe: dump passed; running synccheck (2 of 4)\nprobe: synccheck passed; running racecheck (3 of 4)\n'
+        ended = ('probe did not finish: it was stopped by SIGTERM (what `timeout` sends) while racecheck was running; result in '
+                 '/workspace/probe-report.json\n')
+        said = ' probe did not finish: racecheck was running when the command was stopped.'
+        check = 'python /opt/harness_check.py probe kernel.py'
+        one = f'cd /workspace && {check} 2>&1 | tail -3'                                             # episode 11
+        two = f'cd /workspace && timeout 600 {check} | python -c "import json; f(1)" || {one}'      # episode 3
+        heredoc = f"cat > k.py <<'EOF'\nit's (\nEOF\n{check}"
+        loading = 'racecheck: loading the kernel\n'
+        for command, output, note in (
+                (one, first + race, said), (two, first + race + ended + first + race, said), (heredoc, first + race, said),
+                (one, first, said.replace('racecheck', 'dump')), (one, first + race + ended, ''), (one, '', ''), (one, None, ''),
+                (one, first + race + 'probe finished: passed; result in /workspace/probe-report.json\n', ''),
+                (one, loading, ' racecheck did not finish: the kernel was still loading when the command was stopped.'),
+                (one, loading + 'racecheck: the kernel is loaded; running racecheck\n',
+                 ' racecheck did not finish: racecheck was running when the command was stopped.'),
+                (one, 'a probe is running racecheck\n', ''),
+                # Not certain: a check that left no closing line, and something else (or another check) that ran until the limit.
+                (f'{check}; python slow.py', first + race, ''), (f'{check}\npython slow.py', first + race, ''),
+                (f'{check} & sleep 1000', first + race, ''), (f'{check} &', first + race, ''), (f'{check} | python slow.py', first + race, ''),
+                (f'{check}; {check}', first + race, ''), (f'{check}; {check}', first + race + first, ''),
+                (f'{check}; python /opt/harness_check.py racecheck k.py', first + race + loading, ''),
+                (f'for k in a b; do {check}; done', first + race, ''), (f'X=$({check})', first + race, ''), (f'({check})', first + race, '')):
+            with self.subTest(command=command, output=output):
+                self.assertEqual(unfinished_check(command, output), note)
+
+    async def test_timeout_note_names_the_check_that_was_running(self):
+        class TimedOutEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {'exit_code': -9, 'timed_out': True, 'truncated': False,
+                        'output': 'probe: running dump (1 of 4); finished steps are saved in /workspace/probe-report.json\n'}
+        actions = ['{"name":"run_command","arguments":{"command":"python /opt/harness_check.py probe kernel.py"}}', '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=TimedOutEnvironment())
+        self.assertTrue(result.metadata['tirx_events'][0]['observation']['note'].endswith(
+            'does not extend this limit. probe did not finish: dump was running when the command was stopped.'))
+
     async def test_timeout_note_without_a_reported_limit(self):
         class TimedOutEnvironment(Environment):
             async def run(self, command):

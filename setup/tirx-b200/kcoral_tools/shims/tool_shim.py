@@ -46,11 +46,11 @@ NOTE = ('In this workspace: the server is implicit (no --remote). The tool works
 EXAMPLES = {
     'kcoral_python': '--send /workspace/kernel.py --send /workspace/test.py -- test.py',
     'kcoral_ncu': ('--send /workspace/kernel.py -o /workspace/profile.ncu-rep -f -- '
-                   'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+                   'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --task-case'),
     'kcoral_nsys': ('--send /workspace/kernel.py -o /workspace/profile.nsys-rep -f -- '
-                    'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+                    'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --task-case'),
     'kcoral_compute_sanitizer': ('--send /workspace/kernel.py -- --tool memcheck '
-                                 'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+                                 'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --task-case'),
     'kcoral_iket': '--send /workspace/test.py --output-dir /workspace/iket -- profile -- python test.py',
 }
 WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of a run_command, with at most '
@@ -293,6 +293,8 @@ def without_bench(application, ncu_args, notes):
     if any(token in NCU_LAUNCH_OPTIONS or token.split('=', 1)[0] in NCU_LAUNCH_OPTIONS
            or re.fullmatch(r'-[cs]\d+', token) for token in ncu_args):
         return application
+    if any(token == '--bench' and re.fullmatch(r'-?\d+(\.\d+)?', after) for token, after in zip(tokens, tokens[1:])):
+        return application  # run_kernel.py refuses the number and says that it was --bench's
     kept, skip = tokens[:start + 1], False
     for token in tokens[start + 1:]:
         if skip:
@@ -572,6 +574,8 @@ def refusal(tool, request, send, archive):
         # Without the line about --send: a SwiGLU episode went on wrapping it in kcoral_python.
         lines.append(f'{tool}: do not run run_kernel.py with {tool}. Run it directly: python {RUN_KERNEL} FILE ... '
                      '(it sends the kernel to the GPU itself).')
+    elif 'No such file or directory' in text and gpu_precheck.RUN_KERNEL in text:
+        lines.append(gpu_precheck.RUN_KERNEL_IN_SCRIPT.format(tool=tool))
     elif 'No such file or directory' in text:
         names = ', '.join(sorted(local)) if local else None
         lines.append(f'{tool}: the files sent with --send are in /work, the directory the command runs in, under '

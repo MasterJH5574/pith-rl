@@ -345,5 +345,5 @@ def withhold_unjudged(score, terms, metadata, start):
     ids = [c['id'] for c in unjudged_candidates(
         [{**c, 'report': c.get('deferred_report', c['report'])} for c in metadata.get('tirx_candidates', [])], start)]
     if metadata.get('tirx_terminal_unjudged'):
-        ids.append(None)  # the last kernel.py, which no sandbox was left to evaluate (core.finalize)
+        ids.append(None)  # the last kernel.py, for which there was no sandbox or judge (core.finalize)
     return unjudged_score(score['task_id'], ids) if ids else score

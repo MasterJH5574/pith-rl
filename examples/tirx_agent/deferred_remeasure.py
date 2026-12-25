@@ -25,9 +25,10 @@ import contextvars
 import time
 
 # Ungraded outcomes of the measure whose cause is ours: the worker's CPU limit or a kill, the judge
-# discarding a result at teardown, kcoral's own request timeout, or a wall timeout in one of our own
-# phases (kcoral_evaluator.own_phase_timeout).
-DEFERRABLE_KINDS = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout'}
+# discarding a result at teardown, kcoral's own request timeout, a report that could not be read, or a
+# wall timeout in one of our own phases (kcoral_evaluator.own_phase_timeout).
+DEFERRABLE_KINDS = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout',
+                    'gpu_worker_unreadable'}
 DEFAULT_DELAYS = (120, 300, 600, 1200)
 DEFAULT_HORIZON = 2400
 DEFAULT_MAX_CANDIDATES = 2

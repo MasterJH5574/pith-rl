@@ -5,8 +5,8 @@ the request does not hold kcoral's GPU lease while Python starts and imports. Be
 it must not touch the GPU (kcoral watches only its own process, not this one):
 
 - It imports what the measure steps import, except modules that initialize CUDA on import
-  (flashinfer.testing does; time_fn imports it after ``go``). Writes to stdout during the
-  imports go to stderr, so stdout carries only the protocol and the worker's report.
+  (flashinfer.testing does; time_fn imports it after ``go``). Stdout carries only the protocol
+  and the worker's report (_own_stdout).
 - ``import tvm_ffi`` calls torch.cuda.is_available() (cuInit) to set up its optional Torch
   DLPack bridge. That setup is deferred with TVM_FFI_DISABLE_TORCH_C_DLPACK and run after
   ``go`` exactly as the import would have run it, so the worker sees the same state.
@@ -57,48 +57,50 @@ PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx'
 # The judge-only module of the staged measure (remote_executor.STAGED).
 STAGED = 'staged_measure'
 DEFER_BRIDGE = 'TVM_FFI_DISABLE_TORCH_C_DLPACK'
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'  # remote_executor sets it for a request that asks (manifest quick_exit)
 BAD_USAGE, NOT_READY, TIMED_OUT = 2, 75, 124
 
 
-class _StdoutToStderr:
-    """fd 1 pointed at stderr while entered, so stdout carries only the protocol and the report."""
+def _own_stdout():
+    """The process's stdout as a file of our own, for the protocol and the report. fd 1 goes to stderr from here on, so
+    nothing that a library prints, also from C and also when the process ends, can mix with them."""
+    sys.stdout.flush()
+    own = os.fdopen(os.dup(1), 'w')
+    os.dup2(2, 1)
+    return own
 
-    def __enter__(self):
-        sys.stdout.flush()
-        self.saved = os.dup(1)
-        os.dup2(2, 1)
 
-    def __exit__(self, *exc):
-        sys.stdout.flush()
-        os.dup2(self.saved, 1)
-        os.close(self.saved)
-        return False
+def _drop_stdout():
+    """fd 1 at /dev/null: from the kernel's load on, what is printed there reaches neither the report nor stderr, where
+    the phase lines and the CUDA errors are read."""
+    sys.stdout.flush()
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.close(null)
 
 
 def _preload():
-    """Import PRELOAD with fd 1 pointed at stderr; return (imported, failed) names.
+    """Import PRELOAD; return (imported, failed) names.
 
     A module that fails here is left out of sys.modules, so the worker's own import after
     ``go`` fails (or succeeds) just as it does without the launcher.
     """
     import importlib
     imported, failed = [], {}
-    with _StdoutToStderr():
-        for name in PRELOAD:
-            try:
-                importlib.import_module(name)
-                imported.append(name)
-            except Exception as error:
-                failed[name] = type(error).__name__
+    for name in PRELOAD:
+        try:
+            importlib.import_module(name)
+            imported.append(name)
+        except Exception as error:
+            failed[name] = type(error).__name__
     return imported, failed
 
 
 def _plan(oracle):
-    """staged_measure.plan for this oracle (fd 1 at stderr), and its timing for the ready line.
+    """staged_measure.plan for this oracle, and its timing for the ready line.
     An exception propagates: the launcher then exits before ready, as the measure would have."""
     import importlib
-    with _StdoutToStderr():
-        return importlib.import_module(STAGED).planned(oracle)
+    return importlib.import_module(STAGED).planned(oracle)
 
 
 def gpu_touched():
@@ -138,6 +140,24 @@ def _wait_for_go(timeout):
     return 'eof' if line == '' else line.strip()
 
 
+def quick_exit():
+    """With QUICK_EXIT_ENV set, end this process now with code 0: its output is written, and the libraries' own teardown,
+    which holds the GPU for 0.6 s, is left out (the driver frees what a process had when it ends, however it ends). Returns
+    without the switch, or when the output could not be written: the normal end then tells. measure_launcher.py and
+    run_kernel.py hold the same copy (test_quick_exit)."""
+    if os.environ.get(QUICK_EXIT_ENV) != '1':
+        return
+    import ctypes
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if ctypes.CDLL(None).fflush(None):  # what C and C++ code printed
+            return
+    except Exception:
+        return
+    os._exit(0)
+
+
 def main(argv):
     if (len(argv) not in (3, 4) or argv[1] not in ENTRIES
             or (len(argv) == 4 and not argv[3].isidentifier())):
@@ -147,6 +167,7 @@ def main(argv):
     entry, go_timeout = argv[1], float(argv[2])
     oracle = argv[3] if len(argv) == 4 else None
     started = time.monotonic()
+    own = _own_stdout()
     deferred = DEFER_BRIDGE not in os.environ
     if deferred:
         os.environ[DEFER_BRIDGE] = '1'
@@ -156,16 +177,35 @@ def main(argv):
     staged = None
     if oracle is not None:
         plan, staged = _plan(oracle)
+
+    def begin():
+        """After go, before the measure."""
+        if oracle is not None:
+            mark = sys.modules[STAGED].mark  # phase times, for the records only
+            mark('go')
+        if deferred:
+            _restore_bridge()
+        if oracle is not None:
+            mark('bridge_ready')
+
+    def finish(report):
+        print(json.dumps(report), file=own, flush=True)
+        sys.modules[STAGED].mark('printed')
+        if report.get('failure_kind') != 'execution':  # after a CUDA error the process ends as always
+            quick_exit()
+
+    import json
+    _drop_stdout()  # before parallel_check, whose processes inherit it
+    parallel = sys.modules[STAGED].parallel_check(plan, begin, finish) if oracle is not None else None
     touched = gpu_touched()
     if touched:
         print('measure_launcher: the GPU was touched before go: ' + repr(touched), file=sys.stderr)
         return NOT_READY
-    import json
     ready = {'import_seconds': round(time.monotonic() - started, 3), 'imported': imported, 'failed': failed,
              'bridge_deferred': deferred}
     if staged is not None:
         ready['staged'] = staged
-    print('ready ' + json.dumps(ready), flush=True)
+    print('ready ' + json.dumps(ready), file=own, flush=True)
     command = _wait_for_go(go_timeout)
     if command == 'eof':
         return 0
@@ -175,18 +215,14 @@ def main(argv):
     if command != 'go':
         print('measure_launcher: unexpected command ' + repr(command[:80]), file=sys.stderr)
         return BAD_USAGE
+    if parallel is not None:
+        parallel.release()  # ends this process
+    begin()
     if oracle is not None:
-        mark = sys.modules[STAGED].mark  # phase times, for the records only
-        mark('go')
-    if deferred:
-        _restore_bridge()
-    if oracle is not None:
-        mark('bridge_ready')
-        report = sys.modules[STAGED].measure(plan)
-        print(json.dumps(report))
-        mark('printed')
+        finish(sys.modules[STAGED].measure(plan))
         return 0
     import runpy
+    os.dup2(own.fileno(), 1)  # the entry prints its report there (task_worker.main keeps it clean)
     path = os.path.join(TRUSTED, entry)
     sys.argv = [path, 'measure']
     runpy.run_path(path, run_name='__main__')

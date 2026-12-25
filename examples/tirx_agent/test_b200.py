@@ -302,7 +302,8 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as root:
    evaluator=make_evaluator(root)
    src='candidate'; digest=hashlib.sha256(src.encode()).hexdigest()
-   report={'sha256':digest,'task_id':evaluator.task_id,'correct':True,
+   report={'sha256':digest,'task_id':evaluator.task_id,'correct':True,'eligible':True,
+           'numerically_correct':True,'failure_kind':None,'latency_ms':0.1,'candidate_samples_ms':[0.1],
            'compiler_version':'0.1.0rc3','reference_sha256':evaluator.hashes[evaluator.reference_name]}
    client=MagicMock();client.__enter__.return_value=client
    client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},
@@ -566,7 +567,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     evaluator = make_evaluator(root); source = 'candidate'
     report = {'sha256':judge_hashes(evaluator,source)['kernel.py'],'task_id':evaluator.task_id,
               'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
-              'numerically_correct':True,'correct':True,'eligible':True,'latency_ms':0.1,'baseline_ms':1.0}
+              'numerically_correct':True,'correct':True,'eligible':True,'failure_kind':None,'latency_ms':0.1,'candidate_samples_ms':[0.1],'baseline_ms':1.0}
     envelope = {'exit_code':0,'stdout':json.dumps(report),'stderr':'','source_hashes':judge_hashes(evaluator,source),
                 'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     # kcoral keeps the discarded envelope in a FAILED result; it must not be read as a verdict.
@@ -606,7 +607,7 @@ class ProvenBytesTests(unittest.TestCase):
   Failed=make_dataclass('Failed',['status','results','request_id','error'])
   report={'sha256':judge_hashes(evaluator,source)['kernel.py'],'task_id':evaluator.task_id,
           'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
-          'numerically_correct':True,'correct':True,'eligible':True,'latency_ms':0.1,'baseline_ms':1.0}
+          'numerically_correct':True,'correct':True,'eligible':True,'failure_kind':None,'latency_ms':0.1,'candidate_samples_ms':[0.1],'baseline_ms':1.0}
   def response(i,item):
    if item in ('timeout','timeout-no-phase'):
     phase='trusted_timing' if item=='timeout' else 'none'
@@ -841,17 +842,18 @@ class KcoralAvailabilityTests(unittest.TestCase):
  def test_restarting_judge_is_retryable_before_submission(self):
   import tempfile
   from unittest.mock import MagicMock
-  from kcoral.errors import TransportError
+  from kcoral.errors import KCoralError,TransportError
   from . import kcoral_evaluator as module
-  with tempfile.TemporaryDirectory() as directory:
-   evaluator=make_evaluator(directory);client=MagicMock()
-   client.health.side_effect=TransportError('[Errno 111] Connection refused')
-   with patch.object(module,'Client') as cls:
-    cls.return_value.__enter__.return_value=client
-    with self.assertRaises(module.EvaluationInfrastructureError) as caught:
-     evaluate(evaluator,'source',Path(directory)/'evaluation')
-   self.assertIn(str(caught.exception),module.RETRYABLE_JUDGE_ERRORS)
-   client.execute.assert_not_called()
+  for error in (TransportError('[Errno 111] Connection refused'),KCoralError(status_code=503,message='HTTP 503')):  # 503: it has closed
+   with self.subTest(error=error),tempfile.TemporaryDirectory() as directory:
+    evaluator=make_evaluator(directory);client=MagicMock()
+    client.health.side_effect=error
+    with patch.object(module,'Client') as cls:
+     cls.return_value.__enter__.return_value=client
+     with self.assertRaises(module.EvaluationInfrastructureError) as caught:
+      evaluate(evaluator,'source',Path(directory)/'evaluation')
+    self.assertIn(str(caught.exception),module.RETRYABLE_JUDGE_ERRORS)
+    client.execute.assert_not_called()
 
  def test_busy_retry_window_must_be_positive(self):
   from . import kcoral_evaluator as module
@@ -965,7 +967,8 @@ class KcoralQueueTests(unittest.TestCase):
   from unittest.mock import MagicMock
   evaluator=make_evaluator(root);src='candidate'
   digest=hashlib.sha256(src.encode()).hexdigest()
-  report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,
+  report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,'eligible':False,'numerically_correct':False,
+          'failure_kind':'correctness','compiler_version':COMPILER,
           'reference_sha256':evaluator.hashes[evaluator.reference_name]}
   envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
             'source_hashes':judge_hashes(evaluator,src),
@@ -1220,6 +1223,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
  def correct(self,evaluator):
   return {'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name],
           'compiler_version':COMPILER,'correct':True,'eligible':True,'numerically_correct':True,
+          'failure_kind':None,'candidate_samples_ms':[0.007],
           'latency_ms':0.007,'baseline_ms':0.04,'generated_code':{'candidate_cuda':'code'}}
 
  def submitted(self,directory,split=True):
@@ -1297,7 +1301,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
    def build(files):
     verdict={'task_id':evaluator.task_id,'sha256':hashlib.sha256(files['kernel.py'].encode()).hexdigest(),
              'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
-             'device':None,'compute_capability':None,'correct':False,'eligible':False,
+             'device':None,'compute_capability':None,'correct':False,'eligible':False,'numerically_correct':None,
              'failure_kind':'compile_error','error':'bad dtype'}
     return {**ready_build(files,{}),'stdout':json.dumps(verdict)}
    with patch.object(module,'Client') as cls:
@@ -1405,7 +1409,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   import asyncio,tempfile
   from . import kcoral_evaluator as module
   timed={'compiler_version':COMPILER,'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':None,
-         'timing_only':True,'latency_ms':0.007,'baseline_ms':0.04}
+         'timing_only':True,'latency_ms':0.007,'candidate_samples_ms':[0.007],'baseline_ms':0.04}
   with tempfile.TemporaryDirectory() as directory:
    evaluator=make_evaluator(directory,task='silu_and_mul')
    async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
@@ -1575,7 +1579,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
     with self.subTest(bad=bad), self.assertRaises(ValueError):
      worker.check_loader(bad,rootfs,worker.TOOL_LOADER_NAMES)
   source=Path(worker.__file__).read_text()
-  self.assertIn("[*COMMAND_ARGV, request['command']]",source)
+  self.assertIn("['/usr/bin/env', command_limit(args.timeout), *COMMAND_ARGV, request['command']]",source)
   self.assertIn("'LD_LIBRARY_PATH=/run/tirx-loader'",source)
 
  def test_docker_build_matches_the_judge_sandbox_layout(self):

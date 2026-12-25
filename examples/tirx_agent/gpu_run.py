@@ -42,7 +42,7 @@ from pathlib import Path
 
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
-                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
+                               check_judge, execute_or_busy, judge_ready, judge_wait_seconds, kcoral_slot)
 from . import api_hints
 from . import run_tool
 from .judge_build import PREPARE_CPU
@@ -74,6 +74,8 @@ DEFAULT_LIMIT = 40  # GPU runs per episode (config "gpu_run_limit")
 PROFILE_COST = 2
 REQUEST_SECONDS = 600
 CASE_SECONDS = 120  # remote_runner.CASE_SECONDS, added to a profiler request that makes the task case
+RETRY_SECONDS = 5  # between two tries to reach a busy or lost judge
+UNANSWERED_TRIES = 3  # as many tries in a row without an answer are told to the waiting tool, then each time they double
 # Expected GPU lease hold of a request, for our client queue order (kcoral_evaluator.queue_key): the
 # median holds of 2026-12-11..13 (judge-wait analysis: run_kernel 1.7 s, kcoral_python 4.9 s, the
 # profilers 5.1 s).
@@ -91,6 +93,10 @@ TAKES_TASK_CASE = 'run_kernel: this run takes --task-case'
 # controller can stop it only until the program is sent, after which it runs and is counted.
 CONTROL = contextvars.ContextVar('gpu_request_control', default=None)
 CANCELLED = '{tool}: the request was withdrawn before it reached the GPU: nothing ran and it was not counted.'
+# The same after an attempt that was sent and got no answer (may_have_run).
+CANCELLED_UNKNOWN = ('{tool}: the request was withdrawn after the connection to the GPU service was lost. It is not known '
+                     'whether it ran; it gave no result and was not counted.')
+UNAVAILABLE = '{tool}: the GPU service was unavailable ({error}); {ran} and the run was not counted. Try again later.'
 # A request whose GPU did not initialise before any of the request's code ran (remote_runner.device_failure):
 # the service's failure, retried once, then refused and not counted.
 DEVICE_UNAVAILABLE = 'device_unavailable'
@@ -104,6 +110,8 @@ STOPPED = {
     'cpu': '{tool}: exit 152: {what} itself used ' + f'{CPU_SECONDS} s of CPU time, the full limit of one process in a GPU '
            'run, and was stopped. CPU time adds up all threads and includes the imports and any thread that spins while '
            f'it waits for the GPU. {NOT_THE_QUEUE}',
+    'launch': '{tool}: exit 124: {what} was stopped: one kernel launch in it had run on the GPU for '
+              '{seconds:g} s, the full time limit of one launch.',
     'kill': '{tool}: exit 137: {what} was killed (SIGKILL){after}. A GPU run is limited to '
             f'{RUN_SECONDS} s of wall-clock time and {CPU_SECONDS} s of CPU time per process, and a process that goes on '
             f'is killed at {CPU_KILL_SECONDS} s of CPU time. {NOT_THE_QUEUE}',
@@ -120,6 +128,7 @@ EVALUATE_COMPILE = (f"evaluate compiles the task's kernel, once its CPU checks h
                     f'{PREPARE_CPU[False][0]} s of CPU time. ')
 # run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
 STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
+DEADLINE_NOTE = re.compile(r'\n?^tirx-run-launch-deadline outcome=.*\n?', re.MULTILINE)  # for remote_runner.launch_deadline
 # What Compute Sanitizer said first about the device (remote_runner._device_errors). Causal prefill episode 4 ran it five
 # times and saw only the end of its output: host frames and the API errors that followed.
 DEVICE_ERROR = ('{tool}: the first device error in its output: {kind} at {at}, by {by}{more}. It printed this error at this '
@@ -457,13 +466,15 @@ class GpuRunner:
     request channel (serve)."""
 
     def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True, precompile=False, task=None,
-                 size=None):
+                 size=None, quick_exit=False, helpers_later=False):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
         # The checked launch's deadline (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS); False sends none, so the
         # run is exactly as before it (the RL config's "launch_deadline").
         self.launch_deadline = launch_deadline
+        self.quick_exit = quick_exit  # a finished run's process ends at once (the RL config's "quick_exit")
+        self.helpers_later = helpers_later  # shown_later also with the model's Python files ("helpers_later")
         self.precompile = ({'source': PRECOMPILE.read_text(), 'seconds': PRECOMPILE_SECONDS, 'mode': precompile}
                            if precompile else None)
         self.used = 0
@@ -523,12 +534,21 @@ class GpuRunner:
         return (f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run needs {cost}).'
                 + (' --cpu runs still work.' if tool == 'run_kernel' else ''))
 
-    def cancelled(self, tool, record=None, stem=None):
-        """The reply to a request withdrawn before it was sent (RequestCancelled): nothing ran, not counted."""
+    def cancelled(self, tool, record=None, stem=None, error=None):
+        """The reply to a request withdrawn before it was sent (RequestCancelled): nothing ran, not counted. `unknown` when
+        it had been sent before and the connection was lost: it may have run."""
+        unknown = may_have_run(error)
         if record is not None:
-            record.update(cancelled=True, finished=time.time())
+            record.update(cancelled=True, finished=time.time(), client_timing=getattr(error, 'client_timing', None))
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
-        return {**self.refused(CANCELLED.format(tool=tool), code=1), 'cancelled': True}
+        return {**self.refused((CANCELLED_UNKNOWN if unknown else CANCELLED).format(tool=tool), code=1), 'cancelled': True,
+                **({'unknown': True} if unknown else {})}
+
+    def unavailable(self, tool, error):
+        """The reply to a request that got no result: a busy, restarting or unreachable service."""
+        ran = ('the request had been sent, so it is not known whether it ran. It gave no result' if may_have_run(error)
+               else 'nothing ran')
+        return self.refused(UNAVAILABLE.format(tool=tool, error=error, ran=ran), code=1)
 
     async def _run(self, argv, files, file, inputs, save):
         """A run_kernel request with its files ({workspace path: bytes}): (result, files to write)."""
@@ -559,16 +579,15 @@ class GpuRunner:
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
-        except RequestCancelled:
+        except RequestCancelled as error:
             self.used -= cost
-            return self.cancelled('run_kernel', record, stem), []
+            return self.cancelled('run_kernel', record, stem, error), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
             record['client_timing'] = getattr(error, 'client_timing', None)
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
-            return self.refused(f'run_kernel: the GPU service was unavailable ({error}); nothing ran and the run '
-                                'was not counted. Try again later.', code=1), []
+            return self.unavailable('run_kernel', error), []
         record.update(service=service, finished=time.time())
         arrays = envelope.pop('arrays', None) if isinstance(envelope, dict) else None
         record['envelope'] = envelope
@@ -601,8 +620,7 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {envelope.get("stderr")}', flush=True)
             return self.refused(no_case('run_kernel', envelope), code=1), []
-        lost = results_lost(envelope) and service.get('status') == 'COMPLETED'
-        if lost:
+        if results_lost(envelope) and service.get('status') == 'COMPLETED':
             self.used -= cost
             if mark is not None:
                 clock.exclude_since('judge_infra_failure', mark)
@@ -620,8 +638,7 @@ class GpuRunner:
         if arrays is not None:
             writes.append({'path': save, 'data': base64.b64decode(arrays), 'overwrite': True,
                            'failed': f'(the arrays could not be written to {save}: {{error}})'})
-        # 'ran': a counted run, whose tool sets the earlier run's saved arrays aside (run_kernel.set_earlier_aside).
-        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text, 'ran': not lost}, writes
+        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text}, writes
 
     async def tool(self, environment, tool, argv, cwd=WORKSPACE):
         """A harness tool request as a whole command: the shim parses and packs it in the workspace
@@ -672,16 +689,15 @@ class GpuRunner:
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
-        except RequestCancelled:
+        except RequestCancelled as error:
             self.used -= cost
-            return self.cancelled(tool, record, stem), []
+            return self.cancelled(tool, record, stem, error), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
             record['client_timing'] = getattr(error, 'client_timing', None)
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
-            return self.refused(f'{tool}: the GPU service was unavailable ({error}); nothing ran and the run '
-                                'was not counted. Try again later.', code=1), []
+            return self.unavailable(tool, error), []
         files = outcome.pop('files', None) if isinstance(outcome, dict) else None
         report = outcome.pop('report', None) if isinstance(outcome, dict) else None
         record.update(service=service, outcome=outcome, finished=time.time(),
@@ -706,6 +722,15 @@ class GpuRunner:
                 clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: no task case for run {number}: {outcome.get("stderr")}', flush=True)
             return self.refused(no_case(tool, outcome), code=1), []
+        missing = missing_file(tool, outcome, report, files) if service.get('status') == 'COMPLETED' else None
+        if missing:
+            self.used -= cost
+            _shim()  # puts its directory on the path
+            import gpu_precheck
+            lines = [*request.get('notes', []), MISSING_FILE_RUN.format(tool=tool, path=missing)]
+            if missing == gpu_precheck.RUN_KERNEL:
+                lines.append(gpu_precheck.RUN_KERNEL_IN_SCRIPT.format(tool=tool))
+            return self.refused('\n'.join(lines), code=outcome['returncode']), []
         left = self.limit - number
         lines = [f'[GPU runs used: {number} of {self.limit}; {left} left]', *request.get('notes', [])]
         if service.get('status') != 'COMPLETED':
@@ -715,6 +740,9 @@ class GpuRunner:
             return {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, []
         stdout, said = outcome.get('stdout', ''), outcome.get('stderr', '')
         stderr = STAGE_NOTES.sub('', said)
+        deadline = outcome.get('launch_deadline') if tool == 'kcoral_python' else None
+        if deadline:
+            stderr = DEADLINE_NOTE.sub('', stderr)
         found = api_hints.hint(stdout + stderr, archive_kernel(archive))
         if found:
             lines.append(found)
@@ -726,14 +754,17 @@ class GpuRunner:
             lines.append(_tail(stderr, SHOWN_BYTES // 2))
         code = outcome.get('returncode')
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
-        limit = 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
+        if deadline:
+            code = 124
+        limit = 'launch' if deadline else 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
         if limit in ('wall', 'cpu') and outcome.get('step') == 'compile':
             lines.append(compile_stopped(tool, said, argv))
         elif limit:
             wall = outcome.get('wall_seconds')
             lines.append(STOPPED[limit].format(
                 tool=tool, what='the script' if tool == 'kcoral_python' else 'the tool with the program it ran',
-                after=f' after {wall:.0f} s' if isinstance(wall, (int, float)) else '')
+                after=f' after {wall:.0f} s' if isinstance(wall, (int, float)) else '',
+                seconds=(deadline or {}).get('limit_seconds', 0))
                 + (SHOWN_ABOVE if stdout.strip() or stderr.strip() else PRINTED_NOTHING))
         writes = []
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
@@ -751,6 +782,8 @@ class GpuRunner:
                 name = 'NCU' if tool == 'kcoral_ncu' else 'nsys'
                 lines.append(f'{tool}: {name} produced no report' + (f' ({outcome["report_error"]})'
                                                                      if outcome.get('report_error') else ''))
+                said = f'{stdout}\n{stderr}\n{outcome.get("log") or ""}'
+                lines.extend(filter(None, [nothing_profiled(tool, request, said), own_errors(tool, said)]))
                 code = code or 1
             if outcome.get('details'):
                 text = request['export'] + '.txt'
@@ -807,7 +840,7 @@ class GpuRunner:
             async with self.lock:
                 result, writes = await self._tool(tool, argv, parsed, archive)
         return {'exit_code': result['exit_code'], 'output': result['output'],
-                **{key: True for key in ('cancelled', 'ran') if result.get(key)},
+                **{key: True for key in ('cancelled', 'unknown') if result.get(key)},
                 'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
 
     async def _attempts(self, call, record):
@@ -871,6 +904,8 @@ class GpuRunner:
         manifest = {'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
         if self.launch_deadline:
             manifest['launch_deadline'] = True  # remote_runner.compile_user
+        if self.quick_exit:
+            manifest['quick_exit'] = True  # remote_runner.compile_user
         trusted, case = self.trusted, self.case is not None and _options(args).task_case
         if case:
             manifest['task_case'] = True  # remote_runner.run_user
@@ -878,6 +913,8 @@ class GpuRunner:
         later = not case and shown_later(args)
         if later:
             manifest['shown_later'] = True
+            if self.helpers_later:
+                manifest['helpers_later'] = True  # remote_runner.compile_user
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)
@@ -906,7 +943,7 @@ class GpuRunner:
         if tool == 'kcoral_python':
             prepare = p.get_function(module=m, name='prepare_python', cpu_only=True)
             run = p.get_function(module=m, name='run_python')
-            options = [self.precompile] if self.precompile else []
+            options = [self.precompile or None, True] if self.launch_deadline else [self.precompile] if self.precompile else []
             r = p.run(fn=run, args=[p.run(fn=prepare, args=[self.trusted, inputs, request['arguments'], env, *options]),
                                     self.trusted])
         elif tool in ('kcoral_ncu', 'kcoral_nsys'):
@@ -941,6 +978,10 @@ class GpuRunner:
                             'gpu_run' if python else 'profile')
 
     def execute(self, p, timeout, lease_seconds=None, kind='gpu_run'):
+        """The request's (outcome, service). Until judge_wait_seconds after its start a request that got no answer is sent
+        again: one refused as busy always, one whose connection was lost once the judge is ready again (judge_ready). When
+        the request had been sent by then, that is done only once: it can have run, and even be what closed the judge. The
+        model's run is one run in every case, its script starts from the same files, and it sees only the last attempt."""
         from kcoral.client import Client
         from kcoral.errors import TransportError
         deadline = time.monotonic() + judge_wait_seconds()
@@ -948,6 +989,7 @@ class GpuRunner:
         attempts = []  # each attempt's client timing, kept on the error of one that fails
         control = CONTROL.get()
         cancelled = control.cancelled if control is not None else None
+        failed, told = 0, UNANSWERED_TRIES  # tries in a row that the judge did not answer, and at how many to say so next
         while True:
             timing = {'request_written': time.time(), 'busy_retries': len(attempts)}
             attempts.append(timing)
@@ -960,33 +1002,56 @@ class GpuRunner:
                     if cancelled is not None and cancelled.is_set():
                         raise RequestCancelled()  # withdrawn as the slot came free: still nothing sent
                     health = check_judge(client)
+                    timing['request_sent'] = time.time()
+                    failed, told = 0, UNANSWERED_TRIES
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
-            except TransportError as error:  # the health check lost the connection: as below
-                episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+            except (TransportError, EvaluationInfrastructureError) as error:  # TransportError: from the health check
                 error.client_timing = attempts
-                raise
-            except EvaluationInfrastructureError as error:
-                error.client_timing = attempts
-                if str(error) == JUDGE_DISCONNECTED:
-                    # Dropped before any answer (the judge or our tunnel reset it): nothing ran for the
-                    # model, so the attempt is the judge's time. The model still sees the service as
-                    # unavailable and the run as not counted.
+                lost = isinstance(error, TransportError) or str(error) == JUDGE_DISCONNECTED
+                if lost:
+                    # No answer came (the judge or our tunnel dropped it, or the judge is silent): the time is the judge's.
                     since = timing.get('slot_acquired', timing.get('judge_silent_since', time.time()))
                     episode_clock.exclude('judge_busy', time.time() - since)
-                if str(error) != JUDGE_BUSY or time.monotonic() > deadline:
+                    timing['connection_lost'] = str(error)[:200]
+                    if sum('request_sent' in attempt for attempt in attempts if 'connection_lost' in attempt) > 1:
+                        raise
+                elif str(error) != JUDGE_BUSY:
                     raise
-                # Refused as busy: nothing ran. The attempt and the pause are the judge's time.
-                episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()) + 5)
-                episode_clock.check_cap()
-                if cancelled is not None and cancelled.wait(5):
-                    raise RequestCancelled() from None  # withdrawn before the resubmission
-                if cancelled is None:
-                    time.sleep(5)
-                retry = True
+                else:  # nothing ran
+                    timing['refused_busy'] = True
+                    episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                failed += lost
+                while True:
+                    if time.monotonic() > deadline:
+                        raise
+                    if failed >= told and control is not None:
+                        control.send({'state': 'unanswered', 'tries': failed})
+                        told = 2 * failed
+                    paused = time.time()
+                    try:
+                        if cancelled is None:
+                            time.sleep(RETRY_SECONDS)
+                        elif cancelled.wait(RETRY_SECONDS):
+                            stopped = RequestCancelled()  # withdrawn before the resubmission
+                            stopped.client_timing = attempts
+                            raise stopped from None
+                        ready = not lost or judge_ready(self.url)
+                    finally:
+                        episode_clock.exclude('judge_busy', time.time() - paused)
+                    episode_clock.check_cap()
+                    if ready:
+                        if told > UNANSWERED_TRIES and control is not None:
+                            control.send({'state': 'answers'})
+                        failed, told = 0, UNANSWERED_TRIES
+                        break
+                    failed += 1
+                retry = retry or 'slot_acquired' in timing
             except Exception as error:  # any other judge error (e.g. a KCoralError other than 503)
                 error.client_timing = attempts
                 raise
+        if len(attempts) > 1:
+            timing['connections_lost'] = [attempt for attempt in attempts if 'connection_lost' in attempt]
         episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}
@@ -1011,8 +1076,8 @@ def rendered_outcome(results, service):
 class RequestControl:
     """One channel request's control from the sandbox's RPC (enroot_environment): `cancelled` is set when
     the tool that sent it was stopped (its withdrawal), and queued(position) sends its place in our client
-    queue back to the waiting tool. queued is called from the request's thread; `report` must be safe
-    to call from any thread."""
+    queue back to the waiting tool, as execute does when the judge does not answer (send). Both are called from the
+    request's thread; `report` must be safe to call from any thread."""
 
     def __init__(self, report=None):
         import threading
@@ -1020,9 +1085,12 @@ class RequestControl:
         self.report = report
 
     def queued(self, position):
+        self.send({'state': 'queued', 'position': position})
+
+    def send(self, status):
         if self.report is not None:
             try:
-                self.report({'state': 'queued', 'position': position})
+                self.report(status)
             except Exception:  # a report is a courtesy: never the request's failure
                 pass
 
@@ -1030,6 +1098,72 @@ class RequestControl:
 def _withdrawn():
     control = CONTROL.get()
     return control is not None and control.cancelled.is_set()
+
+
+def may_have_run(error):
+    """Whether a request without a result (its error) was sent in one of its attempts and not refused as busy: whether
+    the judge ran it is not known then."""
+    return any('request_sent' in attempt and 'refused_busy' not in attempt
+               for attempt in getattr(error, 'client_timing', None) or ())
+
+
+# What a profiler or sanitizer itself prints around an application that ended at once.
+TOOL_LINES = re.compile(r'==ERROR== The application returned an error code \(\d+\)\.|==PROF== (?:Connected to|Disconnected from) '
+                        r'process \d+(?: \(/[\w./+-]+\))?|==WARNING== No kernels were profiled\.|========= COMPUTE-SANITIZER|'
+                        r'========= ERROR SUMMARY: 0 errors|========= Error: Target application returned an error')
+MISSING_FILE = re.compile(r"\S*python3?(?:\.\d+)?: can't open file '(/workspace/[^'\s]+)': \[Errno 2\] No such file or directory|"
+                          r'\S*sh: (?:line \d+: )?(/workspace/[^:\s]+): No such file or directory')
+MISSING_FILE_RUN = ('{tool}: {path} does not exist on the GPU machine, which has no /workspace, and the command printed '
+                    'nothing else. The run was not counted.')
+
+
+def missing_file(tool, outcome, report, files):
+    """The /workspace file whose absence is all that a tool's run shows, else None: a run that returned anything else is
+    counted, so that no result comes without a count."""
+    if tool == 'kcoral_python' or report is not None or files or not isinstance(outcome, dict):
+        return None
+    if outcome.get('timed_out') or not outcome.get('returncode') or outcome.get('missing'):
+        return None
+    text = '\n'.join(str(outcome.get(key) or '') for key in ('stdout', 'log')) + '\n' + STAGE_NOTES.sub('', outcome.get('stderr') or '')
+    paths = []
+    for line in filter(None, map(str.strip, text.splitlines())):
+        found = MISSING_FILE.fullmatch(line)
+        if found:
+            paths.append(found[1] or found[2])
+        elif not TOOL_LINES.fullmatch(line):
+            return None
+    return paths[0] if len(paths) == 1 else None
+
+
+# ncu's options that choose which launches it profiles.
+LAUNCH_CHOICE = re.compile(r'(--launch-count|--launch-skip|--launch-skip-before-match|--kernel-name|--kernel-id|'
+                           r'--range-filter|-c|-s|-k)(=.*)?|-[cs]\d+')
+NOTHING_PROFILED = '{tool}: ncu profiled no launch. The command chooses which launches it profiles: {options}'
+
+
+OWN_ERRORS = '{tool}: ncu\'s own error: {errors}'
+APPLICATION_ERROR = 'The application returned an error code'
+
+
+def own_errors(tool, text):
+    """OWN_ERRORS: the first ==ERROR== lines of an ncu without a report, else ''. Scripts keep the last lines of the output,
+    which named no cause (four commands of an MXFP8 run). That the application failed is not ncu's own error."""
+    found = re.findall(r'^==ERROR== +(\S.*?)\s*$', text, re.M) if tool == 'kcoral_ncu' else []
+    found = [line[:300] for line in dict.fromkeys(found) if not line.startswith(APPLICATION_ERROR)]
+    return OWN_ERRORS.format(tool=tool, errors=' / '.join(found[:3])) if found else ''
+
+
+def nothing_profiled(tool, request, text):
+    """NOTHING_PROFILED for an ncu that found no launch among those its options choose, else ''."""
+    if tool != 'kcoral_ncu' or 'No kernels were profiled' not in text:
+        return ''
+    arguments, chosen = request.get('ncu_args') or [], []
+    for i, argument in enumerate(arguments):
+        found = LAUNCH_CHOICE.fullmatch(argument)
+        if found:
+            alone = found[1] is None or found[2]
+            chosen.append(argument if alone else shlex.join(arguments[i:i + 2]))
+    return NOTHING_PROFILED.format(tool=tool, options=' '.join(chosen)) if chosen else ''
 
 
 def device_unavailable(outcome):

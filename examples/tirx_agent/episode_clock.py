@@ -34,7 +34,7 @@ the budget) and the judge's run time on its kernels, and its GPU runs. A hard ca
 clock ends one today (termination 'wait_cap'): the best candidate so far is graded, demonstrated failures only give -1, and only an
 episode with no candidate at all is excluded from training. A wait that reaches the cap raises
 WaitCapExceeded once (core.run_episode ends the episode there); the clock is then disarmed, so the
-last kernel's evaluation is not cut short.
+last kernel's evaluation is not cut short. Only a judge that stays away ends that one too (check_judge_wait).
 
 The clock of the running episode is a context variable (CLOCK), so the evaluator, the GPU runner and
 the sandbox launcher, including their worker threads (asyncio.to_thread copies the context), record
@@ -115,6 +115,14 @@ class EpisodeClock:
             raise WaitCapExceeded(f'The episode reached its cap of {self.cap_seconds:.0f} s of real time '
                                   f'({self.excluded_seconds():.0f} s of it waiting for shared infrastructure)')
 
+    def check_judge_wait(self, waited, limit):
+        """Before an evaluation asks for the judge again: check_cap, and for an ending episode (disarmed), whose judge has
+        not taken this evaluation in `limit` seconds of asking and pausing (`waited`), WaitCapExceeded once the cap is reached."""
+        self.check_cap()
+        if self.disarmed and waited >= limit and self.capped():
+            raise WaitCapExceeded(f'The episode is past its cap of {self.cap_seconds:.0f} s of real time, and the judge has '
+                                  f'not taken its last evaluation in {waited:.0f} s of tries')
+
     disarmed = False
 
     def disarm(self):
@@ -155,6 +163,13 @@ def check_cap():
     clock = CLOCK.get()
     if clock is not None:
         clock.check_cap()
+
+
+def check_judge_wait(waited, limit):
+    """EpisodeClock.check_judge_wait of the running episode."""
+    clock = CLOCK.get()
+    if clock is not None:
+        clock.check_judge_wait(waited, limit)
 
 
 def service_waits(result):

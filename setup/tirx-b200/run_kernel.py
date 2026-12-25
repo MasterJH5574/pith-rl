@@ -25,9 +25,11 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        ml_dtypes bfloat16 array, which np.savez stores as raw 2-byte elements (|V2), is
                        read back as bfloat16 values.
   --fill VALUE         value that every parameter not set, inputs as well as outputs, holds before the
-                       launch (default 0; integer parameters hold 0 for nan and inf). An element that
-                       holds it after the launch was either not written or written with that value: with
-                       nan, a NaN that the kernel wrote looks like an element it did not write.
+                       launch, integer inputs such as lengths and indices included (default 0; integer
+                       parameters hold 0 for nan and inf). A hexadecimal number is a value too, not bits:
+                       0x33 is 51. An element that holds it after the launch was either not written or
+                       written with that value: with nan, a NaN that the kernel wrote looks like an element
+                       it did not write.
   --raw NAME           pass NAME's array as raw bits (its itemsize must match the parameter's dtype)
                        instead of converting its values to the parameter's dtype.
   What to show (outputs are the parameters whose bytes differ after the launch; a kernel that writes the
@@ -42,12 +44,15 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        converted to its declared dtype. Arithmetic on them is done in the type they
                        were given in when that is wider; codes given with --raw are read as
                        values, or as codes where EXPR reads their bits. The result of EXPR is not
-                       rounded to NAME's dtype.
+                       rounded to NAME's dtype. A task's output that packs parts of other types into
+                       one integer buffer is compared part by part in their types when EXPR gives
+                       the buffer's own integers; its preview shows the parts too.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
-                       A run that saves to the default file and is counted as a GPU run, or starts to simulate
-                       with --cpu, first renames the earlier run's file to run-output.previous.npz, unless
-                       this run's own options name that file. Any other run leaves it as it is.
+                       A run that saves to the default file first renames the earlier run's file to
+                       run-output.previous.npz, also when it then fails or does not take place, for example for
+                       a mistyped option. Both files stay when an argument other than --save's names a
+                       file with one of these two names.
   --save-only NAME[=EXPR]
                        save only this: a parameter, e.g. --save-only Y, or under the key NAME an
                        expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
@@ -159,6 +164,19 @@ def times_task_case(options, signature):
         return False
 
 
+def fill_number(text):
+    """--fill's number: decimal, or a hexadecimal integer such as 0x33."""
+    try:
+        return float(text)
+    except ValueError:
+        if not re.fullmatch(r'[+-]?0[xX][0-9a-fA-F]+', text):
+            raise RunError(f'--fill takes a number, got {text!r}') from None
+    number = int(text, 16)
+    if abs(number) > 2**53:
+        raise RunError(f'--fill is read as a 64-bit float, which does not hold {text} exactly; its limit for hexadecimal is 2**53')
+    return float(number)
+
+
 def filled(params, values, fill):
     """' X and Y were filled with 0.' of the parameters without a value, or ''."""
     np = _numpy()
@@ -169,6 +187,24 @@ def filled(params, values, fill):
             groups.setdefault('0' if whole and not np.isfinite(fill) else f'{fill:g}', []).append(name)
     return ''.join(f' {", ".join(names[:-1])}{" and " if names[1:] else ""}{names[-1]} '
                    f'{"were" if names[1:] else "was"} filled with {value}.' for value, names in groups.items())
+
+
+UNIFORM = '  the kernel left the integer parameter{s} {names} unchanged; every element is {value}{given}'
+
+
+def uniform_integers(params, values, bound, changed, given):
+    """UNIFORM, a line for each value in the arrays the kernel ran on (bound), for the int32-like tensors that no input gave
+    and the kernel left as they were, else None. Lengths filled with 1 are offsets that make every sequence empty: a GDN
+    prefill episode took the 9 us of such a launch for its kernel."""
+    groups = {}
+    for name, shape, dtype in params:
+        if shape and 0 not in shape and name not in values and name not in changed and re.fullmatch(r'u?int(16|32|64)', dtype):
+            # One number that the type does not hold can become two: NumPy converts an array's tail apart from the rest.
+            array = from_storage(shape, dtype, bound[name]).reshape(-1)
+            found = [*array[:1], *sorted(set(array[array != array[:1]].tolist()))]
+            groups.setdefault(' or '.join(map(str, map(int, found))), []).append(f'{name} ({dtype})')
+    return '\n'.join(UNIFORM.format(s='s' if names[1:] else '', names=', '.join(names), value=value, given=f' (--fill {given})')
+                     for value, names in groups.items()) or None
 
 
 def _numpy():
@@ -454,7 +490,8 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
     inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
     raw: names whose arrays are passed as raw bits. ctas: flattened CTA ids to simulate (default all).
     checks: also run synccheck and racecheck. report: a dict that receives details of the run, among them
-    `before`, before_launch of the expressions. starting: called once the inputs and the kernel are ready.
+    `before`, before_launch of the expressions, and `bound`, the arrays the kernel ran on. starting: called once the
+    inputs and the kernel are ready.
     """
     np = _numpy()
     report = {} if report is None else report
@@ -481,7 +518,7 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
         bound[name] = to_storage(name, shape, dtype, value, name in raw and name in inputs)
     report['parameters'] = [(name, shape, dtype, 'given' if name in inputs else f'fill {fill}')
                             for name, shape, dtype in params]
-    report['before'] = before_launch(expressions, params, inputs, fill, raw)
+    report['before'], report['bound'] = before_launch(expressions, params, inputs, fill, raw), bound
     # NumSim may write into the bound arrays themselves; keep the initial bytes to tell outputs apart.
     initial = {name: value.tobytes() for name, value in bound.items() if isinstance(value, np.ndarray)}
     simulated = lowered(path, func, entry, names)
@@ -628,7 +665,55 @@ def save_only(text):
     return (text, text) if text.isidentifier() else assignment(text, '--save-only')
 
 
+# The task outputs that hold parts of other types in one integer buffer: {(its dtype, its shape): [(the part's index in
+# it, its dtype, its shape)]}, as the tasks' oracles read them (test_public_case). Compared byte by byte, BF16 values that
+# differ in the last place read "actual 181, expected 53", and a GDN prefill episode spent 65k tokens on such texts.
+PACKED = {
+    ('uint8', (19922944,)): [(slice(0, 16777216), 'bfloat16', (4096, 16, 128)),   # gdn_prefill, kda_prefill
+                             (slice(16777216, 19922944), 'float32', (3, 16, 128, 128))],
+    ('int32', (32768, 2, 8)): [((slice(None), 0), 'int32', (32768, 8)),           # moe_routing
+                               ((slice(None), 1), 'float32', (32768, 8))],
+}
+
+
+def packed_parts(name, array):
+    """[(the part in NumPy notation, its dtype, its values)] of a task's packed output (PACKED, also given flat), else []."""
+    np = _numpy()
+    array = np.asarray(array)
+    for (dtype, shape), parts in PACKED.items():
+        if array.dtype == dtype and array.shape in (shape, (int(np.prod(shape)),)):
+            text = lambda at: ', '.join(':' if x == slice(None) else f'{x.start}:{x.stop}' if isinstance(x, slice) else str(x)
+                                        for x in (at if isinstance(at, tuple) else (at,)))
+            return [(f'{name}[{text(at)}]', kind, np.ascontiguousarray(array.reshape(shape)[at]).view(
+                logical_dtype(kind)).reshape(size)) for at, kind, size in parts]
+    return []
+
+
+def previewed(name, array):
+    """[(heading, text)] that show a changed output: its parts when it is a packed one."""
+    return [(f'{part} as {dtype}{list(values.shape)}', formatted(widened(values))) for part, dtype, values in
+            packed_parts(name, array)] or [(name, formatted(widened(array)))]
+
+
 def compare(printer, name, actual, expected, atol, rtol):
+    """--expect of one output, part by part when it is a packed one and the expression gave its integers."""
+    np = _numpy()
+    parts = packed_parts(name, actual)
+    if parts:
+        whole = np.asarray(expected)
+        if whole.dtype.kind in 'iub' and whole.shape in ((), np.shape(actual)):
+            raw = whole.astype(actual.dtype)
+            if np.array_equal(raw, whole):
+                wanted = packed_parts(name, np.broadcast_to(raw, np.shape(actual)))
+                printer.add(f'expect {name}: the task\'s {name} holds {len(parts)} parts, each compared in its own type')
+                for (part, dtype, got), (_, _, want) in zip(parts, wanted):
+                    compare_values(printer, f'{part} as {dtype}{list(got.shape)}', got, widened(want), atol, rtol, part_of=name)
+                return
+    compare_values(printer, name, actual, expected, atol, rtol)
+
+
+def compare_values(printer, name, actual, expected, atol, rtol, part_of=None):
+    """part_of: the packed output that `name` describes a part of; its indices are the part's."""
     np = _numpy()
     actual = np.asarray(widened(actual), dtype=np.float64)
     try:
@@ -647,7 +732,7 @@ def compare(printer, name, actual, expected, atol, rtol):
                 + ('' if finite.all() else f'; {int((~finite).sum())} non-finite differences'))
     for index in bad[:MISMATCHES]:
         at = tuple(int(i) for i in index)
-        printer.add(f'  {name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
+        printer.add(f'  {"" if part_of else name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
     if len(bad) > MISMATCHES:
         printer.add(f'  ... {len(bad) - MISMATCHES} more')
 
@@ -839,10 +924,10 @@ def full_arguments(argv, cwd):
     return out
 
 
-def channel_run(argv, options):
+def channel_run(argv, options, starting=lambda: None):
     """A GPU run from inside any command, through the GPU tools' request channel (gpu_channel.py
     beside this file): FILE, the Python files beside it and --inputs go with the request. The exit
-    code, or None when the channel is not there (or nobody serves it)."""
+    code, or None when the channel is not there (or nobody serves it). starting: called once they are read."""
     import importlib.util
     import io
     import tarfile
@@ -877,9 +962,9 @@ def channel_run(argv, options):
     if total > CHANNEL_FILE_LIMIT:
         print(f'run_kernel: the files to send exceed {CHANNEL_FILE_LIMIT // 1024**2} MiB')
         return 2
+    starting()
     try:
-        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue(),
-                           ran=lambda: set_earlier_aside(options))
+        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue())
     except channel.Unavailable:
         return None
 
@@ -1130,6 +1215,9 @@ def gpu_stage(options, entry, params, host, values, printer):
         source = 'task case' if options.task_case else 'given' if name in values else f'fill {options.fill}'
         kind = 'scalar' if shape is None else (CHANGED if name in changed else SAME)
         printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
+    uniform = None if options.task_case else uniform_integers(params, values, host, changed, options.fill)
+    if uniform:
+        printer.add(uniform)
     return executable, args, after, changed
 
 
@@ -1138,13 +1226,129 @@ SHOWN_LIMIT = 256 * 1024**2
 SHOWING = 'tirx-showing'               # the compare stage's first line, before any of the model's code
 # An expression with one of these may use the GPU's libraries, files, or this process beyond its values.
 NOT_LATER = re.compile(r'torch|cuda|tvm|tirx|import|exec|eval|compile|open|load|save|file|memmap|globals|locals|vars|__|'
-                       r'seterr|set_|setbuf|ctypes|testing|\blib\b')
+                       r'seterr|set_|setbuf|ctypes|testing|\blib\b|genfromtxt|fromregex|DataSource')
+HELPERS_LATER_ENV = 'TIRX_HELPERS_LATER'  # remote_runner sets it for a request that asks (manifest helpers_later)
+# A Python file beside FILE that such an expression uses comes along only then, and only when this process can give all of it to the next:
+# it imports nothing else, prints nothing, and keeps nothing between two calls outside its module's plain values.
+HELPER_IMPORTS = {'numpy', 'ml_dtypes', 'math', 'itertools', 'functools', 'struct', 'random'}
+NOT_IN_HELPER = re.compile(NOT_LATER.pattern + r'|print|input|attr|\b(hash|id|set|frozenset|dir)\b')
+# A parameter's default: a constant, or a name such as np.float32.
+HELPER_DEFAULT = re.compile(r"-?\d[\w.+-]*|True|False|None|'[^']*'|(np|numpy|ml_dtypes)(\.\w+)+")
+
+
+def helper_definitions(path):
+    """(the statements of the Python file path that only import and define functions, the names bound last by them), or
+    None when an expression that uses the file has to stay with the launch."""
+    import ast
+    try:
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef)) and ast.get_docstring(node, clean=False) is not None:
+                node.body[0] = ast.copy_location(ast.Pass(), node.body[0])
+        for node in ast.walk(tree):
+            names = ([one.name for one in node.names] if isinstance(node, ast.Import) else
+                     [node.module or ''] if isinstance(node, ast.ImportFrom) else [])
+            if any(name.partition('.')[0] not in HELPER_IMPORTS for name in names):
+                return None
+            if isinstance(node, ast.ImportFrom) and (node.level or node.names[0].name == '*'):
+                return None
+            if isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef, ast.Global, ast.Nonlocal, ast.Set, ast.SetComp)):
+                return None
+            if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+                return None
+            if isinstance(node, ast.FunctionDef) and node.decorator_list:
+                return None
+            if isinstance(node, (ast.FunctionDef, ast.Lambda)) and not all(
+                    HELPER_DEFAULT.fullmatch(ast.unparse(one))
+                    for one in (*node.args.defaults, *node.args.kw_defaults) if one is not None):
+                return None
+        if NOT_IN_HELPER.search(re.sub(r'(?m)^(\s*)(from \S+ )?import ', r'\1\2', ast.unparse(tree))):
+            return None
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+    kept, bound = [], set()
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = {one.asname or one.name.partition('.')[0] for one in node.names}
+        elif isinstance(node, ast.FunctionDef):
+            names = {node.name}
+        elif (isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda) and len(node.targets) == 1
+              and isinstance(node.targets[0], ast.Name)):
+            names = {node.targets[0].id}
+        else:
+            inner = list(ast.walk(node))
+            if any(isinstance(one, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.Delete)) for one in inner):
+                return None
+            bound -= {one.id for one in inner if isinstance(one, ast.Name) and not isinstance(one.ctx, ast.Load)}
+            continue
+        kept.append(node)
+        bound |= names
+    tree.body = kept
+    return tree, bound
+
+
+def plain_arrays(value):
+    """The arrays in a value made only of numbers, strings, types, random generators and arrays; None for another value."""
+    np = _numpy()
+    if type(value) is np.ndarray:
+        return [value]
+    if type(value) in (tuple, list, dict):
+        inner = [plain_arrays(one) for one in (value if type(value) is not dict else (*value, *value.values()))]
+        return None if None in inner else [array for one in inner for array in one]
+    plain = (value is None or type(value) in (bool, int, float, complex, str, bytes, np.random.Generator)
+             or isinstance(value, (np.generic, np.dtype))
+             or isinstance(value, type) and value.__module__ in ('builtins', 'numpy', 'ml_dtypes'))
+    return [] if plain else None
+
+
+def helper_state(names):
+    """({name: the module's values} of those helper files that this process has imported, the arrays in them), or None
+    when the expressions that use these files have to stay with the launch."""
+    ours = {path.stem for path in Path(__file__).resolve().parent.glob('*.py')}
+    taken = sys.stdlib_module_names | HELPER_IMPORTS
+    if names and any(path.stem in taken for path in BESIDE.glob('*.py')):
+        return None  # another import could find it
+    state, arrays = {}, []
+    for name in names:
+        path, module = BESIDE / f'{name}.py', sys.modules.get(name)
+        definitions = helper_definitions(path)
+        if definitions is None or name in ours:
+            return None
+        if module is None:
+            continue  # the compare stage imports it, as this process would now
+        if Path(getattr(module, '__file__', None) or '').resolve() != path.resolve():
+            return None
+        state[name] = {}
+        for key, value in vars(module).items():
+            if key.startswith('__'):
+                continue
+            found = plain_arrays(value)
+            if found is not None:
+                state[name][key] = value
+                arrays += found
+            elif key not in definitions[1]:
+                return None
+    return state, arrays
+
+
+def restore_helpers(state):
+    """The helper files' modules as the launch's process left them: their functions, and its values."""
+    import types
+    for name, values in state.items():
+        path = BESIDE / f'{name}.py'
+        module = types.ModuleType(name)
+        module.__file__ = str(path)
+        vars(module).update(values)
+        exec(compile(helper_definitions(path)[0], str(path), 'exec'), vars(module))
+        vars(module).update(values)
+        sys.modules[name] = module
 
 
 def show_later(options, given, before, outputs, changed, printer):
     """Whether the compare stage, which has no GPU, evaluates this run's --save-only, --expect and --show: what they can
     see is then in OUT. It is this process's own (values, outputs, printed lines, random state), so nothing is evaluated
-    twice and the text is the same. Not when that is uncertain: a Python file beside FILE, other libraries, unusual values."""
+    twice and the text is the same. Not when that is uncertain: other libraries, unusual values, a Python file beside FILE that
+    is more than functions of its arguments and plain values (helper_definitions)."""
     import pickle
     import random
     np = _numpy()
@@ -1152,10 +1356,16 @@ def show_later(options, given, before, outputs, changed, printer):
     expressions += options.show
     if options.bench or options.profile or not (options.save_only or options.expect or options.show):
         return False
-    if any(NOT_LATER.search(text) or helpers(text, {}) for text in expressions):
+    if any(NOT_LATER.search(text) for text in expressions):
+        return False
+    used = sorted({name for text in expressions for name in helpers(text, {})})
+    if used and (os.environ.get(HELPERS_LATER_ENV) != '1' or any('attr' in text for text in expressions)):
+        return False
+    kept = helper_state(used)
+    if kept is None:
         return False
     arrays = []
-    for value in (*given.values(), *before.values(), *outputs.values()):
+    for value in (*given.values(), *before.values(), *outputs.values(), *kept[1]):
         if type(value) is np.ndarray:
             if value.dtype.hasobject and value.ndim or not (value.flags.c_contiguous or value.flags.f_contiguous):
                 return False
@@ -1173,7 +1383,7 @@ def show_later(options, given, before, outputs, changed, printer):
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, 'wb') as handle:
             pickle.dump((given, before, outputs, arrays, [value.flags.writeable for value in arrays], changed, printer.lines,
-                         printer.dropped, np.random.get_state(), random.getstate()), handle, protocol=5)
+                         printer.dropped, kept[0], np.random.get_state(), random.getstate()), handle, protocol=5)
         return True
     except Exception:
         path.unlink(missing_ok=True)
@@ -1187,13 +1397,14 @@ def shown_later(directory, printer):
     np = _numpy()
     import ml_dtypes  # noqa: F401 (its dtypes)
     with open(Path(directory) / SHOWN_LATER, 'rb') as handle:
-        (given, before, outputs, arrays, writeable, changed, printer.lines, printer.dropped, state,
+        (given, before, outputs, arrays, writeable, changed, printer.lines, printer.dropped, modules, state,
          python_state) = pickle.load(handle)
     # Every array is loaded writable or already as it was. NumPy refuses to set the flag again on a large array of an
     # ml_dtypes type: its memory is the loaded bytes object, which nothing else holds.
     for array, flag in zip(arrays, writeable):
         if array.flags.writeable != flag:
             array.flags.writeable = flag
+    restore_helpers(modules)
     np.random.set_state(state)
     random.setstate(python_state)
     return given, before, outputs, changed
@@ -1583,10 +1794,7 @@ def _check_steps(options, signature=None):
             raise RunError(f'--task-case: {error}') from None
         _check_names(options, *signature)
         return  # the case, and what reads it, are made on the GPU machine
-    try:
-        fill = float(options.fill)
-    except ValueError:
-        raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+    fill = fill_number(options.fill)
     if (options.bench or options.profile) and not (options.fill_given or options.inputs or options.assignments or options.raw):
         signature = _check_signature(options, signature)
         if times_task_case(options, signature):
@@ -1771,11 +1979,29 @@ class _Fill(argparse.Action):
         options.fill, options.fill_given = value, True
 
 
+BENCH_NUMBER = '--bench takes no number, got {given!r}'
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse named only the number of `--bench 25` ("unrecognized arguments: 25"), so an episode did not see which
+    option it came from (mla_decode 5501454.412 episode 0)."""
+
+    arguments = ()
+
+    def parse_known_args(self, args=None, namespace=None):
+        self.arguments = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    def error(self, message):
+        given = re.search(r'(?<!\S)--bench[ =]-?\d+(\.\d+)?(?!\S)', ' '.join(self.arguments))
+        super().error(message + (f'; {BENCH_NUMBER.format(given=given[0])}' if given else ''))
+
+
 def command_line():
     """run_kernel.py's argument parser (the GPU stages parse their arguments with the same one)."""
-    parser = argparse.ArgumentParser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
-                                     formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     epilog='\n\n'.join(__doc__.split('\n\n')[1:]), add_help=True)
+    parser = _Parser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
+                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                     epilog='\n\n'.join(__doc__.split('\n\n')[1:]), add_help=True)
     parser.add_argument('file')
     parser.add_argument('--entry')
     parser.add_argument('--set', action='append', default=[], dest='assignments')
@@ -1807,18 +2033,57 @@ def command_line():
     return parser
 
 
-def set_earlier_aside(options):
+def set_earlier_aside(arguments):
     """Rename the earlier run's file at the default --save path to PREVIOUS, so that a run that saves nothing leaves none to
-    be read as its own (gqa_varlen_prefill 5498018.531 episode 5). Only for a run that took place: one refused before it
-    leaves the last output where it is. A file under a name the model chose stays, and so does one that this run's own
-    arguments name."""
+    be read as its own (gqa_varlen_prefill 5498018.531 episode 5), whether it failed or did not take place (mla_decode
+    5501454.412 episode 0: the GPU service was unavailable). Nothing is lost: after more such runs PREVIOUS is still the
+    last output. A file under a name the model chose stays, and so do both when an argument names a file called like one,
+    which this run, or its repeat without the mistake, reads. The command line may be one the parser refuses. The
+    controller's own runs (--stage, --check-args) rename nothing."""
     path = Path(DEFAULT_SAVE)
-    read = [options.inputs or '', *options.assignments, *options.expect, *options.show, *options.save_only]
-    if Path(os.path.abspath(options.save)) == path and not any(path.name in text for text in read):
+    save, read, rest = str(path), [], iter(full_arguments(arguments, os.getcwd()))
+    for arg in rest:
+        name, equals, value = arg.partition('=')
+        if name in ('--stage', '--check-args'):
+            return
+        if name == '--save':
+            save = value if equals else next(rest, save)
+        else:
+            read.append(arg)
+    named = re.compile(rf'(?<![\w.-])(?:{re.escape(path.name)}|{re.escape(PREVIOUS)})(?![\w.-])')
+    if Path(os.path.abspath(save)) == path and not any(map(named.search, read)):
         try:
             path.replace(path.with_name(PREVIOUS))
         except OSError:  # there is none
             pass
+
+
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'  # remote_runner sets it for a request that asks (manifest quick_exit)
+
+
+def quick_exit():
+    """With QUICK_EXIT_ENV set, end this process now with code 0: its output is written, and the libraries' own teardown,
+    which holds the GPU for 0.6 s, is left out (the driver frees what a process had when it ends, however it ends). Returns
+    without the switch, or when the output could not be written: the normal end then tells. measure_launcher.py and
+    run_kernel.py hold the same copy (test_quick_exit)."""
+    if os.environ.get(QUICK_EXIT_ENV) != '1':
+        return
+    import ctypes
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if ctypes.CDLL(None).fflush(None):  # what C and C++ code printed
+            return
+    except Exception:
+        return
+    os._exit(0)
+
+
+def finished(options):
+    """The end of a run without an error. A profiler collects its report at its application's normal end."""
+    if options.stage == 'run' and not options.profiled and not options.profile:
+        quick_exit()
+    return 0
 
 
 def main(argv=None, stdout=None):
@@ -1830,11 +2095,15 @@ def main(argv=None, stdout=None):
     except SystemExit as error:
         if error.code == 2 and '--check-args' in arguments:  # the GPU run's parser refuses the same way
             print(CHECKED, file=sys.stderr)
+        if error.code == 2:
+            set_earlier_aside(arguments)
         raise
     global BESIDE
     BESIDE = Path(options.file).resolve().parent
     printer = Printer()
     report = {}
+    # Once in a run: when all it reads is read, else at its end.
+    starting = functools.cache(lambda: set_earlier_aside(arguments))
     try:
         if options.stage == 'compile':
             return compile_stage(options, stdout)
@@ -1856,7 +2125,7 @@ def main(argv=None, stdout=None):
                 print(note, file=stdout, flush=True)
             if options.check_args:
                 return 0
-            code = channel_run([arg for arg in arguments if arg != '--check-args'], options)
+            code = channel_run([arg for arg in arguments if arg != '--check-args'], options, starting)
             if code is not None:
                 return code
             import shlex
@@ -1871,11 +2140,10 @@ def main(argv=None, stdout=None):
             raise RunError('--bench and --profile need the GPU; drop --cpu')
         if not 1 <= options.reps <= 1000:
             raise RunError('--reps must be between 1 and 1000')
+        if options.cpu:  # before the launch, which can take minutes; a GPU run had check_arguments
+            _check_syntax(options)
         np = _numpy()
-        try:
-            fill = float(options.fill)
-        except ValueError:
-            raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+        fill = fill_number(options.fill)
         values = {}
         resumed = options.stage == 'compare' and not options.task_case  # its values are the run stage's (show_later)
         if options.inputs and not resumed:
@@ -1933,12 +2201,12 @@ def main(argv=None, stdout=None):
                 if options.profile:
                     profile(printer, options)
                 print(printer.text(), file=stdout)
-                return 0
+                return finished(options)
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
             previews = changed
             if options.out and show_later(options, given, before, outputs, changed, printer):
                 _mark('kept')
-                return 0
+                return finished(options)
         else:
             ctas = None
             if options.ctas is not None:
@@ -1949,7 +2217,7 @@ def main(argv=None, stdout=None):
             outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
                                  raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report,
                                  expressions=options.expect, load=functools.partial(noted_load, prefix='run_kernel: '),
-                                 starting=lambda: set_earlier_aside(options) if options.stage is None else None)
+                                 starting=starting)
             before = report['before']
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
@@ -1957,6 +2225,10 @@ def main(argv=None, stdout=None):
                 source = 'task case' if options.task_case else source
                 kind = 'scalar' if shape is None else (CHANGED if name in report['changed'] else SAME)
                 printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
+            uniform = None if options.task_case else uniform_integers(
+                [(name, shape, dtype) for name, shape, dtype, _ in report['parameters']], values, report['bound'], report['changed'], options.fill)
+            if uniform:
+                printer.add(uniform)
             diagnostics = report.get('diagnostics', [])
             for item in diagnostics[:3]:
                 text = item.get('message', item) if isinstance(item, dict) else item
@@ -1998,8 +2270,9 @@ def main(argv=None, stdout=None):
             printer.add(after_launch(expression, shown, '--show', formatted), keep=PREVIEW_LINES * 2)
         if not options.show and not options.expect and case is None:
             for name in previews:
-                printer.add(f'{name} =')
-                printer.add(formatted(widened(outputs[name])), keep=PREVIEW_LINES)
+                for heading, text in previewed(name, outputs[name]):
+                    printer.add(f'{heading} =')
+                    printer.add(text, keep=PREVIEW_LINES)
         for mode, result in report.get('checks', {}).items():
             findings = result.get('findings') or []
             printer.add(f'{mode}: {result.get("verdict")}, {len(findings)} finding(s)')
@@ -2021,7 +2294,7 @@ def main(argv=None, stdout=None):
         print(printer.text(), file=stdout)
         if options.stage == 'run':
             _mark('printed')
-        return 0
+        return finished(options)
     except RunError as error:
         print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
         print(f'run_kernel: {error}', file=stdout)
@@ -2036,6 +2309,8 @@ def main(argv=None, stdout=None):
         if frames:
             print('last frames:\n' + '\n'.join(frames[-4:]), file=stdout)
         return 1
+    finally:
+        starting()
 
 
 if __name__ == '__main__':

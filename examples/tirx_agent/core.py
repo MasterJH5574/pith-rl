@@ -131,6 +131,63 @@ TIMEOUT_NOTE_LIMIT = ("The command reached the sandbox's per-command time limit 
 # they waited for a GPU (r ep7 t119: rc=124 read as a hung kernel).
 TIMEOUT_NOTE_GPU_TOOLS = (" Time the GPU tools in /workspace/.tirx spend waiting for or running on the GPU does not "
                           "count toward this limit.")
+# Added when one of the model's own checks was running then: the kill leaves the check no time to say so, and the output
+# ended at "running racecheck (3 of 4)" (mla_decode 5501454.412 episodes 3 and 11).
+CHECK_UNFINISHED = ' {tool} did not finish: {stage} when the command was stopped.'
+CHECK_LINE = re.compile(r'(\w+)(?:: (loading the kernel)$|: .*\brunning (\w+)(?: \((\d+) of \d+\).*)?$| (?:finished|did not finish): )')
+
+
+def ends_with_check(command):
+    """Whether the last thing a command runs is one of the own checks, at most piped into a filter. Read from its last
+    line alone; False when that is not plain."""
+    lines = command.replace('\\\n', ' ').rstrip().split('\n')
+    if '`' in lines[-1] or '$(' in lines[-1]:
+        return False
+    lexer = shlex.shlex(lines[-1], posix=True, punctuation_chars='();<>|&')
+    lexer.whitespace_split, lexer.commenters = True, ''
+    pipeline = [[]]
+    try:
+        for word in lexer:
+            if not set(word) <= set('();<>|&'):
+                pipeline[-1].append(word)
+            elif word in (';', '&', '&&', '||'):
+                pipeline = [[]]
+            elif word in ('|', '|&'):
+                pipeline.append([])
+            elif set(word) & set('();<') or '|' in word:
+                return False
+    except ValueError:
+        return False
+    first = ' '.join(pipeline[0])
+    return (re.match(r'(timeout (-\S+ )*\S+ )?(\S*/)?python3? (-[uBI]+ )*(\S*/)?harness_check\.py ', first) is not None
+            and all(words and words[0] in ('tail', 'head', 'grep', 'cat', 'tee') for words in pipeline[1:]))
+
+
+def unfinished_check(command, output):
+    """CHECK_UNFINISHED for the own check that was running when `command` was stopped, else ''. Said only when that is
+    certain: the command ends with a check, each check it names has begun once, and the progress lines
+    (harness_check.Progress) leave one open. An earlier check that left no closing line then makes two, and says nothing."""
+    if not ends_with_check(command):
+        return ''
+    open_checks, begun = {}, 0
+    for line in str(output or '').splitlines():
+        found = CHECK_LINE.match(line)
+        if found is None:
+            continue
+        tool, loading, running, number = found.groups()
+        if loading or number == '1':
+            begun += 1
+            open_checks.setdefault(tool, []).append('the kernel was still loading' if loading else f'{running} was running')
+        elif running and open_checks.get(tool):
+            open_checks[tool][-1] = f'{running} was running'
+        elif not running and open_checks.get(tool):
+            open_checks[tool].pop()
+    left = [(tool, stage) for tool, stages in open_checks.items() for stage in stages]
+    if len(left) != 1 or begun != command.count('harness_check.py'):
+        return ''
+    return CHECK_UNFINISHED.format(tool=left[0][0], stage=left[0][1])
+
+
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
                   "(the CPU time of all its threads) and was killed; the output shows only what it printed "
                   "before then.")
@@ -355,7 +412,7 @@ STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_er
           'gpu_runtime_error': 'gpu_run', 'gpu_execution_error': 'gpu_run', 'gpu_environment_error': 'gpu_run',
           'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
           'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'gpu_worker_teardown': 'gpu_run',
-          'gpu_worker_timeout': 'gpu_run',
+          'gpu_worker_timeout': 'gpu_run', 'gpu_worker_unreadable': 'gpu_run',
           'runtime_crash': 'gpu_run', 'kernel_timeout': 'gpu_run', 'kernel_deadline': 'gpu_run'}
 CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
@@ -373,12 +430,16 @@ UNGRADED = {
     'gpu_worker_killed': 'The GPU evaluation worker was killed.',
     'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
     'gpu_worker_timeout': 'The GPU evaluation service did not finish this request within its time limit.',
+    'gpu_worker_unreadable': 'The GPU machine returned no readable result; this is not a finding about your kernel.',
     'gpu_environment_error': 'The GPU or its driver failed during the run.',
     # A launch deadline the GPU check did not confirm (kcoral_evaluator.deadline_confirmed): the GPU never
     # began the launch, or failed its check after it.
     'kernel_deadline': 'The GPU did not start the kernel, or failed a health check after the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
 }
+# The same outcome of our build step, which runs before the GPU machine.
+UNREADABLE_BUILD = ('The build step of the evaluation returned no readable result; this is not a finding about your '
+                    'kernel.')
 # A hang in the kernel and a stall of the service look the same, so this message names both.
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
@@ -551,7 +612,7 @@ NEXT_STEP_NOT_GRADED = 'No verdict was reached. This outcome can differ between 
 # SERVICE_FAILURES). A check that did not finish, or a GPU fault, leaves the kernel as a possible cause.
 NEXT_STEP_SERVICE_FAILED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
                             'differ between evaluations of the same kernel.py.')
-SERVICE_FAILURES = ('gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout')
+SERVICE_FAILURES = ('gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout', 'gpu_worker_unreadable')
 # For gpu_timeout, whose message says that the kernel may be the cause.
 NEXT_STEP_TIMEOUT = 'This outcome can differ between evaluations of the same kernel.py.'
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
@@ -763,6 +824,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown['message'] = GPU_OTHER_ERROR
                 if error:
                     details['error'] = _other_error(error)
+            elif kind == 'gpu_worker_unreadable':
+                build = report.get('worker_step') == 'prepare'
+                shown['stage'] = 'compile' if build else shown['stage']
+                shown['message'] = (UNREADABLE_BUILD if build else UNGRADED[kind]) + ' The kernel was not graded.'
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + (
@@ -1595,7 +1660,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         return {**observation, 'kernel_probe': line}
 
     async def finalize(reason, status):
-        if hasattr(deadline, 'disarm'):
+        if hasattr(deadline, 'disarm') and reason != 'first_correct':  # there the episode goes on, under its cap
             deadline.disarm()  # the final evaluation is not cut short by the wait cap
         # The digest of kernel.py as the episode leaves it; unread, the last candidate stands for it.
         final = next((c['sha256'] for c in reversed(sample.metadata['tirx_candidates'])
@@ -1633,16 +1698,17 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     await remeasure_candidates(deferral)
                 finally:
                     sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
-        except SandboxInfrastructureError as error:
+        except (SandboxInfrastructureError, WaitCapExceeded) as error:  # no sandbox, or no judge (check_judge_wait)
             # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
             # Nor what the unchanged start kernel earns when it counts as correct, unless another is unjudged.
             unchanged = start_correct is not None and final == start_digest
             if best is None and not (unchanged and not unjudged_candidates(judged(), start_digest)):
                 raise
-            sample.metadata['tirx_terminal_sandbox_failure'] = str(error)[:2000]
+            missing = 'sandbox' if isinstance(error, SandboxInfrastructureError) else 'judge'
+            sample.metadata[f'tirx_terminal_{missing}_failure'] = str(error)[:2000]
             if not unchanged and not any(c['sha256'] == final for c in sample.metadata['tirx_candidates']):
                 sample.metadata['tirx_terminal_unjudged'] = True  # see performance_reward.withhold_unjudged
-            print('The final evaluation had no sandbox; graded on '
+            print(f'The final evaluation had no {missing}; graded on '
                   + (f'candidate {best["id"]}' if best is not None else 'the start kernel') + f': {error}', flush=True)
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
@@ -1910,7 +1976,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # bare exit code with partial or empty output reads like a crash. The worker's
                     # kill at that limit is never counted as a CPU-time or memory kill.
                     notes.append((TIMEOUT_NOTE_LIMIT.format(limit=limit) if limit else TIMEOUT_NOTE)
-                                 + (TIMEOUT_NOTE_GPU_TOOLS if getattr(environment, 'gpu_tools', False) is True else ''))
+                                 + (TIMEOUT_NOTE_GPU_TOOLS if getattr(environment, 'gpu_tools', False) is True else '')
+                                 + unfinished_check(parameters['command'], observation.get('output')))
                 elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
                                     else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
                                                         cpu_limit)):

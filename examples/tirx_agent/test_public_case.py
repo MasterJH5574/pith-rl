@@ -550,6 +550,69 @@ class CompareStageTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("--task-case: k does not have the task's parameters", text)
 
+    def test_a_packed_output_is_compared_and_shown_in_its_parts(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_parts')
+        with mock.patch.object(sys, 'path', [str(BASE), *sys.path]):
+            oracles = {name: importlib.import_module(name) for name in ('gdn_prefill_reference', 'kda_prefill_reference',
+                                                                        'moe_routing_reference')}
+        names = {}
+        for module, oracle in oracles.items():
+            name, shape, dtype, _ = next(b for b in oracle.BUFFERS if b[3] == 'output')
+            raw = np.random.default_rng(1).integers(0, 100, shape).astype(dtype)
+            parts = kernel.packed_parts(name, raw)
+            self.assertEqual([p[0] for p in kernel.packed_parts(name, raw.reshape(-1))], [p[0] for p in parts])  # flat too
+            if hasattr(oracle, 'split'):
+                self.assertEqual([p[1] for p in parts], ['bfloat16', 'float32'])
+                for (_, _, got), want in zip(parts, oracle.split(raw), strict=True):
+                    self.assertTrue(got.shape == want.shape and got.tobytes() == want.tobytes())
+            names[module] = [p[0] for p in parts]
+        self.assertEqual(names['gdn_prefill_reference'], ['OUT[0:16777216]', 'OUT[16777216:19922944]'])
+        self.assertEqual(names['moe_routing_reference'], ['OUT[:, 0]', 'OUT[:, 1]'])
+
+        oracle = oracles['gdn_prefill_reference']
+        output, state = np.ones((4096, 16, 128), 'float32'), np.ones((3, 16, 128, 128), 'float32')
+        want = oracle.join(output, state)
+        output[5, 6, 7] = 1.25
+        state[2, 1, 0, 3] = 1.00001
+        got = oracle.join(output, state)
+
+        def text(expected, atol):
+            printer = kernel.Printer()
+            kernel.compare(printer, 'OUT', got, expected, atol, 0.0)
+            return printer.text()
+        said = text(want, 1e-3)
+        self.assertIn("expect OUT: the task's OUT holds 2 parts, each compared in its own type\n"
+                      'expect OUT[0:16777216] as bfloat16[4096, 16, 128]: MISMATCH: 1 of 8388608 elements differ', said)
+        self.assertIn('  [5, 6, 7]: actual 1.25, expected 1\n', said)
+        self.assertIn('expect OUT[16777216:19922944] as float32[3, 16, 128, 128]: MATCH: 0 of 786432', said)
+        self.assertIn('  [2, 1, 0, 3]: actual 1.00001, expected 1', text(want, 0.0))
+        self.assertIn(f'expect OUT: MISMATCH: ', text(want.astype('float32') + 0.5, 0.0))  # not the buffer's integers
+        self.assertEqual([heading for heading, _ in kernel.previewed('OUT', got)],
+                         ['OUT[0:16777216] as bfloat16[4096, 16, 128]', 'OUT[16777216:19922944] as float32[3, 16, 128, 128]'])
+        self.assertEqual([heading for heading, _ in kernel.previewed('Y', got[:8])], ['Y'])
+
+    def test_integer_inputs_that_only_the_fill_gave_are_named(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_parts')
+        params = [('Q', (4,), 'bfloat16'), ('LENS', (4,), 'int32'), ('CODES', (4,), 'uint8'), ('OUT', (4,), 'int32'), ('n', None, 'int32')]
+
+        def said(params, values, fill, changed, given):
+            bound = {name: kernel.to_storage(name, shape, dtype, fill if np.isfinite(fill) else 0, False) for name, shape, dtype in params}
+            return kernel.uniform_integers(params, values, bound, changed, given)
+        self.assertEqual(said(params, {}, 1.0, ['OUT'], '1'),
+                         '  the kernel left the integer parameter LENS (int32) unchanged; every element is 1 (--fill 1)')
+        self.assertIn('LENS (int32), OUT (int32) unchanged; every element is 0 (--fill nan)', said(params, {}, float('nan'), [], 'nan'))
+        self.assertIsNone(said(params, {'LENS': 1}, 1.0, ['OUT'], '1'))
+        # The value the kernel received, where the type does not hold the number.
+        for fill, signed, unsigned in ((-1.0, -1, 2**32 - 1), (float(1 << 31), -2**31, 2**31)):
+            self.assertEqual(said([('A', (4,), 'int32'), ('B', (4,), 'uint32')], {}, fill, [], 'F').splitlines(), [
+                f'  the kernel left the integer parameter {name} unchanged; every element is {value} (--fill F)'
+                for name, value in (('A (int32)', signed), ('B (uint32)', unsigned))])
+        with np.errstate(invalid='ignore'):
+            bound = kernel.to_storage('B', (37,), 'uint32', 3e10, False)
+        text = kernel.uniform_integers([('B', (37,), 'uint32')], {}, {'B': bound}, [], '3e10')
+        self.assertEqual({int(value) for value in text.split('every element is ')[1].split(' (')[0].split(' or ')}, set(bound.tolist()))
+        self.assertIn('is 7 or 5 (', kernel.uniform_integers([('B', (3,), 'uint32')], {}, {'B': np.array([7, 7, 5], 'uint32')}, [], 'x'))
+
     def test_options_it_does_not_go_with(self):
         kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
         for extra in (['--set', 'X=1'], ['--inputs', 'x.npz'], ['--fill', '1'], ['--raw', 'X']):

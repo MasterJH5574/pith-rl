@@ -448,7 +448,7 @@ def main(*arrays):
 '''
 
 
-def staged(behaviour, deadline, task='silu_and_mul', canary_ok=True, unhealthy=None):
+def staged(behaviour, deadline, task='silu_and_mul', canary_ok=True, unhealthy=None, parallel_check=False):
     """(envelope, canary calls) of one staged stub measure with the launch deadline ``deadline``; the GPU
     check returns ``canary_ok``, and a list ``unhealthy`` receives each marking of the GPU unhealthy."""
     from . import test_staged_measure as stub
@@ -479,7 +479,7 @@ def staged(behaviour, deadline, task='silu_and_mul', canary_ok=True, unhealthy=N
         for name, data in artifacts.items():
             (Path(request) / 'prepared' / name).write_bytes(data)
         manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()},
-                    'large_compile': False, 'staged': True,
+                    'large_compile': False, 'staged': True, 'parallel_check': parallel_check,
                     **({'launch_deadline_seconds': deadline} if deadline is not None else {})}
         cwd = os.getcwd()
         os.chdir(request)
@@ -570,6 +570,7 @@ class Judge:
         passed = {'sha256': hashes['kernel.py'], 'task_id': evaluator.task_id,
                   'reference_sha256': evaluator.hashes[evaluator.reference_name], 'compiler_version': COMPILER,
                   'numerically_correct': True, 'correct': True, 'eligible': True, 'latency_ms': 0.1,
+                  'failure_kind': None, 'candidate_samples_ms': [0.1],
                   'baseline_ms': 1.0}
 
         def response(i, outcome):

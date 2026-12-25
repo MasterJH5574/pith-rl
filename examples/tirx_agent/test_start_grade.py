@@ -1133,7 +1133,8 @@ class CheckScriptTests(unittest.IsolatedAsyncioTestCase):
 class GenerateTests(unittest.IsolatedAsyncioTestCase):
     """generate() itself, its model, sandbox and evaluator faked: the config key reaches run_episode."""
 
-    async def run_generate(self, directory, latency=None, source=VARIANT.source, **setting):
+    async def run_generate(self, directory, latency=None, source=VARIANT.source, wrap=lambda evaluator: evaluator,
+                           **setting):
         import sys
         import types
         from . import explore_b200, generate
@@ -1186,7 +1187,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(explore_b200, 'observation_formatter', lambda *_: qwen_observation), \
                 mock.patch.object(explore_b200, 'assistant_turn_end', lambda *_: '<|im_end|>'), \
                 mock.patch.object(generate, 'make_environment', lambda *_, **__: Sandbox()), \
-                mock.patch('examples.tirx_agent.checked_evaluator.CheckedEvaluator', lambda *_, **__: evaluator):
+                mock.patch('examples.tirx_agent.checked_evaluator.CheckedEvaluator', lambda *_, **__: wrap(evaluator)):
             segments = await generate.generate(args, sample, {'temperature': 1})
         return sample, segments, evaluator
 
@@ -1216,6 +1217,72 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(sample.metadata['tirx_performance_score']['reward'])
                 else:
                     self.assertAlmostEqual(sample.reward, reward)
+
+    async def test_an_unreadable_report_leaves_an_earlier_correct_kernel_graded(self):
+        latency = start_kernel.get_variant(VARIANT.id).latency_ms
+        lost = StartCorrectTests.failed('gpu_worker_unreadable')
+        with tempfile.TemporaryDirectory() as scratch:
+            sample, _, _ = await self.run_generate(Path(scratch) / 'earlier', latency=[latency / 4, lost], source=['first', 'last'])
+            self.assertEqual([c['report'].get('failure_kind') for c in sample.metadata['tirx_candidates']],
+                             [None, 'gpu_worker_unreadable'])
+            self.assertAlmostEqual(sample.reward, performance_reward.math.log(4.))
+            sample, [placeholder], _ = await self.run_generate(Path(scratch) / 'alone', latency=[lost], source='only')
+            self.assertTrue(placeholder.remove_sample)  # excluded, never -1
+            self.assertEqual(placeholder.metadata['tirx_excluded']['failure_kinds'], ['gpu_worker_unreadable'])
+
+    async def test_a_judge_that_stays_away_ends_the_episode(self):
+        # Refused at once each time: such attempts use up no JudgeWindow.
+        from . import kcoral_evaluator
+        slower = start_kernel.get_variant(VARIANT.id).latency_ms * 2
+
+        def away(evaluator, after):
+            async def evaluate(source, metadata):
+                if len(evaluator.sources) >= after:
+                    raise kcoral_evaluator.EvaluationInfrastructureError(kcoral_evaluator.JUDGE_DISCONNECTED)
+                return await Evaluator.__call__(evaluator, source, metadata)
+            return evaluate
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(kcoral_evaluator, 'retry_pause', return_value=.02), \
+                mock.patch.object(kcoral_evaluator, 'judge_wait_seconds', return_value=.3):
+            for name, latency, after, kinds in (('never', 1., 0, ['wait_cap_no_candidate']), ('faster', slower / 4, 1, None),
+                                                ('slower', slower, 1, ['judge_unavailable'])):
+                with self.subTest(name):
+                    began = time.monotonic()
+                    sample, segments, evaluator = await asyncio.wait_for(self.run_generate(
+                        Path(scratch) / name, latency=latency, source=['first', 'last'], wrap=lambda e: away(e, after),
+                        episode_clock='model', episode_seconds=1, episode_wait_cap=1), 30)
+                    self.assertGreaterEqual(time.monotonic() - began, 1)
+                    if kinds is None:  # graded on the kernel that was judged
+                        self.assertAlmostEqual(sample.reward, performance_reward.math.log(2.))
+                        self.assertIn('last evaluation', sample.metadata['tirx_terminal_judge_failure'])
+                    else:
+                        [placeholder] = segments
+                        self.assertTrue(placeholder.remove_sample)
+                        self.assertEqual(placeholder.metadata['tirx_excluded']['failure_kinds'], kinds)
+
+    async def test_a_long_slot_queue_does_not_count_as_a_judge_that_stays_away(self):
+        # The last evaluation is refused as busy five times, each time after a wait for a slot longer than the judge wait.
+        from . import kcoral_evaluator
+        faster, refused = start_kernel.get_variant(VARIANT.id).latency_ms / 4, []
+
+        def queued(evaluator):
+            async def evaluate(source, metadata):
+                if evaluator.sources and len(refused) < 5:
+                    await asyncio.sleep(.4)
+                    error = kcoral_evaluator.EvaluationInfrastructureError(kcoral_evaluator.JUDGE_BUSY)
+                    error.submitted_at = time.monotonic()
+                    refused.append(time.monotonic())
+                    raise error
+                return await Evaluator.__call__(evaluator, source, metadata)
+            return evaluate
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(kcoral_evaluator, 'retry_pause', return_value=.02), \
+                mock.patch.object(kcoral_evaluator, 'judge_wait_seconds', return_value=.3):
+            sample, _, evaluator = await self.run_generate(
+                Path(scratch) / 'queued', latency=[StartCorrectTests.failed(), faster], source=['first', 'last'], wrap=queued,
+                episode_clock='model', episode_seconds=1, episode_wait_cap=1)
+        self.assertGreater(refused[-1] - refused[0], 1)
+        self.assertEqual((len(refused), evaluator.sources), (5, ['first', 'last']))
+        self.assertNotIn('tirx_terminal_judge_failure', sample.metadata)
+        self.assertAlmostEqual(sample.reward, performance_reward.math.log(4.))
 
     async def test_the_config_key_selects_the_shared_grade(self):
         requests = []

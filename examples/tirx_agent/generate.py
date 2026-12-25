@@ -475,13 +475,28 @@ async def generate(args, sample, sampling_params, evaluation=False):
     gpu_run_limit = config.get('gpu_run_limit', gpu_run.DEFAULT_LIMIT)
     if isinstance(gpu_run_limit, bool) or not isinstance(gpu_run_limit, int) or gpu_run_limit < 0:
         raise ValueError('gpu_run_limit must be a non-negative integer')
-    # "launch_deadline" (default true): a test launch of the judge's measure, and the checked launch of a
-    # GPU run, that the GPU has had unfinished for 10 s ends there (kcoral_evaluator.LAUNCH_DEADLINE_SECONDS,
-    # remote_runner.RUN_LAUNCH_DEADLINE_SECONDS) instead of at the 90 s CPU-time limit. False sends no
-    # deadline, so the judge measures and runs exactly as before it.
+    # "launch_deadline" (default true): a test launch of the judge's measure, the checked launch of a GPU run, and a
+    # launch in a script of the model (tool_launcher.LaunchLimit), that the GPU has had unfinished for 10 s ends there
+    # (kcoral_evaluator.LAUNCH_DEADLINE_SECONDS, remote_runner.RUN_LAUNCH_DEADLINE_SECONDS) instead of at the 90 s
+    # CPU-time limit. False sends no deadline, so the judge measures and runs exactly as before it.
     launch_deadline = config.get('launch_deadline', True)
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')
+    # "quick_exit" (default false): the process of a GPU run or a measure that finished without an error ends at once,
+    # without its libraries' teardown, so the GPU is free 0.6 s sooner (run_kernel.quick_exit). Nothing the model sees changes.
+    quick_exit = config.get('quick_exit', False)
+    if not isinstance(quick_exit, bool):
+        raise ValueError('quick_exit must be true or false')
+    # "parallel_check" (default false): the judge checks the outputs of an evaluation's test cases beside the GPU's work and
+    # not between two launches (staged_measure.ParallelCheck). The verdict and its report are the same.
+    parallel_check = config.get('parallel_check', False)
+    if not isinstance(parallel_check, bool):
+        raise ValueError('parallel_check must be true or false')
+    # "helpers_later" (default false): a GPU run's --save-only, --expect and --show are evaluated after the lease also when
+    # they use a Python file beside the kernel (run_kernel.helper_definitions). Nothing the model sees changes.
+    helpers_later = config.get('helpers_later', False)
+    if not isinstance(helpers_later, bool):
+        raise ValueError('helpers_later must be true or false')
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)
@@ -573,7 +588,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         return output
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
-                               execution_runtime=execution_runtime, launch_deadline=launch_deadline)
+                               execution_runtime=execution_runtime, launch_deadline=launch_deadline, quick_exit=quick_exit,
+                               parallel_check=parallel_check)
 
     tracker = SandboxTracker()
 
@@ -581,7 +597,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         started = time.monotonic()
         # Busy/disconnect retries stop once the judge has had the request this long (JudgeWindow).
         window = JudgeWindow(judge_wait_seconds())
-        retries = disconnects = 0
+        # waited: seconds the judge has not taken it, asked or paused between two tries, without the slot queue and the
+        # CPU gate that a try goes through first.
+        retries, disconnects, waited = 0, 0, 0.0
         sandbox_failures = 0
         while True:
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
@@ -610,10 +628,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
                               f'{time.monotonic() - started:.1f}s: {error}', flush=True)
                     raise
+                submitted = getattr(error, 'submitted_at', None)
+                waited += time.monotonic() - submitted if submitted is not None else 0
+                episode_clock.check_judge_wait(waited, judge_wait_seconds())
                 retries += 1
                 print(f'{directory.name}: {error}; retry {retries} after '
                       f'{time.monotonic() - started:.1f}s', flush=True)
                 await asyncio.sleep(pause)
+                waited += pause
             else:
                 if retries:
                     print(f'{directory.name}: kcoral accepted after {retries} busy retries, '
@@ -863,7 +885,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
                                                                        limit=gpu_run_limit,
                                                                        launch_deadline=launch_deadline,
-                                                                       precompile=precompile_python,
+                                                                       precompile=precompile_python, quick_exit=quick_exit,
+                                                                       helpers_later=helpers_later,
                                                                        task=task, size=sandbox_shape(task, shape)))
             if stub is not None:
                 await kernel_stub.seed(env, stub)
@@ -929,8 +952,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
             sample.metadata['tirx_performance_score'], sample.reward = score, score['reward']
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except WaitCapExceeded as error:
-        # Our waits took the episode to its real-time cap before it had any candidate: nothing to
-        # grade, so it is excluded, never graded -1 (with a candidate, the cap grades it instead).
+        # Our waits took the episode to its real-time cap before it had any candidate, or the judge was not there for
+        # its last one and no earlier one can be graded: it is excluded, never graded -1.
         cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'wait_cap_no_candidate',
                  'stage': 'episode', 'exit_code': None, 'error': str(error)}
         placeholder = exclude_ungraded(sample, error, directory, evaluation, causes=[cause])

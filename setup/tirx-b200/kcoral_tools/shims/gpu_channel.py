@@ -41,7 +41,12 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 WAITING = '[{tool}: waiting for a GPU]'
 QUEUED = '[{tool}: queued for a GPU slot, position {position}]'
 QUEUED_UNORDERED = '[{tool}: queued for a GPU slot]'
+# A judge outage looked like a normal queue in 12 commands of an NVFP4 run.
+UNANSWERED = '[{tool}: the GPU service does not answer or takes no requests: {tries} tries in a row have failed so far]'
+ANSWERS = '[{tool}: the GPU service takes requests again; waiting for a GPU]'
 WITHDRAWN = '{tool}: stopped by {signal} before the run reached the GPU; nothing ran and the run was not counted.'
+WITHDRAWN_UNKNOWN = ('{tool}: stopped by {signal} after the connection to the GPU service was lost. It is not known whether '
+                     'the run took place; it gave no result and was not counted.')
 CONTINUES = ('{tool}: stopped by {signal} after the run was sent to the GPU. The run continues and counts; its '
              'output will be written to {path}')
 
@@ -91,12 +96,21 @@ def _response(directory):
 
 
 def _status(directory, tool, shown):
-    """Print the request's queue place when the controller reported a new one; the status shown."""
+    """Print the request's queue place, or that the GPU service does not answer, when the controller reported a new one;
+    the status shown."""
     try:
         status = json.loads((directory / 'status.json').read_text())
     except (OSError, ValueError):
         return shown
-    if not isinstance(status, dict) or status.get('state') != 'queued' or status == shown:
+    if not isinstance(status, dict) or status == shown:
+        return shown
+    if status.get('state') == 'unanswered' and isinstance(status.get('tries'), int):
+        _show_wait(UNANSWERED.format(tool=tool, tries=status['tries']))
+        return status
+    if status.get('state') == 'answers':
+        _show_wait(ANSWERS.format(tool=tool))
+        return status
+    if status.get('state') != 'queued':
         return shown
     position = status.get('position')
     _show_wait(QUEUED.format(tool=tool, position=position) if isinstance(position, int) and position > 0
@@ -119,7 +133,7 @@ def _stopped(directory, tool, signum, cancel_seconds):
         response = _response(directory)
         if response is not None:
             if response.get('cancelled'):
-                _show(WITHDRAWN.format(tool=tool, signal=name))
+                _show((WITHDRAWN_UNKNOWN if response.get('unknown') else WITHDRAWN).format(tool=tool, signal=name))
             return response
         time.sleep(POLL_SECONDS)
     if not (directory / 'accepted').exists():  # nobody took it, and with `cancel` there no worker will
@@ -130,10 +144,9 @@ def _stopped(directory, tool, signum, cancel_seconds):
 
 
 def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answer_seconds=ANSWER_SECONDS,
-         cancel_seconds=CANCEL_SECONDS, ran=None):
+         cancel_seconds=CANCEL_SECONDS):
     """Send one request; its response dictionary. Raises Unavailable when nobody accepts it, and
-    SystemExit(128 + signal) when a stop signal ends the wait (see the module docstring). ran: called when
-    that signal came after the run was sent, which a response says with its own `ran`."""
+    SystemExit(128 + signal) when a stop signal ends the wait (see the module docstring)."""
     root = Path(root or REQUESTS)
     tool = request.get('tool', 'GPU tool')
     name = f'{os.getpid()}-{uuid.uuid4().hex[:12]}'
@@ -171,7 +184,7 @@ def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answe
             while not (directory / 'response.json').exists():
                 if time.monotonic() > deadline:
                     keep = True
-                    return {'exit_code': 1, 'ran': True, 'output': f'{tool}: no answer from the GPU service within '
+                    return {'exit_code': 1, 'output': f'{tool}: no answer from the GPU service within '
                                                        f'{answer_seconds} s; the run may still be counted, and its '
                                                        f'output will be written to {directory / "result.txt"}'}
                 shown = _status(directory, tool, shown)
@@ -180,8 +193,6 @@ def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answe
         except Stopped as stop:
             response = _stopped(directory, tool, stop.signum, cancel_seconds)
             keep = response is None
-            if ran and (response is None or response.get('ran')):
-                ran()
             if response is not None and not response.get('cancelled'):
                 _print(response)  # it finished as the tool stopped: shown as usual
             raise SystemExit(128 + stop.signum) from None
@@ -227,12 +238,9 @@ def _print(response):
     return failed
 
 
-def run(request, inputs=b'', ran=None):
-    """Send, save, print: the exit code for the tool to return. Raises Unavailable. ran: called before the response's files
-    are saved, when the run took place (or may have, without an answer)."""
-    response = call(request, inputs, ran=ran)
-    if ran and response.get('ran'):
-        ran()
+def run(request, inputs=b''):
+    """Send, save, print: the exit code for the tool to return. Raises Unavailable."""
+    response = call(request, inputs)
     failed = _print(response)
     code = response.get('exit_code')
     code = code if isinstance(code, int) and 0 <= code < 256 else 1

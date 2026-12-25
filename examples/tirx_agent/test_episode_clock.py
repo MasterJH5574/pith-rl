@@ -39,6 +39,11 @@ class EpisodeClockTests(unittest.TestCase):
         with self.assertRaises(WaitCapExceeded):
             clock.check_cap()
         clock.check_cap()  # once: the episode is ending and its last evaluation must not be cut short
+        clock.check_judge_wait(59, 60)
+        with self.assertRaises(WaitCapExceeded):  # every time, for a judge that stays away
+            clock.check_judge_wait(60, 60)
+        with self.assertRaises(WaitCapExceeded):
+            clock.check_judge_wait(61, 60)
         self.assertTrue(clock.capped())
         record = clock.record()
         self.assertEqual(record['cap_reached'], 200)
@@ -199,7 +204,8 @@ class GpuRunnerCapTests(unittest.TestCase):
                  (EvaluationInfrastructureError, mock.patch.object(gpu_run, 'check_judge', return_value={})))
         for raised, health in cases:
             with self.subTest(raised=raised.__name__), tempfile.TemporaryDirectory() as directory, health, \
-                    mock.patch.object(gpu_run, 'kcoral_slot', slot), mock.patch('kcoral.client.Client', Client):
+                    mock.patch.object(gpu_run, 'kcoral_slot', slot), mock.patch('kcoral.client.Client', Client), \
+                    mock.patch.object(gpu_run, 'judge_wait_seconds', return_value=-1):
                 clock = EpisodeClock(100, 200)
                 token = episode_clock.CLOCK.set(clock)
                 try:

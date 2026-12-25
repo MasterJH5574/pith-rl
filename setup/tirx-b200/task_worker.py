@@ -23,6 +23,7 @@ The pieces that need no GPU (buffer checks, Torch conversion, the case loop) are
 so CPU tests run them with a stand-in kernel.
 """
 import contextlib
+import ctypes
 import hashlib
 import importlib
 import json
@@ -454,8 +455,21 @@ def kernel_output_to_stderr():
         yield
     finally:
         sys.stdout.flush()
+        ctypes.CDLL(None).fflush(None)  # what C code printed, which would come out when the process ends
         os.dup2(saved, 1)
         os.close(saved)
+
+
+def keep_stdout():
+    """This process's stdout as a new sys.stdout's file, for the step's report. fd 1 goes to /dev/null to the end of the
+    process, so what a library prints from C, also as it is unloaded, mixes neither with the report nor with stderr, where
+    the phase lines and the CUDA errors are read."""
+    sys.stdout.flush()
+    own = os.fdopen(os.dup(1), 'w')
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.close(null)
+    return own
 
 
 def main(oracle_name, step=None):
@@ -464,5 +478,9 @@ def main(oracle_name, step=None):
         with kernel_output_to_stderr():
             return prepare(oracle_name)
     if step == 'measure':
-        return measure(oracle_name)
+        own = keep_stdout()
+        report = measure(oracle_name)
+        sys.stdout.flush()
+        sys.stdout = own  # the entry prints the report
+        return report
     raise ValueError('Unknown evaluation step')

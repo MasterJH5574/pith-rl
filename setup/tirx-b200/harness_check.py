@@ -364,6 +364,9 @@ def diagnostic(result):
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
+# No file, so no kernel either: three NVFP4 commands whose own script had failed to write the file read INCOMPLETE.
+NO_FILE = 'The file {path} does not exist (working directory: {cwd}), so no check ran.'
+NO_FILE_STEP = 'No kernel was checked.'
 # What each result of the model's own check (main) means, as facts; generic, nothing task-specific.
 # The CPU gate's results carry none, and verdicts and exit codes do not depend on it.
 NEXT_STEPS = {
@@ -375,6 +378,9 @@ NEXT_STEPS = {
     'checker_unsupported': 'The CPU analysis is incomplete, which is not evidence of a wrong result.',
     'checker_findings': 'The check failed because a finding proves a defect in the kernel.',
     'checker_execution': 'The check reached no verdict: it neither clears the kernel nor proves a defect.',
+    'missing_file': NO_FILE_STEP,
+    'out_of_bounds': "On the inputs of this case the kernel accessed memory outside a parameter, a thread's own array or the "
+                     "CTA's shared memory, which is an error in the kernel. numsim stopped there and compared no outputs.",
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
                           'for each output, the failed elements per axis, a sample of them and, in still_initial, how '
                           'many of them hold the same bytes as before the launch, with what that means, and in '
@@ -453,6 +459,23 @@ def with_next_steps(result, entry=None, source=''):
     return result
 
 
+# numsim's error for a tcgen05 access outside the tensor memory names a warp and no line (an MXFP8 episode searched the
+# instruction encodings for two turns; the address had been overwritten in shared memory).
+TMEM_OUTSIDE = re.compile(r'tcgen05\.access\[.*?TMEM access columns \[\d+, \d+\) are outside \[0, \d+\)', re.S)
+TMEM_ACCESSES = 'The error records no kernel.py line. The kernel names tcgen05 operations that access tensor memory at {lines}'
+TMEM_SHOWN = 6
+
+
+def tmem_accesses(error, source):
+    """TMEM_ACCESSES for that error: the source lines with a tcgen05 ld, st, cp or mma, else None."""
+    if not TMEM_OUTSIDE.search(error):
+        return None
+    lines = [f'line {n}: `{uncommented(line).strip()[:120]}`' for n, line in enumerate(source.splitlines(), 1)
+             if re.search(r'\btcgen05\.(?:ld|st|cp|mma)\b', uncommented(line))]
+    more = f' and {len(lines) - TMEM_SHOWN} more' if len(lines) > TMEM_SHOWN else ''
+    return TMEM_ACCESSES.format(lines='; '.join(lines[:TMEM_SHOWN]) + more) if lines else None
+
+
 def with_facts(result, source=''):
     """The result with INCOMPLETE (after the engine error it stopped at; what else kept it from a verdict in its place)
     appended to the error (or the report summary) of every failed or unsupported step whose analysis did not finish."""
@@ -464,7 +487,7 @@ def with_facts(result, source=''):
         engine = say(stop, 'engine')
         fact = f'{engine}\n{INCOMPLETE}' if engine else say(stop, 'stop_note') or INCOMPLETE
         if isinstance(result.get('error'), str):
-            result['error'] = result['error'].rstrip() + '\n' + fact
+            result['error'] = '\n'.join(filter(None, [result['error'].rstrip(), tmem_accesses(result['error'], source), fact]))
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
             report['summary'] = report['summary'] + '. ' + fact
         elif result.get('tool') != 'probe':
@@ -1659,6 +1682,9 @@ def explain_trace(source, exc, path):
     tile = staged_tile(exc, source, line)
     if tile:
         return f'line {line}: `{code(line)}`: {message}\n{tile}'
+    operators = python_operators(source, line) if RUNTIME_BOOL.search(message) else None
+    if operators:
+        message = RUNTIME_BOOL.sub(lambda found: OPERATOR_BOOL.format(operators=operators, value=found[1]), message)
     rule = next((text for key, text in TRACE_RULES if key in message), None) or address_space(message)
     if rule and 'ThenFrame or ElseFrame' in message:
         found = outside_branches(exc, path)
@@ -1668,6 +1694,35 @@ def explain_trace(source, exc, path):
                 f'line {other}: `{code(other)}`' for other in found[:OUTSIDE_SHOWN]) + more)
     part = None if rule else failing_part(exc, path, source)
     return f'line {line}: `{code(line)}`: ' + (f'in `{part}`: ' if part else '') + message + (f'\nRule: {rule}' if rule else '')
+
+
+# `with txl.if_(a == 0 and b == 0)` was told to use T.if_, which it already does (an MXFP8 episode, three times).
+RUNTIME_BOOL = re.compile(r"Cannot convert (`.+?`) to a Python bool: its value is only known at runtime, but a Python `if` runs once "
+                          r"while the program is traced\. Use `T\.if_\(\.\.\.\)` \(or a select / predicate\) to branch at runtime\.", re.S)
+OPERATOR_BOOL = ("Python's {operators} in this statement converts {value} to a Python bool while the program is traced, but its value "
+                 'is only known at runtime.')
+
+
+def python_operators(source, line):
+    """The Python operators `and`, `or`, `not` in the arguments of the calls of the statement at a line, or None. An `if` or
+    `while` of Python itself has none: there the statement asks for the bool."""
+    statements = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.stmt) and n.lineno <= line <= n.end_lineno]
+    statement = max(statements, key=lambda n: n.lineno, default=None)
+    if statement is None or isinstance(statement, (ast.If, ast.While, ast.Assert)):
+        return None
+    if isinstance(statement, ast.With):
+        parts = [item.context_expr for item in statement.items]
+    elif isinstance(statement, ast.For):
+        parts = [statement.iter]
+    elif hasattr(statement, 'body') or hasattr(statement, 'cases'):  # another statement with a block: not in what it holds
+        return None
+    else:
+        parts = [statement]
+    if any(isinstance(n, (ast.IfExp, ast.comprehension)) for part in parts for n in ast.walk(part)):
+        return None
+    found = {type(n.op) for part in parts for n in ast.walk(part)
+             if isinstance(n, ast.BoolOp) or isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)}
+    return ' and '.join(f'`{word}`' for kind, word in ((ast.And, 'and'), (ast.Or, 'or'), (ast.Not, 'not')) if kind in found) or None
 
 
 def low_level_ir_lines(exc, path):
@@ -2305,6 +2360,57 @@ def check_declared(func, spec):
     task_worker.check_parameters(oracle, func.params)
 
 
+# numsim's error for a raw pointer past the end of a buffer names neither: two GDN prefill episodes read
+# "buffer physical_pointer: pointer byte range [16777216, 16777220) exceeds 16777216 bytes".
+PAST_BUFFER = re.compile(r'buffer physical_pointer: pointer byte range \[\d+, \d+\) exceeds (\d+) bytes')
+PAST_PARAMETERS = ('The error records no kernel.py line and no buffer name. If the buffer is a parameter, it is one '
+                   'with exactly {size} bytes: {names}.')
+
+
+def past_parameters(error, inputs):
+    """PAST_PARAMETERS for that error, from the arrays the kernel ran on; None when no parameter has the size."""
+    found = PAST_BUFFER.search(error)
+    names = [name for name, array in inputs.items() if found and array.nbytes == int(found[1])]
+    return PAST_PARAMETERS.format(size=found[1], names=', '.join(names)) if names else None
+
+
+# numsim's errors for an access outside a buffer, which prove it on the inputs of its case. These are measured on the whole
+# memory: a pointer counts from the start of its parameter, or of the CTA's shared memory whichever array it was formed from
+# (engine-rs operand.rs canonicalize_pointer_buffer), so a step from one shared array into its neighbour gives none of them.
+OUTSIDE_MEMORY = re.compile(
+    r'out-of-bounds access: (?:buffer [^\s:]+: )?(?:pointer byte range \[\d+, \d+\) exceeds \d+ bytes'
+    r'|negative physical pointer byte offset -\d+|(?:remote )?shared physical byte range \[\d+, \d+\) exceeds allocation \d+ bytes(?: on target CTA \d+)?)(?: on)? lane \d+')
+# These are measured from the array that the access names. In shared memory the address can be inside a neighbour from the
+# same pool, which the GPU allows, so they prove an error only for an array that the message names as a parameter, and for
+# an element where the kernel reads and writes none of shared memory by index: the array is then thread-local or a parameter.
+OUTSIDE_AN_ARRAY = re.compile(
+    r'out-of-bounds access: (?:buffer (?P<name>[^\s:]+): )?(?:(?P<element>buffer element \d+ \(\d+ bytes\) is outside \d+ bytes'
+    r'|negative buffer index -\d+)|runtime physical byte range \[\d+, \d+\) is outside \d+ bytes'
+    r'|copy_async (?:source|destination) index -\d+ is negative) on lane \d+')
+PERHAPS_SHARED = ('The access is outside the array it was addressed from. The error does not say that this array is a parameter; if it '
+                  "is a shared-memory array, the address can still be inside the CTA's shared memory.")
+
+
+def indexes_shared(func):
+    """Whether the kernel can read or write shared memory by element index, itself or in a tile operation, neither of which
+    a txl kernel may; True when unknown."""
+    try:
+        from tirx_kernels.tirx_lite.low_level_ir import inspect_low_level_ir
+        return any(finding.kind == 'tile_op' or str(finding.scope).startswith('shared')
+                   for finding in inspect_low_level_ir(func).violations)
+    except Exception:
+        return True
+
+
+def outside_access(error, inputs, func):
+    """(whether numsim's error proves an access outside a parameter or outside the CTA's shared memory, PERHAPS_SHARED for
+    one that it does not prove, else None)."""
+    array = OUTSIDE_AN_ARRAY.search(error)
+    proven = OUTSIDE_MEMORY.search(error) is not None or array is not None and (
+        array['name'] in inputs or array['element'] is not None and not indexes_shared(func))
+    return proven, PERHAPS_SHARED if array and not proven else None
+
+
 def check_registry_task(path, mode, spec):
     """One check of a kernel: the task's entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
@@ -2345,7 +2451,15 @@ def check_registry_task(path, mode, spec):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return with_checked_inputs(failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path)), exc)
+        said = explain(source, entry, parameters, stage, exc, path=path)
+        proven, note = False, None
+        if mode == 'numsim' and stage == 'checker_execution':
+            proven, note = outside_access(str(exc), inputs, func)
+            note = note or past_parameters(str(exc), inputs)
+        result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said), exc)
+        if proven and WARNINGS is not None:  # only the model's own check: no evaluation runs numsim
+            result.update(stage=mode, failure_kind='out_of_bounds')
+        return result
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
@@ -2564,6 +2678,51 @@ def progress_stream():
     return None
 
 
+# An NVFP4 racecheck ran under `timeout 1180` until the sandbox stopped its command at 900 s.
+TIME_LEFT = ('{tool}: the `timeout {asked}` around this command ends after the sandbox\'s time limit of {limit} s per command, of '
+             'which {left} s are left (plus any time that GPU tools wait or run)')
+
+
+def duration(text):
+    """The seconds of a duration as `timeout` reads it (90, 1.5m), or None."""
+    found = re.fullmatch(r'(\d+(?:\.\d*)?|\.\d+)([smhd]?)', text)
+    return float(found[1]) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[found[2]] if found else None
+
+
+def timeouts():
+    """[(duration as written, seconds until it ends)] of the `timeout` commands that this process runs under."""
+    found, pid = [], os.getppid()
+    try:
+        while pid:
+            words = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0')[:-1]
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            if words and words[0].rsplit('/', 1)[-1] == 'timeout':
+                words = iter(words[1:])
+                for word in words:
+                    if word in ('-k', '-s', '--kill-after', '--signal'):
+                        next(words, None)
+                    elif not word.startswith('-'):
+                        ran = float(Path('/proc/uptime').read_text().split()[0]) - int(stat[19]) / os.sysconf('SC_CLK_TCK')
+                        if duration(word):  # 0: none
+                            found.append((word, duration(word) - ran))
+                        break
+            pid = int(stat[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return found
+
+
+def time_left(tool):
+    """The line for a command whose own `timeout` ends after the sandbox's limit, which stops it first; else None."""
+    try:
+        limit, end = os.environ.get('TIRX_COMMAND_LIMIT', '').split()
+        left = float(end) - time.time()
+    except ValueError:  # an older worker says none
+        return None
+    asked = min(timeouts(), key=lambda one: one[1], default=None)
+    return TIME_LEFT.format(tool=tool, asked=asked[0], limit=limit, left=max(0, round(left))) if asked and asked[1] > left + 1 else None
+
+
 class Progress:
     """The steps a running command has finished and the one it is in: a line on stream as each changes, and the report
     file, which main replaces with the final report."""
@@ -2573,6 +2732,9 @@ class Progress:
         self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
         self.path, self.expression = path, None
         self.running, self.steps, self.seen_load = mode, {}, False
+        late = time_left(mode) if stream is not None else None
+        if late:
+            self.line(late)
         if mode != 'probe':
             self.line(f'{mode}: loading the kernel')
             self.save()
@@ -3159,6 +3321,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     except (OSError, UnicodeDecodeError) as exc:  # the kernel file cannot be read
         result = {'status': 'failed', 'stage': options.mode, 'failure_kind': 'checker_execution', 'tool': options.mode,
                   'source_sha256': None, 'error': f'{type(exc).__name__}: {exc}'}
+        if isinstance(exc, FileNotFoundError) and not os.path.lexists(options.path):
+            result.update(failure_kind='missing_file', error=NO_FILE.format(path=options.path, cwd=os.getcwd()))
     finally:
         PROGRESS = WARNINGS = None
     note_removed(result, removed, workspace)

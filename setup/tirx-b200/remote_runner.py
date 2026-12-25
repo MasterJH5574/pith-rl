@@ -65,6 +65,12 @@ RUN_LAUNCH_DEADLINE_SECONDS = 10
 DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
 DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
 DEADLINE_LINE = 'tirx-run-launch-deadline'
+# Set for a shown_later run whose expressions may use the Python files beside FILE there (manifest helpers_later: the RL
+# config's "helpers_later"; run_kernel.show_later).
+HELPERS_LATER_ENV = 'TIRX_HELPERS_LATER'
+# Set for a run whose process ends at once after its last line (manifest quick_exit: the RL config's "quick_exit";
+# run_kernel.quick_exit).
+QUICK_EXIT_ENV = 'TIRX_QUICK_EXIT'
 FILE_LIMIT = 32 * 1024**2
 ARRAYS = '.out/run-output.npz'
 ARRAY_LIMIT = 4 * 1024**2 + 64 * 1024  # run_kernel.SAVE_LIMIT + SAVE_HEADERS
@@ -263,7 +269,7 @@ class _Prepared:
         self.ready = None
         self.deadline = None    # the checked launch's deadline (seconds) this run was started with
         self.case = None        # a --task-case run's files for compare_case, once it has launched
-        self.beside = {}        # a --task-case run's Python files, whose functions its expressions may call there
+        self.beside = {}        # the request's Python files, whose functions its expressions may call in compare_case
         self.later = None       # a shown_later run's (file, seconds left, stdout, stderr) for compare_case
 
     def close(self):
@@ -466,6 +472,9 @@ def compile_user(trusted, manifest, args):
     try:
         if manifest.get('launch_deadline', False) not in (True, False):
             raise ValueError('launch_deadline must be true or false')
+        for name in ('quick_exit', 'helpers_later'):
+            if manifest.get(name, False) not in (True, False):
+                raise ValueError(f'{name} must be true or false')
         files = _user_files(manifest)
         problem = _tirx_files(trusted)[1]
         if problem is not None:
@@ -483,9 +492,10 @@ def compile_user(trusted, manifest, args):
         finally:
             box.close()
         case = []
+        if manifest.get('task_case') or manifest.get('helpers_later'):
+            prepared.beside = {name: data for name, data in files.items() if name.endswith('.py')}
         if manifest.get('task_case'):
             case = ['--out', '/work/' + CASE]
-            prepared.beside = {name: data for name, data in files.items() if name.endswith('.py')}
             failed = _make_case(trusted, prepared.artifacts)
             if failed is not None:
                 prepared.result = failed
@@ -495,8 +505,11 @@ def compile_user(trusted, manifest, args):
                                           ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *case,
                                            *(['--out', '/work/' + CASE] if manifest.get('shown_later') else []), *args],
                                           gpu=True, artifacts=prepared.artifacts,
-                                          env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
-                                          if manifest.get('launch_deadline') else None)
+                                          env_extra={
+                                              **({DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
+                                                 if manifest.get('launch_deadline') else {}),
+                                              **({QUICK_EXIT_ENV: '1'} if manifest.get('quick_exit') else {}),
+                                              **({HELPERS_LATER_ENV: '1'} if manifest.get('helpers_later') else {})} or None)
         if manifest.get('launch_deadline'):
             prepared.deadline = RUN_LAUNCH_DEADLINE_SECONDS
         prepared.tree = _Reaped().__enter__()
@@ -684,7 +697,8 @@ def run_user(prepared, trusted, manifest, args):
             prepared.proc.kill()
             out, err = prepared.proc.communicate()
             result = {'exit_code': None, 'timed_out': True}
-        marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started))
+        marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started),
+                     **({'quick_exit': True} if manifest.get('quick_exit') else {}))
         failure, out = device_failure(result['exit_code'], out)
         if failure is not None:
             prepared.close()
@@ -758,7 +772,7 @@ def _show_later(trusted, prepared, args):
     (state, left, stdout, stderr), prepared.later = prepared.later, None
     started = _time.monotonic()
     try:
-        result, box = _launch(trusted, {CASE + '/' + SHOWN_LATER: state}, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args],
+        result, box = _launch(trusted, {**prepared.beside, CASE + '/' + SHOWN_LATER: state}, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args],
                               gpu=False, timeout=max(0, left) + SHOW_START_SECONDS, text_limit=1 << 40)  # cut below
         try:
             first, _, printed = result['stdout'].partition('\n')
@@ -1045,10 +1059,16 @@ def _precompile(trusted, files, arguments, overrides, options, directory):
     return record
 
 
-def prepare_python(trusted, archive, arguments, overrides, precompile=None):
+# The time limit of one launch in a request's script, when the client asks for it (tool_launcher.LAUNCH_LIMIT_ENV; it ends
+# as a run's launch deadline does, launch_deadline).
+LAUNCH_LIMIT_ENV = 'TIRX_SCRIPT_LAUNCH_SECONDS'
+
+
+def prepare_python(trusted, archive, arguments, overrides, precompile=None, limited=False):
     """cpu_only: start the request's Python sandbox up to `ready` (imports done, GPU untouched). With
     ``precompile`` ({'source', 'seconds', 'mode'}), also compile the kernels the request sent, meanwhile, in a
-    sandbox of their own without a GPU device; the script's compiles find them (precompile.py)."""
+    sandbox of their own without a GPU device; the script's compiles find them (precompile.py). ``limited``: one launch
+    of the script may take RUN_LAUNCH_DEADLINE_SECONDS on the GPU."""
     import subprocess
     prepared = _Prepared()
     try:
@@ -1061,7 +1081,10 @@ def prepare_python(trusted, archive, arguments, overrides, precompile=None):
         prepared.box, cmd, env = _command(trusted, files, (), gpu=True, artifacts=prepared.artifacts,
                                           program=(__import__('sys').executable, '/opt/trusted/tool_launcher.py',
                                                    *arguments),
-                                          env_extra=_tool_env(overrides))
+                                          env_extra={**_tool_env(overrides), **({
+                                              LAUNCH_LIMIT_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)} if limited else {})})
+        if limited:
+            prepared.deadline = RUN_LAUNCH_DEADLINE_SECONDS
         prepared.tree = _Reaped().__enter__()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1115,6 +1138,9 @@ def run_python(prepared, trusted):
                         'files': {}, 'missing': [], 'marks': marks}
             result.update(stdout=_tool_text(prepared.stdout + out), stderr=_tool_text(prepared.stderr + err),
                           wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
+            deadline = launch_deadline(result, prepared.deadline, marks['exit'] - marks['go'])
+            if deadline is not None:
+                result['launch_deadline'] = deadline
             prepared.close()
             marks['reaped'] = _time.monotonic()
             _after(trusted, result, marks)

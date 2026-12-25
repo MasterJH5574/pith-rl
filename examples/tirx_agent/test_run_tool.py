@@ -857,7 +857,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.requests[-1]['files'], ['k/helper.py', 'k/kernel.py'])
         self.assertEqual(self.requests[-1]['args'][0], '/work/k/kernel.py')
 
-    def test_only_a_run_that_took_place_sets_the_earlier_runs_output_aside(self):
+    def test_every_run_sets_the_earlier_runs_output_aside(self):
         output, previous = self.root / 'run-output.npz', self.root / 'run-output.previous.npz'
         tool = self.root / '.tirx/run_kernel.py'
         tool.chmod(0o644)
@@ -877,9 +877,9 @@ class ChannelTest(unittest.TestCase):
             for name, answer, flags, limit, files in (
                     ('saves', {**ran, 'arrays': base64.b64encode(b'new').decode()}, '', 4, (b'new', b'last')),
                     ('saves nothing', ran, '', 4, (None, b'last')), ('does not compile', failed, '', 4, (None, b'last')),
-                    ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (b'last', b'before')),
-                    ('unreachable', None, '', 4, (b'last', b'before')), ('no runs left', ran, '', 0, (b'last', b'before')),
-                    ('mistyped', ran, '--fil 1 --typo', 4, (b'last', b'before'))):
+                    ('unavailable', {'step': 'unavailable', 'error': 'x'}, '', 4, (None, b'last')),
+                    ('unreachable', None, '', 4, (None, b'last')), ('no runs left', ran, '', 0, (None, b'last')),
+                    ('mistyped', ran, '--fil 1 --typo', 4, (None, b'last'))):
                 output.write_bytes(b'last')
                 previous.write_bytes(b'before')
                 runner.limit = limit
@@ -1229,6 +1229,22 @@ class CancelTest(unittest.TestCase):
         result['output'] = result['stdout'].decode() + result['stderr'].decode()
         return result
 
+    def test_the_waiting_tool_says_when_the_service_does_not_answer(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gpu_channel_text',
+            Path(__file__).resolve().parents[2] / 'setup/tirx-b200/kcoral_tools/shims/gpu_channel.py')
+        channel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(channel)
+        lines, shown = [], None
+        with mock.patch.object(channel, '_show_wait', lines.append):
+            for status in ({'state': 'queued', 'position': 2}, {'state': 'unanswered', 'tries': 3}, {'state': 'unanswered', 'tries': 3},
+                           {'state': 'other'}, {'state': 'unanswered', 'tries': 6}, {'state': 'answers'}):
+                (self.root / 'status.json').write_text(json.dumps(status))
+                shown = channel._status(self.root, 'run_kernel', shown)
+        failed = '[run_kernel: the GPU service does not answer or takes no requests: {} tries in a row have failed so far]'
+        self.assertEqual(lines, ['[run_kernel: queued for a GPU slot, position 2]', failed.format(3), failed.format(6),
+                                 '[run_kernel: the GPU service takes requests again; waiting for a GPU]'])
+
     def test_a_request_stopped_while_it_waits_for_a_slot_is_withdrawn(self):
         runner = self.runner()
         self.hold_every_slot()
@@ -1253,6 +1269,29 @@ class CancelTest(unittest.TestCase):
         result = self.run_command("python3 .tirx/kcoral_python.py -- -c 'print(1)'", runner)
         self.assertIn('ran on the GPU', result['output'])
         self.assertEqual(runner.used, 1)
+
+    def test_a_request_that_was_sent_and_lost_may_have_run(self):
+        from unittest import mock
+        runner, evaluator = self.runner(), self.evaluator
+
+        def lost(client, program, timeout_seconds, timing=None):
+            self.submitted.append(time.time())
+            raise evaluator.EvaluationInfrastructureError(evaluator.JUDGE_DISCONNECTED)
+        tool = "python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo rc=$?"
+        with mock.patch.object(self.gpu_run, 'execute_or_busy', lost), \
+                mock.patch.object(self.gpu_run, 'judge_ready', return_value=False):
+            stopped = self.run_command('timeout 2 ' + tool, runner)['output']
+            with mock.patch.object(self.gpu_run, 'judge_wait_seconds', return_value=0), \
+                    mock.patch.object(self.gpu_run, 'RETRY_SECONDS', .01):
+                ended = self.run_command(tool, runner)['output']
+        self.assertIn('kcoral_python: stopped by SIGTERM after the connection to the GPU service was lost. It is not known '
+                      'whether the run took place; it gave no result and was not counted.', stopped)
+        self.assertIn('rc=124', stopped)
+        self.assertIn('kcoral_python: the GPU service was unavailable (kcoral connection lost before a response; retry); the request '
+                      'had been sent, so it is not known whether it ran. It gave no result and the run was not counted. Try again '
+                      'later.', ended)
+        self.assertNotIn('nothing ran', stopped + ended)
+        self.assertEqual((runner.used, len(self.submitted)), (0, 2))
 
     def test_the_wait_lines_stay_out_of_a_pipe_or_file_of_the_command(self):
         result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; python3 .tirx/kcoral_python.py -- -c 'print(1)' > o; "

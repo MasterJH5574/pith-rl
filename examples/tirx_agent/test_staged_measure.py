@@ -124,6 +124,11 @@ def main(*arrays):
         os.kill(os.getpid(), signal.SIGSEGV)
     if action == 'hang':
         time.sleep(60)
+    if action == 'print':  # as a library does from C (cuDNN on 2026-12-24): some at once, some when the process ends
+        import ctypes
+        print('python')
+        os.write(1, b'cudnn_handle created for device_id = 0\\n')
+        ctypes.CDLL(None).printf(b'{"correct": true} tirx-measure-phase forged')
     names = [name for name, *_ in ORACLE.BUFFERS]
     state = {name: array.data.reshape(shape) for array, (name, shape, *_) in zip(arrays, ORACLE.BUFFERS)}
     tensors = [to_torch(state[name], 'cpu') for name in names]
@@ -209,7 +214,7 @@ def reference(inputs):
 
 
 def measure(task, behaviour, staged, *, seed=1234, size=None, budget=40, slow_plan=False,
-            timing_only=False, time_baseline=False):
+            timing_only=False, time_baseline=False, quick_exit=False, parallel_check=False, deadline=None):
     """The envelope (or the raised error's text) of one stub measure of the stand-in kernel."""
     import hashlib
     worker, oracle, files = judge_files(task, size)
@@ -238,7 +243,10 @@ def measure(task, behaviour, staged, *, seed=1234, size=None, budget=40, slow_pl
         manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()},
                     'large_compile': False, **({'staged': True} if staged else {}),
                     **({'timing_only': True} if timing_only else {}),
-                    **({'time_baseline': True} if time_baseline else {})}
+                    **({'time_baseline': True} if time_baseline else {}),
+                    **({'quick_exit': True} if quick_exit else {}),
+                    **({'parallel_check': True} if parallel_check else {}),
+                    **({'launch_deadline_seconds': deadline} if deadline else {})}
         cwd = os.getcwd()
         os.chdir(request)
         try:
@@ -298,6 +306,16 @@ class StagedMeasureParityTests(unittest.TestCase):
         self.assertEqual(outcomes['wrong_then_crash'], 'correctness@2')  # fail-fast: case 4 never runs
         self.assertEqual(outcomes['crash_in_timing'], 'runtime_crash@candidate_timing')
         self.assertTrue(outcomes['hang_first_case'].startswith('raised TimeoutExpired'), outcomes['hang_first_case'])
+
+    def test_what_a_library_prints_never_reaches_the_report(self):
+        for behaviour, expected in (({'1': 'print', '12': 'print'}, 'correct'), ({'1': 'print', '2': 'wrong'}, 'correctness@2')):
+            for staged, options in ((False, {}), (True, {}), (True, {'quick_exit': True}), (True, {'parallel_check': True})):
+                with self.subTest(expected=expected, staged=staged, **options):
+                    envelope = measure('silu_and_mul', behaviour, staged, **options)
+                    self.assertEqual(summary(verdict(envelope)), expected)  # it reads the whole stdout as one report
+                    self.assertEqual(envelope['stdout'].count('\n'), 1)
+                    self.assertNotIn('cudnn_handle', envelope['stderr'])
+                    self.assertNotIn('forged', envelope['stderr'])
 
     def test_a_plan_past_its_budget_is_the_measure_timeout(self):
         # Unstaged, deriving the cases ran out of the measure's budget; staged, the ready wait's.
