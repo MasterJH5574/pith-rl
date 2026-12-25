@@ -507,6 +507,12 @@ fi
 """
 
 
+# A command's program and arguments but for the command. unshare ignores TERM and INT, and what it starts inherits that:
+# `kill PID` of a process that the command had started did nothing. They have their default effect again here.
+COMMAND_ARGV = ['/usr/bin/env', '--default-signal=TERM,INT', 'PYTHONPATH=' + COMMAND_PYTHON, 'BASH_ENV=' + COMMAND_END,
+                '/bin/bash', '-c']
+
+
 def take_ended(path):
     """The count that the last command's shell wrote to `path` (COMMAND_ENDED), or None; the file is emptied for the next."""
     with open(path, 'r+b') as file:
@@ -1426,8 +1432,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/usr/bin/env', 'PYTHONPATH=' + COMMAND_PYTHON, 'BASH_ENV=' + COMMAND_END,
-                               '/bin/bash', '-c', request['command']], 16000
+                argv, limit = [*COMMAND_ARGV, request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':

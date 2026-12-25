@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -854,6 +855,20 @@ class TaskMountTests(unittest.TestCase):
             for _ in range(5):  # a child signalled before it is `sleep` still has the shell's traps: it writes no count of its own
                 run('sleep 60 & kill $!; sleep .3', f'BASH_ENV={end}')
                 self.assertIn(enroot_worker.take_ended(count), (None, 1))
+
+    def test_a_command_starts_with_the_default_effect_of_term_and_int(self):
+        from . import enroot_worker
+        def ignored(command, argv):  # as unshare leaves its child
+            ran = subprocess.run([*argv, command], capture_output=True, text=True, timeout=30,
+                                 preexec_fn=lambda: [signal.signal(name, signal.SIG_IGN) for name in (signal.SIGTERM, signal.SIGINT)])
+            return ran.stdout
+        kill = "sleep 5 & sleep .1; kill $!; wait $!; echo $?"
+        self.assertEqual(ignored(kill, ['/bin/bash', '-c']), '0\n')
+        self.assertEqual(ignored(kill, enroot_worker.COMMAND_ARGV), '143\n')
+        # A child that python started: subprocess gives it back SIGPIPE only.
+        self.assertEqual(ignored("python3 -c 'import subprocess as s; p = s.Popen([\"sleep\", \"5\"]); p.terminate(); print(p.wait())'",
+                                 enroot_worker.COMMAND_ARGV), '-15\n')
+        self.assertEqual(ignored("(kill -INT $BASHPID; echo no); echo $?", enroot_worker.COMMAND_ARGV), '130\n')
 
     def test_a_command_cannot_signal_the_workers_process_group(self):
         # The real entry program under a stand-in for the worker (enroot_worker.execute in a session of its own).
