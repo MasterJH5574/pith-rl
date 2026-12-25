@@ -1957,10 +1957,10 @@ def import_note(path):
     """IMPORT_NOTE and evaluate's own text for each import in FILE that its source rules refuse, else ''."""
     import ast
     try:
-        from exploration_contract import IMPORTS
+        from exploration_contract import IMPORTS, Violation
         source = Path(path).read_text()
         tree = ast.parse(source)
-        refused = [('Imports must be module-level and allowlisted', node.lineno) for node in ast.walk(tree)
+        refused = [Violation('import', node) for node in ast.walk(tree)
                    if isinstance(node, (ast.Import, ast.ImportFrom))
                    and (node not in tree.body or ast.unparse(node) not in IMPORTS)]
         if not refused:

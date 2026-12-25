@@ -58,7 +58,7 @@ class DenyRules(unittest.TestCase):
         try:
             self.validate(source, entry='gemm', parameters=('A', 'B', 'C'))
         except ValueError as exc:
-            return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+            return [str(violation) for violation in exc.violations]
         return []
 
     def test_annotations_are_set_whole_or_by_entry(self):
@@ -140,7 +140,7 @@ class DenyRules(unittest.TestCase):
             try:
                 self.validate(source, entry=entry, parameters=None)
             except ValueError as exc:
-                return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+                return [str(violation) for violation in exc.violations]
             return []
         probe = lambda body, config='': HEADER + (  # noqa: E731
             '@txl.kernel()\ndef probe(x: txl.Tensor((32,), "float32"), o: txl.Tensor((32,), "float32")):\n'

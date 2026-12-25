@@ -17,8 +17,11 @@ CODE = (ModuleType, classmethod, staticmethod, property)
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     """Check either form. The evaluator passes the buffers by position, so a kernel's own parameter names may
     differ from parameters; None skips the parameter rule (exploration_contract.validate)."""
+    from exploration_contract import (IMPORTS, IMPORT_NAMES, ContractViolations, Violation, binding_violations,
+                                      deny_violations, own_private_attributes, raise_violations)
+    from exploration_contract import validate as validate_inline
     if len(source) > 100000:
-        raise ValueError('Source exceeds 100 KB')
+        raise ContractViolations([Violation('source_size')])
     tree = ast.parse(source)
     # __all__ changes Python star imports, not the explicitly loaded gemm entry.
     metadata = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
@@ -26,10 +29,9 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     for node in metadata:
         value = ast.literal_eval(node.value)
         if not isinstance(value, (list, tuple)) or not all(isinstance(x, str) for x in value):
-            raise ValueError('__all__ must be a literal sequence of names')
+            raise ContractViolations([Violation('all_names')])
     tree.body = [n for n in tree.body if n not in metadata]
     if any(isinstance(n, ast.FunctionDef) and n.name == entry for n in tree.body):
-        from exploration_contract import validate as validate_inline
         # The original text, so that each violation keeps its line; __all__ was checked above.
         validate_inline(source, entry=entry, parameters=parameters, metadata_names=('__all__',) if metadata else ())
         return
@@ -37,21 +39,17 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # tensor maps. Any Python is accepted except the routes the inline form denies too, and here: the one
     # host call is the literal tensor-map encode, and the one attribute assignment besides other values'
     # is a function's __annotations__, whole or by entry.
-    from exploration_contract import (IMPORTS, IMPORT_NAMES, binding_violations, deny_violations,
-                                      own_private_attributes, raise_violations)
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     if not functions or functions & set(IMPORT_NAMES):
-        raise ValueError('Factory requires native DSL functions')
+        raise ContractViolations([Violation('factory_functions')])
     exports = [n for n in tree.body if isinstance(n, ast.Assign) and
                len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == entry]
     if len(exports) != 1 or not isinstance(exports[0].value, ast.Call) or not isinstance(exports[0].value.func, ast.Name) or exports[0].value.func.id not in functions:
-        raise ValueError(f'Export {entry} = native_factory(...)')
+        assigned = next((n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and any(
+            isinstance(t, ast.Name) and t.id == entry for t in getattr(n, 'targets', None) or [n.target])), None)
+        raise ContractViolations([Violation('export_value' if assigned else 'no_export', assigned, entry=entry)])
     # Every violation below is collected and raised together (exploration_contract.ContractViolations).
     violations = []
-
-    def refuse(message, node):
-        violations.append((message, getattr(node, 'lineno', None)))
-
     packed_calls = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)
                     and ast.unparse(n.func) in {'T.call_packed', 'txl.call_packed'}}
     # f.__annotations__ = {...}, or one entry of it: f.__annotations__["A"] = ...
@@ -63,21 +61,19 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     own = own_private_attributes(tree)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)) and (node not in tree.body or ast.unparse(node) not in IMPORTS):
-            refuse('Factory imports must be module-level and allowlisted', node)
+            violations.append(Violation('factory_import', node))
         if isinstance(node, ast.Name) and node.id.startswith('__'):
-            refuse('Private names are unsupported', node)
+            violations.append(Violation('private_name', node, name=node.id))
         if isinstance(node, ast.Attribute):
             if node.attr == 'call_packed' and id(node) not in packed_calls:
-                refuse('Tensor-map host encoding must be a direct, literal call', node)
+                violations.append(Violation('tensor_map_call', node))
             if node.attr.startswith('_') and id(node) not in annotations and id(node) not in own:
-                refuse('Unsupported factory attribute: ' + node.attr, node)
+                violations.append(Violation('factory_private_attribute', node, name=node.attr))
         if isinstance(node, ast.Call) and ast.unparse(node.func) in {'T.call_packed', 'txl.call_packed'}:
             if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != 'runtime.cuTensorMapEncodeTiled':
-                refuse('Only native tensor-map host encoding is allowed', node)
+                violations.append(Violation('tensor_map_only', node))
     # The tensor-map encode's call_packed, checked above, is the one denied name only this form accepts.
-    for message, node in binding_violations(tree) + deny_violations(tree, packed_calls=packed_calls):
-        refuse(message, node)
-    raise_violations(violations)
+    raise_violations(violations + binding_violations(tree) + deny_violations(tree, packed_calls=packed_calls))
     return tree
 
 def library_state():

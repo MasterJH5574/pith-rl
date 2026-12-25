@@ -5,6 +5,7 @@ verdict; the compiler and checkers are stand-ins. Every case is also run with th
 switched off (explain returning the contract's own text) and must get the same status, stage and
 failure kind.
 """
+import ast
 import asyncio
 import contextlib
 import hashlib
@@ -1485,15 +1486,14 @@ class ContractTests(unittest.TestCase):
         source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = eval\n').replace(
             BODY, '    w = getattr\n    X[0, 0] = v\n' + BODY)
         caught = self.refused(source)
-        self.assertEqual(sorted(caught.violations, key=lambda v: v[1]), [('Denied builtin: eval', 4),
-                                                                         ('Denied builtin: getattr', 15),
-                                                                         ('Cannot write an input: X', 16)])
+        self.assertEqual(sorted((v.line, str(v)) for v in caught.violations), [
+            (4, 'Denied builtin: eval'), (15, 'Denied builtin: getattr'), (16, 'Cannot write an input: X')])
         # A single violation is raised as before: its message alone.
         self.assertEqual(str(self.refused(GOOD.replace(BODY, '    w = getattr\n' + BODY))), 'Denied builtin: getattr')
 
     def test_lines_are_those_of_the_original_file_with_all(self):
         source = '__all__ = ["mxfp8_quantize"]\n' + GOOD.replace(BODY, '    X[0, 0] = v\n' + BODY)
-        self.assertEqual(self.refused(source).violations, [('Cannot write an input: X', 15)])
+        self.assertEqual([(v.line, str(v)) for v in self.refused(source).violations], [(15, 'Cannot write an input: X')])
 
 
 class ExplainedContractTests(HarnessTool):
@@ -1507,6 +1507,70 @@ class ExplainedContractTests(HarnessTool):
             except Exception as exc:
                 return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
         raise AssertionError('accepted')
+
+    # A kernel for each rule of the contract; no_entry is only exploration_contract.validate's own, as
+    # factory_contract.validate takes a file without a def of the entry for a factory.
+    FACTORY = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    def kernel(X, Q):\n        Q[0] = X[0]\n'
+               '    return txl.kernel()(kernel)\n\n\nmxfp8_quantize = make()\n')
+    PARAMETERS = 'X: txl.Tensor((2048, 4096), "bfloat16"), Q: txl.Tensor((8650752,), "uint8")'
+    BROKEN = {
+        'source_size': GOOD + '#' * 100000,
+        'all_names': '__all__ = 3\n' + GOOD,
+        'no_entry': 'x = 1\n',
+        'entry_twice': GOOD + '\n\ndef mxfp8_quantize():\n    pass\n',
+        'no_export': FACTORY.replace('mxfp8_quantize =', 'other ='),
+        'export_value': FACTORY.replace('= make()', '= 3'),
+        'factory_functions': 'mxfp8_quantize = make()\n',
+        'parameter_kinds': GOOD.replace(PARAMETERS, 'X, *Q'),
+        'parameter_count': GOOD.replace(PARAMETERS, 'X'),
+        'parameter_order': GOOD.replace(PARAMETERS, 'Q, X'),
+        'decorator': GOOD.replace(ENTRY, 'def mxfp8_quantize('),
+        'factory_import': 'import os\n' + FACTORY,
+        'factory_private_attribute': FACTORY.replace('X[0]', 'X._data'),
+        'tensor_map_call': FACTORY.replace('X[0]', 'txl.call_packed'),
+        'tensor_map_only': FACTORY.replace('X[0]', 'txl.call_packed("other", X)'),
+        **{rule: GOOD.replace(BODY, f'    {line}\n' + BODY) for rule, line in {
+            'import': 'import os',
+            'private_name': '__w = v',
+            'private_attribute': 'w = v._data',
+            'import_assignment': 'txl.max = v',
+            'input_write': 'X[0, 0] = v',
+            'denied_name': 'w = T.Call',
+            'denied_tensor_map': 'txl.call_packed("runtime.cuTensorMapEncodeTiled", v)',
+            'denied_host_route': 'w = txl.ring.os',
+            'denied_builtin': 'w = eval',
+            'denied_ptx_getattr': 'w = getattr(txl.ptx, "add")',
+            'denied_introspection': 'w = v.gi_frame',
+            'denied_parser_name': 'w = T.macro(lambda: 0)\n    @T.macro\n    def m():\n        return tvm',
+            'denied_exception': 'raise SystemExit',
+            'denied_class_pattern': 'match v:\n        case int():\n            pass',
+            'denied_launch_stream': 'f(stream=0)'}.items()}}
+
+    def test_every_rule_has_a_row_and_every_row_a_rule(self):
+        """The rules that the sources record, the rows of the table and the kernels above are the same, and each row's
+        texts are complete: explain falls back to the bare message when a field is missing."""
+        recorded = set()
+        for name in ('exploration_contract.py', 'factory_contract.py', 'run_kernel.py'):
+            for call in ast.walk(ast.parse((BASE / name).read_text())):
+                if isinstance(call, ast.Call) and getattr(call.func, 'id', None) == 'Violation':
+                    rule = call.args[0]
+                    for branch in (rule.body, rule.orelse) if isinstance(rule, ast.IfExp) else (rule,):
+                        self.assertIsInstance(branch, ast.Constant, ast.unparse(call))
+                        recorded.add(branch.value)
+        with self.tool() as tool:
+            import exploration_contract
+            self.assertEqual(recorded, set(exploration_contract.RULES))
+            self.assertEqual(set(self.BROKEN), set(exploration_contract.RULES))
+            self.assertLessEqual(tool.ENTRY_RULES, set(exploration_contract.RULES))
+            for rule, source in self.BROKEN.items():
+                validate = exploration_contract.validate if rule == 'no_entry' else tool.validate
+                with self.subTest(rule=rule):
+                    with self.assertRaises(exploration_contract.ContractViolations) as caught:
+                        validate(source, entry='mxfp8_quantize', parameters=('X', 'Q'))
+                    violation, = [v for v in caught.exception.violations if v.rule == rule]
+                    text = tool.explain_violations(source, 'mxfp8_quantize', ('X', 'Q'), [violation])
+                    self.assertEqual(text.startswith(f'line {violation.line}: `'), violation.node is not None)
+                    self.assertNotRegex(text, r'\{(?!op\})')
 
     def test_library_paths_pass_and_a_host_route_is_named(self):
         with self.tool() as tool:
