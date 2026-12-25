@@ -91,7 +91,8 @@ Inputs are BF16 q/k/v/a/b, FP32 A_log/dt_bias, int32 CU_SEQLENS and FP32 S0 [3,1
 one byte buffer: BF16 outputs [4096,16,128], then FP32 final states.
 Its starting kernel, `gdn_prefill__start_slow_f7006360`, is from its first 20 episodes on v2: 3603.4 µs, 1.17x the reference,
 one CTA per sequence and head. Of the other four kernels that passed the GPU there, three have a
-real race on the shared rows and one failed a later re-check.
+real race on the shared rows and one failed a later re-check. In 20 episodes from it one kernel was judged faster:
+`gdn_prefill__start_median_72030209`, 2835.0 µs, 0.92x the reference, the same layout with tokens loaded three ahead.
 
 Tolerance: 2^-6 x a forward bound on row 2-norms that relies on the contraction of each token's map
 for beta |k|^2 <= 2 (every case keeps it), + half a BF16 ULP on outputs. Measured against it:
