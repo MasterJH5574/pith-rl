@@ -103,7 +103,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(BASE))
         self.calls = []
         self.checked = []  # the inputs of each synccheck and racecheck run
-        self.verdicts = []  # the verdicts of the next runs, or (verdict, findings), or an exception to raise; then clean
+        self.verdicts = []  # the verdicts of the next runs, or (verdict, findings[, native]), or an exception to raise; then clean
         self.analyzed_arch = None
         self.independent = True  # what the analysis of the kernel's dependence on its data says
         self.given = []  # the parameters it was told hold the task's values
@@ -133,8 +133,9 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 verdict = self.verdicts.pop(0) if self.verdicts else 'clean'
                 if isinstance(verdict, Exception):
                     raise verdict
-                verdict, findings = verdict if isinstance(verdict, tuple) else (verdict, [])
-                return types.SimpleNamespace(to_dict=lambda: {'verdict': verdict, 'findings': findings})
+                verdict, findings, *native = verdict if isinstance(verdict, tuple) else (verdict, [])
+                return types.SimpleNamespace(to_dict=lambda: {
+                    'verdict': verdict, 'findings': findings, **({'native': native[0]} if native else {})})
             return run
         harness.synccheck, harness.racecheck = checker('synccheck'), checker('racecheck')
         numsim = types.ModuleType('tirx_harness.numsim')
@@ -325,9 +326,9 @@ class HarnessCheckRegistryTests(unittest.TestCase):
             def in_time(run, seconds):
                 limits.append(seconds)
                 try:
-                    return run()
+                    return run(), None
                 except Exception:
-                    return None
+                    return None, 'failed'
             with mock.patch.object(tool, 'in_time', in_time):
                 for second, kind in ((race, 'checker_findings'), ('clean', 'checker_execution'), (stopped, 'checker_execution'),
                                      ('incomplete', 'checker_execution'), (RuntimeError('engine'), 'checker_execution')):
@@ -338,7 +339,10 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                         result = tool.check(kernel, 'racecheck')
                         self.assertEqual((len(self.checked), result['status'], result['failure_kind']), (2, 'failed', kind), result)
                         self.assertEqual(result['report']['findings'][0]['kind'], race[1][0]['kind'] if second is race else 'uninitialized_read')
-                        self.assertEqual(result['report']['inputs'] == tool.ZEROS_ONLY, second is not race)
+                        said = result['report']['inputs']
+                        self.assertEqual(said.startswith(tool.ZEROS_ONLY), second is not race)
+                        self.assertEqual('proved no defect either' in said, second in ('clean', stopped, 'incomplete'))
+                        self.assertEqual('ended without a result' in said, isinstance(second, Exception))
                         self.assertNotIn('found no defect', result['report']['inputs'])
                 for first in (race, ('error', []), ('error', [*stopped[1], {'kind': 'scope_mismatch', 'status': 'incomplete'}])):
                     self.verdicts[:] = [first]  # a proven defect, or a check that did not finish: one run
@@ -349,17 +353,32 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 self.verdicts[:] = [stopped]
                 self.checked.clear()
                 self.assertEqual((tool.check(kernel, 'racecheck')['failure_kind'], len(self.checked)), ('checker_execution', 1))
+                # Unless it stored equal values without an order on zeros: those may differ on data.
+                equal = {'same_value_writes': [{'message': 'the two writes store the same value'}]}
+                for writes, second, kind, runs in ((equal, race, 'checker_findings', 2), (equal, 'clean', 'checker_execution', 2),
+                                                   ({'same_value_writes': [{'constant': True}]}, race, 'checker_execution', 1)):
+                    with self.subTest(second=second, runs=runs):
+                        self.verdicts[:] = [(*stopped, writes), second]
+                        self.checked.clear()
+                        result = tool.check(kernel, 'racecheck')
+                        self.assertEqual((result['failure_kind'], len(self.checked)), (kind, runs), result)
             self.assertTrue(all(0 < limit <= tool.STOPPED_RUN_SECONDS for limit in limits), limits)
+            for why, text in (('late', 'was stopped at its time limit'), ('no time', 'There was no time left')):
+                with mock.patch.object(tool, 'in_time', return_value=(None, why)):
+                    self.independent, self.verdicts[:] = False, [stopped]
+                    result = tool.check(kernel, 'racecheck')
+                    self.assertEqual(result['failure_kind'], 'checker_execution')
+                    self.assertIn(text, result['report']['inputs'])
 
     def test_the_extra_run_ends_in_time_and_leaves_no_process(self):
         with self.tool('gemm', self.untouched) as tool:
-            self.assertEqual(tool.in_time(lambda: {'verdict': 'clean'}, 20), {'verdict': 'clean'})
-            for run in (lambda: 1 / 0, lambda: os.kill(os.getpid(), 9), lambda: time.sleep(60)):
+            self.assertEqual(tool.in_time(lambda: {'verdict': 'clean'}, 20), ({'verdict': 'clean'}, None))
+            for run, why in ((lambda: 1 / 0, 'failed'), (lambda: os.kill(os.getpid(), 9), 'failed'), (lambda: time.sleep(60), 'late')):
                 began = time.monotonic()
                 with contextlib.redirect_stderr(io.StringIO()):
-                    self.assertIsNone(tool.in_time(run, 0.5))
+                    self.assertEqual(tool.in_time(run, 0.5), (None, why))
                 self.assertLess(time.monotonic() - began, 10)
-            self.assertIsNone(tool.in_time(lambda: {}, 0))
+            self.assertEqual(tool.in_time(lambda: {}, 0), (None, 'no time'))
             with self.assertRaises(ChildProcessError):
                 os.waitpid(-1, os.WNOHANG)
 

@@ -699,6 +699,13 @@ UNINIT = {'status': 'review', 'kind': 'uninitialized_read',
 SHARED_MISS = {'status': 'error', 'kind': 'oob', 'message': 'warp 10 failed: out-of-bounds access: raw shared address '
                '18720 exceeds allocation or does not name a declared shared-memory view'}
 RACE = {'status': 'error', 'kind': 'data_race', 'message': 'unordered write/read on allocation#0:[0, 4)'}
+# What harness_check.without_verdict makes of two writes that were equal on zeros.
+EQUAL_WRITES = {'status': 'incomplete', 'kind': 'data_race', 'message': 'unordered write/write on allocation#1:[0, 4); the two '
+                'writes store the same value on zeros', 'details': {'status': 'incomplete', 'kind': 'data_race',
+                'access_pair': 'write_write', 'ordering_failure': 'missing_happens_before', **{side: {
+                    'access_kind': 'write', 'space': 'global', 'operation': {'kernel_index': 0, 'source_op_id': 7 + lane, 'source': {
+                        'op_name': 'tirx.ptx.st', 'source_span': {'source_name': 'kernel.py', 'line': line, 'column': 4}}}}
+                    for lane, (side, line) in enumerate((('prior', 12), ('current', 14)))}}}
 PANIC = {'status': 'error', 'kind': 'warp_panicked', 'message': 'warp 3 panicked while being polled: overflow'}
 
 
@@ -707,7 +714,7 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
     error (an error verdict) never does. A checker failure beside them leaves the kernel ungraded, and a proven
     defect beside them fails it."""
 
-    async def evaluate(self, race_findings, sync_findings=(), race_verdict='error', sync_verdict='clean'):
+    async def evaluate(self, race_findings, sync_findings=(), race_verdict='error', sync_verdict='clean', gpu=None, **shown_as):
         from .checked_evaluator import CheckedEvaluator
         from .core import tool_result
         from .performance_reward import failure_credit
@@ -734,14 +741,14 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
             gate.main(Path(directory) / 'kernel.py', io.StringIO(source), out)
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused')
             evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'numerically_correct': True,
-                                                    'latency_ms': 1.5})
+                                                    'latency_ms': 1.5} if gpu is None else dict(gpu))
             import subprocess
             with patch('examples.tirx_agent.checked_evaluator.subprocess.run',
                        return_value=subprocess.CompletedProcess([], 0, out.getvalue(), '')):
                 report = await evaluator(source, {})
         # The gate runs the checks in a child process: the checks it reports are the ones it ran.
         calls = list(report.get('cpu_checks') or (report.get('cpu_gate_unfinished') or {}).get('cpu_checks') or {})
-        return report, evaluator.gpu.await_count, failure_credit(report), tool_result(report, 1, None, next_steps='v2'), calls
+        return report, evaluator.gpu.await_count, failure_credit(report), tool_result(report, 1, None, next_steps='v2', **shown_as), calls
 
     def test_the_models_own_check_passes_on_unproven_findings(self):
         def check(path, mode, findings):
@@ -810,6 +817,35 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
                                                             sync_verdict='error')
         self.assertEqual((report['failure_kind'], report['stage'], report['correct'], gpu, credit),
                          ('checker_execution', 'synccheck', False, 1, None))
+
+    async def test_open_equal_writes_go_to_the_gpu_and_say_what_is_open(self):
+        from .core import CPU_NO_VERDICT, UNCHECKED_PASS, tool_result
+        said = ('Two unordered writes to one address stored equal values in the check on zeros: write at kernel.py:12 / write at '
+                'kernel.py:14. The check could not show that the values are always equal, so it gives no verdict.')
+        wrong = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness',
+                 'case': 'random', 'error': 'case random failed'}
+        for messages in ('v9', 'v10', 'v11'):
+            with self.subTest(messages=messages):
+                report, gpu, credit, shown, _ = await self.evaluate([EQUAL_WRITES, UNINIT], race_verdict='incomplete', messages=messages)
+                self.assertEqual((report['failure_kind'], gpu, credit, shown['status']), ('checker_unsupported', 1, None, 'not_graded'))
+                self.assertEqual(shown['message'], UNCHECKED_PASS.format(reason=said))
+                finding, = shown['details']['findings']
+                self.assertEqual((finding['kind'], finding['where']), ('data_race', 'write at kernel.py:12 / write at kernel.py:14'))
+                self.assertIn('the two writes store the same value on zeros', finding['message'])
+                # The CPU result alone, as when the GPU gave none.
+                alone = tool_result({k: v for k, v in report.items() if k != 'gpu_unchecked_pass'}, 1, None, messages=messages)
+                self.assertEqual((alone['status'], alone['message']), ('not_graded', said))
+                report, _, credit, failed, _ = await self.evaluate([EQUAL_WRITES, UNINIT], race_verdict='incomplete', gpu=wrong,
+                                                                   messages=messages)
+                self.assertEqual((report['failure_kind'], credit, failed['status']), ('correctness', -1., 'failed'))
+                self.assertEqual(failed['details']['cpu_check'], said)
+                # Beside another check that did not finish, only that one is said not to have finished.
+                _, _, _, both, _ = await self.evaluate([EQUAL_WRITES], [PANIC], race_verdict='incomplete', sync_verdict='error',
+                                                       messages=messages)
+                for result in (shown, alone, failed, both):
+                    text = json.dumps(result)
+                    for false in ('cannot analyze', 'limit of the evaluation system', 'racecheck did not finish', 'unsupported'):
+                        self.assertNotIn(false, text)
 
     async def test_unproven_findings_beside_a_proven_defect_fail(self):
         report, gpu, credit, shown, calls = await self.evaluate([UNINIT, SHARED_MISS, RACE])

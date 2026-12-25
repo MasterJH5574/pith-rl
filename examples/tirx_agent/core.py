@@ -685,7 +685,8 @@ def unfinished_reason(report, messages, message=None):
         message = message.removesuffix(ending)
     stopped = report.get('cpu_checks_stopped') or {'unfinished': [
         name for name, check in (report.get('cpu_checks') or {}).items()
-        if isinstance(check, dict) and check.get('failure_kind') in ('checker_execution', 'checker_unsupported')]}
+        if isinstance(check, dict) and check.get('failure_kind') in ('checker_execution', 'checker_unsupported')
+        and not feedback.equal_writes(check)]}
     if stopped['unfinished'] and message == UNGRADED['checker_execution']:
         message = ''  # which one says it
     return (message + ''.join(text.format(names=' and '.join(stopped[key])) for key, text in (
@@ -752,9 +753,16 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             kill = report.get('cpu_limit_kill') or {}
             if kind == 'cpu_check_execution' and kill.get('limit_seconds'):
                 shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
+            # A check that ran to its end and left unordered equal writes open analyzed every operation.
+            writes = feedback.equal_writes(check) if kind == 'checker_unsupported' else []
             unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
-                           else None)
-            if unsupported and unsupported.get('reason') == 'resource_limit':
+                           and not writes else None)
+            if writes:
+                shown['message'] = feedback.no_verdict_stop({tool: check}, source)
+                details['findings'] = [
+                    {'kind': f.get('kind'), **feedback.shown_finding(f, found, FINDING_CHARS, details=False)}
+                    for f, found in zip(writes[:FINDINGS_SHOWN], feedback.records(check, writes[:FINDINGS_SHOWN], source))]
+            elif unsupported and unsupported.get('reason') == 'resource_limit':
                 shown['message'] = CHECKER_LIMIT.format(limit=unsupported.get('limit', 'resource_limit')) + NOT_GRADED
                 details['unsupported'] = unsupported
             elif unsupported:

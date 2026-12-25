@@ -302,6 +302,10 @@ ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
 # blockwise FP8 episode read it as "synccheck passed".
 ERROR_STOP = ('{tool} gives no verdict: the checker stopped on an error that does not prove a defect. {seen} Operations '
               'after that point, if any, were not checked. The cause may be the kernel or the checker.')
+# racecheck ran to its end and lists the writes whose values were equal on zeros and may differ on other data
+# (harness_check.without_verdict): the one race of status incomplete.
+EQUAL_WRITES_STOP = '{seen} The check could not show that the values are always equal, so it gives no verdict.'
+EQUAL_WRITES_SEEN = 'Two unordered writes to one address stored equal values in the check on zeros: {where}.'
 LATE_ARRIVAL = re.compile(
     r'waiter for completion action PhysicalCompletionAction \{.*?byte_offset: (\d+), target_global_cta_id: (\d+) \}, '
     r'generation: (\d+), kind: Arrival \{ warp_id: (\d+), arrival_count: \d+ \} \} did not register generation \3: '
@@ -312,7 +316,9 @@ LATE_ARRIVAL_SEEN = ('The checker counted an asynchronous arrive of warp {warp} 
 NOTES = {'barrier': 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).',
          'deadlock': 'No thread can continue in the simulation, and the checker gives no verdict on it (see next_step).',
          'access': "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step).",
-         'error': 'The checker stopped on an error that does not prove a defect of the kernel, so there is no verdict (see next_step).'}
+         'error': 'The checker stopped on an error that does not prove a defect of the kernel, so there is no verdict (see next_step).',
+         'equal_writes': 'Unordered writes stored equal values on zeros, which does not settle whether they always do, so there is no '
+                         'verdict (see next_step).'}
 # An engine error at an operation of the kernel that the check does not take as proof: where it stopped and what the
 # checker reported, verbatim. It neither says that the kernel is wrong nor that the checker is.
 ENGINE_STOP = '{tool} stopped at an operation of the kernel ({where}). The checker reported: {message}'
@@ -599,7 +605,7 @@ def finding_record(finding, kernel, operations=None, loops_known=False):
         note('late_allocation', late_allocation(kernel) if _past_shared_memory(finding) else None)
     else:
         note('barrier', _barrier(finding, warp, barrier))
-    if finding.get('status') == 'incomplete' and kind != 'analysis_incomplete':
+    if finding.get('status') == 'incomplete' and kind not in ('analysis_incomplete', 'data_race'):
         note('unsupported', _unsupported(finding))
     late, named = LATE_ARRIVAL.search(message), BARRIER_PLACE.search(message)
     if late:
@@ -776,6 +782,15 @@ def _access_seen(record):
     return _sentence(seen, [facts], record)
 
 
+def equal_writes(finding):
+    """Whether a finding is an open race (EQUAL_WRITES_STOP), which no unfinished analysis is."""
+    return finding.get('kind') == 'data_race' and finding.get('status') == 'incomplete'
+
+
+def _equal_writes_seen(record):
+    return EQUAL_WRITES_SEEN.format(where=_where(record))
+
+
 def _error_seen(record):
     late, barrier = record['evidence'].get('late_arrive'), record['evidence'].get('barrier_named')
     if late:
@@ -833,8 +848,8 @@ def loops_kept(report):
 
 def check_record(result, kernel, classify=likely_class):
     """{tool, outcome, kind, engine, stop, finding}: engine is the record of the engine error that a check without a
-    verdict stopped at; stop says what else kept it from one (deadlock, barrier, access, limit, or error: an error that
-    proves nothing) and finding is that finding's record. classify gives a finding's class (harness_check.finding_class)."""
+    verdict stopped at; stop says what else kept it from one (deadlock, barrier, access, limit, equal_writes, or error: an
+    error that proves nothing) and finding is that finding's record. classify gives a finding's class (harness_check.finding_class)."""
     report = _dict(result.get('report'))
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     record = {'tool': result.get('tool') or 'check', 'outcome': outcome(result), 'kind': result.get('failure_kind'),
@@ -847,6 +862,8 @@ def check_record(result, kernel, classify=likely_class):
     record['engine'] = finding_record(engine, kernel, operations) if engine else None
     if record['kind'] == 'checker_unsupported':
         found = finding_record(findings[0], kernel, operations)
+        if equal_writes(findings[0]):
+            return {**record, 'finding': found, 'stop': 'equal_writes'}
         return {**record, 'finding': found, 'stop': 'limit' if 'limit' in found['evidence'] else None}
     first, kind = (stopped[0], str(stopped[0].get('kind'))) if stopped else (None, '')
     if first is None:
@@ -896,6 +913,7 @@ def _engine(record):
 
 STOPS = {'deadlock': (DEADLOCK_STOP, _deadlock_seen, DEADLOCK_UNDECIDED), 'barrier': (BARRIER_STOP, _barrier_seen, UNDECIDED),
          'access': (ACCESS_STOP, _access_seen, ACCESS_UNDECIDED), 'error': (ERROR_STOP, _error_seen, ''),
+         'equal_writes': (EQUAL_WRITES_STOP, _equal_writes_seen, ''),
          'limit': ('', None, '')}
 TEXTS = {'where': _where, 'cause': _cause, 'order': _order, 'missing': _missing, 'loops': _loops,
          'deadlock': _deadlock_seen,  # these are of a finding, the next of a check

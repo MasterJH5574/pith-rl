@@ -2057,6 +2057,11 @@ GIVEN = ' and {values}'
 ZEROS_GIVEN = ', and with {values},'
 ZEROS_TOO = ' With zeros in place of {names}{given} the check found no defect.'
 ZEROS_STOPPED = ' With zeros in place of {names} the check stopped on an error that does not prove a defect.'
+# What became of the second run of a check that stopped on zeros, when it adds nothing to the report (in_time).
+SECOND_RUN = {'late': ' A second check with {data} in {names} was stopped at its time limit.',
+              'failed': ' A second check with {data} in {names} ended without a result.',
+              'no time': ' There was no time left for a second check with {data} in {names}.',
+              None: ' A second check with {data} in {names} proved no defect either.'}
 NO_DATA = ('The check did not finish. It found no defect with zeros in every buffer{given}, but which code the kernel runs, or '
            'which addresses it uses, may depend on its data, and the check has no other data for its parameters.')
 
@@ -2094,7 +2099,7 @@ def data_inputs(func, spec, zeros, given):
 # proof nothing shows either that the values differ, so the check then ends without a verdict.
 SAME_VALUE_KEPT = ('{first} There, unordered writes stored equal values. {why}')
 NO_TELLING_DATA = 'No other data could show whether the values are always equal.'
-NOT_PROVEN = 'With {data} in {names} the check did not show that they are always equal.'
+NOT_PROVEN = 'With {data} in {names}{rest} the check did not show that they are always equal.'
 
 
 def unproven_writes(mode, report):
@@ -2114,7 +2119,7 @@ def write_site(write):
 
 def without_verdict(report, writes, first, why):
     """The report as incomplete, with these same-value writes: races unless their values are always equal, which is open."""
-    races = [{'status': 'incomplete', 'kind': 'data_race', 'message': write['message'], 'details': {
+    races = [{'status': 'incomplete', 'kind': 'data_race', 'message': f"{write['message']} on zeros", 'details': {
         **write, 'status': 'incomplete', 'kind': 'data_race', 'access_pair': 'write_write'}} for write in writes]
     findings = [*races, *(report.get('findings') or [])]
     counts, total = {}, len(findings)
@@ -2135,9 +2140,9 @@ BEGAN = time.monotonic()
 
 
 def in_time(run, seconds):
-    """run()'s report from a forked child, or None if it raises, is killed or takes longer."""
+    """(run()'s report from a forked child, None), or (None, why there is none: a key of SECOND_RUN)."""
     if seconds <= 0:
-        return None
+        return None, 'no time'
     parent = os.getpid()
     with tempfile.TemporaryFile() as answer:
         child = os.fork()
@@ -2152,19 +2157,20 @@ def in_time(run, seconds):
                     code = 0
             finally:
                 os._exit(code)
-        end, status = time.monotonic() + seconds, None
+        end, status, why = time.monotonic() + seconds, None, 'failed'
         try:
             while status is None and time.monotonic() < end:
                 done, ended = os.waitpid(child, os.WNOHANG)
                 status = ended if done else time.sleep(0.05)
         finally:
             if status is None:
+                why = 'late'
                 os.kill(child, signal.SIGKILL)
                 os.waitpid(child, 0)
         if status != 0:
-            return None
+            return None, why
         answer.seek(0)
-        return json.loads(answer.read())
+        return json.loads(answer.read()), None
 
 
 def settle(mode, func, spec, normalized, zeros, normalization):
@@ -2180,7 +2186,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
 
     A run on zeros that stopped on an error of which no finding proves a defect (stopped_on_unproven) gives no verdict,
     but the kernel may still have a defect that random data shows. Such a kernel gets its second run too, for a limited
-    time (STOPPED_RUN_SECONDS). Only a proven defect there counts; otherwise the first report stands.
+    time (STOPPED_RUN_SECONDS), if data can steer it or it made unproven same-value writes. Only a proven defect there
+    counts; otherwise the first report stands and `inputs` says what became of the second run (SECOND_RUN).
 
     The second run proves a same-value write only if it passes, holds data in every input, and made the same pair of
     writes, as it does when no data steers the kernel. A write that is not proven, or that no data could tell, leaves the
@@ -2201,9 +2208,9 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     independent, _ = data_independent(normalized, given)
     report, run = checked_on(runs, first)
     writes = unproven_writes(mode, report)
-    if independent and not (writes and passes(report)):
-        return {**report, **({'inputs': checked(run)} if run[1] else {})}
     stopped = stopped_on_unproven(report)
+    if independent and not (writes and (passes(report) or stopped)):
+        return {**report, **({'inputs': checked(run)} if run[1] else {})}
     if not passes(report) and not stopped:
         return {**report, 'inputs': checked(run)}
     try:
@@ -2214,22 +2221,25 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         raise
     names = ', '.join(name for name in zeros if name in values)
     rest = [name for name in zeros if name not in values and name not in given]
+    zeroed = f"; {', '.join(rest)}: zeros" if rest else ''
     if stopped:
         left = min(STOPPED_RUN_SECONDS, BEGAN + STOPPED_RUN_END - time.monotonic())
-        second = in_time(lambda: full({**run[0], **values}), left) if values else None
-        if second is None or not any(proven_defect(f) for f in second.get('findings') or []):
+        if not values:
             return {**report, 'inputs': checked(run)}
+        second, why = in_time(lambda: full({**run[0], **values}), left)
+        if second is None or not any(proven_defect(f) for f in second.get('findings') or []):
+            return {**report, 'inputs': checked(run) + SECOND_RUN[why].format(data=data, names=names)}
         given = GIVEN.format(values=run[1]) if run[1] else ''
-        return {**second, 'inputs': DATA_RUN.format(data=data, names=names, given=given, rest=f"; {', '.join(rest)}: zeros" if rest else '')
+        return {**second, 'inputs': DATA_RUN.format(data=data, names=names, given=given, rest=zeroed)
                 + ZEROS_STOPPED.format(names=names)}
-    if writes and (rest or not values):  # an input left at zeros says nothing of its values
+    if writes and not values:
         return without_verdict(report, writes, checked(run), NO_TELLING_DATA)
     if not values:
         raise CheckerUnsupportedError(NO_DATA.format(given=f' but {run[1]}' if run[1] else ''))
 
     def said(on):  # the zeros ran on `run`'s integer inputs, which are not this run's if the kernel left those since
         beside = lambda text, values: text.format(values=values) if values else ''
-        return (DATA_RUN.format(data=data, names=names, given=beside(GIVEN, on[1]), rest=f"; {', '.join(rest)}: zeros" if rest else '')
+        return (DATA_RUN.format(data=data, names=names, given=beside(GIVEN, on[1]), rest=zeroed)
                 + ZEROS_TOO.format(names=names, given='' if on is run else beside(ZEROS_GIVEN, run[1])))
     onward = runs[-1:] if run is runs[-1] else runs  # at most two runs: short values, then the case's
     # Equal writes on the short values may be a race that zeros hide, as when a kernel holds the case's own values as
@@ -2248,13 +2258,15 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     # A second run that stopped shows neither that the writes of the first are always equal nor that they differ: no verdict.
     if not passes(second):
         return {**second, 'inputs': said}
-    if independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
+    if rest:  # an input left at zeros says nothing of its values
+        left = writes
+    elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
         left = []
     else:
         made = {write_site(write) for write in unproven_writes(mode, second)}
         left = [write for write in writes if write_site(write) not in made]
     if left:
-        return without_verdict(report, left, checked(run), NOT_PROVEN.format(data=data, names=names))
+        return without_verdict(report, left, checked(run), NOT_PROVEN.format(data=data, names=names, rest=zeroed))
     # Both passed: the report with findings (review level) says more. Its same-value writes are the second run's.
     if report.get('findings'):
         native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}

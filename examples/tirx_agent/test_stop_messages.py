@@ -151,6 +151,20 @@ class ErrorStopTests(Checks):
             printed = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': report})[1]
             self.assertEqual((printed['failure_kind'], list(printed['report']['steps'])), (failure, ['dump', 'synccheck']))
 
+    def test_open_equal_writes_are_no_unfinished_analysis(self):
+        from .test_cpu_gate import EQUAL_WRITES
+        where = f'write at kernel.py:12 `{LINES[11]}` / write at kernel.py:14 `{LINES[13]}`'
+        report = {'verdict': 'incomplete', 'findings': [EQUAL_WRITES], 'summary': 'racecheck INCOMPLETE'}
+        code, printed, lines = self.run_main('racecheck', {'racecheck': report})
+        self.assertEqual((code, printed['status'], printed['failure_kind']), (1, 'no verdict', 'checker_unsupported'))
+        self.assertEqual(printed['next_step'], f'Two unordered writes to one address stored equal values in the check on zeros: {where}. '
+                                               'The check could not show that the values are always equal, so it gives no verdict.')
+        self.assertTrue(printed['reason'].startswith('no verdict: Two unordered writes'))
+        self.assertNotIn('analysis is incomplete', json.dumps(printed))
+        with self.tool() as tool:
+            made = tool.without_verdict({'verdict': 'clean', 'findings': []}, [{'message': 'the two writes store the same value'}], '', '')
+        self.assertEqual(made['findings'][0]['message'], 'the two writes store the same value on zeros')
+
     def test_the_gate_passes_only_the_check_that_ran_to_its_end(self):
         with self.tool() as tool:
             for verdict, status, kind in (('error', 'failed', 'checker_execution'), ('review', 'passed', None)):

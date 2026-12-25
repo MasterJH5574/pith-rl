@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -85,7 +86,7 @@ class SameValueWriteTests(unittest.TestCase):
         self.assertEqual((result['status'], result['failure_kind']), ('unsupported', 'checker_unsupported'), result)
         report, finding = result['report'], result['report']['findings'][0]
         self.assertEqual((report['verdict'], finding['status'], finding['kind']), ('incomplete', 'incomplete', 'data_race'))
-        self.assertIn('store the same value', finding['message'])
+        self.assertIn('store the same value on zeros', finding['message'])
         self.assertTrue(report['summary'].startswith(
             f"racecheck INCOMPLETE ({len(report['findings'])} findings, native execution)"), report['summary'])
 
@@ -156,11 +157,35 @@ class SameValueWriteTests(unittest.TestCase):
 
     def test_without_telling_data_the_writes_get_no_verdict(self):
         params = FLOATS['PARAMS'] + ', LEN: txl.Tensor((1,), "int32")'
-        self.assert_open(self.check(source(PARAMS=params)))
+        result = self.check(source(PARAMS=params))
+        self.assert_open(result)
+        self.assertIn('With random values in X, OUT; LEN: zeros the check did not show', result['report']['inputs'])
+        # The buffers that have data may still prove that the values differ.
+        self.assert_refused(self.check(source(PARAMS=params, SOURCE='X.ptr_to([tid])')), 'store different values')
         with mock.patch.object(harness_check, 'data_inputs', return_value=({}, None)):
             result = self.check(source())
         self.assert_open(result)
         self.assertIn(harness_check.NO_TELLING_DATA, result['report']['inputs'])
+
+    def test_a_check_that_stops_on_zeros_still_finds_a_race_on_data(self):
+        # Both runs stop at the copy, which is never committed, and that proves no defect.
+        copy = ('txl.ptx["cp.async.ca.shared.global"](shared.ptr_to([tid]), X.ptr_to([tid]), txl.uint32(4), txl.uint32(4))')
+        behind_a_branch = ('other = txl.local_scalar("float32")\n'
+                           '    txl.ptx.ld.global_.f32(other, X.ptr_to([tid]))\n'
+                           '    with txl.if_(word != txl.float32(0)), txl.then_():\n'
+                           '        txl.ptx.st.global_.f32(OUT.ptr_to([1]), other)\n    ')
+        for name, text in {
+                'a branch on data': source(BLOCK='4', VALUE='txl.float32(0)', LAST=behind_a_branch + copy),
+                'equal writes, no data steers': source(BLOCK='4', SOURCE='X.ptr_to([tid])', LAST=copy)}.items():
+            with self.subTest(name), mock.patch.object(harness_check, 'BEGAN', time.monotonic()):
+                with mock.patch.object(harness_check, 'in_time', return_value=(None, 'late')):
+                    result = self.check(text)
+                self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_execution'), result)
+                self.assertIn('was stopped at its time limit', result['report']['inputs'])
+                result = self.check(text)
+                self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_findings'), result)
+                self.assertEqual(result['report']['findings'][0]['kind'], 'data_race')
+                self.assertIn('stopped on an error that does not prove a defect', result['report']['inputs'])
 
     def second_run(self, change, text=None):
         """The result when change(report) stands in for the second run's report."""
