@@ -2,19 +2,19 @@
 
 Write `/workspace/kernel.py` exporting
 `video_qkv_projection(A, W, Q_NORM_W, K_NORM_W, COS_SIN, POSITIONS, OUT)` as a
-native Function or TIRx-lite Kernel, including supported native factory
-construction. A is contiguous BF16 [512,5376] (token, channel) and W is BF16
-[6144,5376]: rows 128 h to 128 h + 127 project to head h of Q, for 16 heads, rows
-2048 + 128 h on to head h of K and rows 4096 + 128 h on to head h of V. OUT is
-contiguous BF16 [512,16,3,128] (token, head, Q or K or V, channel). Each head of Q
-and K is divided by its root mean square, with an epsilon of 1e-5 under the root, and
-multiplied by Q_NORM_W or K_NORM_W (BF16 [128]). Then its channels i and 48 + i, for i
-below 48, are rotated by the cosine and the sine in columns i and 48 + i of a row of
-COS_SIN (BF16 [4096,96]); POSITIONS (int32 [512]) names the row of each token.
-Channels 96 to 127 are not rotated, and V is neither normalized nor rotated.
-Your task prompt states the exact semantics and the accepted error.
-Preserve inputs and write every output element. No instruction family or
-originality is required. There is no starter or designated example.
+TIRx-lite Kernel, written directly or returned by a factory function. A is
+contiguous BF16 [512,5376] (token, channel) and W is BF16 [6144,5376]: rows 128 h to
+128 h + 127 project to head h of Q, for 16 heads, rows 2048 + 128 h on to head h of
+K and rows 4096 + 128 h on to head h of V. OUT is contiguous BF16 [512,16,3,128]
+(token, head, Q or K or V, channel). Each head of Q and K is divided by its root
+mean square, with an epsilon of 1e-5 under the root, and multiplied by Q_NORM_W or
+K_NORM_W (BF16 [128]). Then its channels i and 48 + i, for i below 48, are rotated
+by the cosine and the sine in columns i and 48 + i of a row of COS_SIN (BF16
+[4096,96]); POSITIONS (int32 [512]) names the row of each token. Channels 96 to 127
+are not rotated, and V is neither normalized nor rotated. Your task prompt states
+the exact semantics and the accepted error. Preserve inputs and write every output
+element. No instruction family or originality is required. There is no starter or
+designated example.
 
 ## Knowledge base
 
@@ -101,10 +101,8 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`,
 `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
 `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and
 coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names
-`Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The source is at most 100 KB. Native factory submissions use the separate
-ABI below.
+`gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native
+factory submissions use the separate ABI below.
 
 
 ## Submission ABI
@@ -145,10 +143,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 
