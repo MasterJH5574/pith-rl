@@ -472,6 +472,54 @@ class MessageTests(HarnessTool):
                          'K_NEW must be bfloat16 of shape [8192, 8, 128] or [8388608]; this kernel declares bfloat16 of shape '
                          '[8192, 1024]')
 
+    def test_a_compilers_output_is_shown_by_its_errors_and_saved_whole(self):
+        warnings = ''.join(f'k.cu({i}): warning #177-D: function "h{i}" was declared but never referenced\n  int h{i};\n  ^\n\n'
+                           for i in range(300))
+        error, count = 'k.cu(9): error: identifier "v" is undefined\n  f(v);\n    ^\n\n', '1 error detected in the compilation of "k.cu".'
+        said, output = error + count, f'{warnings}{error}{warnings}{count}\n'
+        nvcc = '#include <cuda/barrier>\n' * 300 + '\nCompilation error:\n' + output
+
+        def refuse(func):
+            raise tool.TVMCompileError(nvcc)
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            workspace, whole = Path(directory), nvcc[:4000]
+            (workspace / 'kernel.py').write_text(GOOD)
+            self.assertNotIn('error: ', whole)
+            for mode in ('dump', 'probe'):
+                for dump, error in ((refuse, 'Compilation error:\n' + said), (
+                        lambda func: {'ok': False, 'errors': [said], 'compiler_output': [output]}, None)):
+                    tool.dump_report, out = dump, io.StringIO()
+                    self.assertEqual(tool.main([mode, str(workspace / 'kernel.py')], workspace, out), 1)
+                    printed, saved = json.loads(out.getvalue()), json.loads((workspace / f'{mode}-report.json').read_text())
+                    self.assertNotIn('compiler_output', out.getvalue())
+                    self.assertNotIn('never referenced', out.getvalue())
+                    if mode == 'probe':
+                        printed, saved = (one['report']['steps']['dump'] for one in (printed, saved))
+                    if error:
+                        self.assertEqual((printed['error'], saved['error'], saved['failure_kind']), (error, error, 'compile_error'))
+                        self.assertIn('k.cu(9): error: identifier "v" is undefined f(v);', printed['reason'])
+                        self.assertEqual(saved['compiler_output'], whole)
+                        self.assertIn('never referenced', saved['traceback'])
+                    else:
+                        self.assertEqual(printed['report']['errors'], [said])
+                        self.assertIn('never referenced', saved['report']['compiler_output'][0])
+            # The cause that explain found stays before the errors, and in compiler_output NVRTC's errors come first.
+            nvrtc = 'NVRTC compilation failed:\n' + output
+            result = tool.failure({'tool': 'dump'}, 'compile_error', tool.TVMCompileError(nvrtc), 'line 2: why\n' + nvrtc)
+            self.assertEqual(result['error'], 'line 2: why\nNVRTC compilation failed:\n' + said)
+            self.assertEqual(result['compiler_output'], ('line 2: why\n' + tool.nvrtc_errors_first(nvrtc))[:4000])
+
+    def test_the_dumps_own_compile_is_shown_by_its_errors(self):
+        said = 'nvcc -ptx failed (arch=sm_100a):\nk.cu(9): error: x\n  f(v);'
+        text = said + '\nk.cu(1): warning #1-D: w\n'
+        module = types.ModuleType('tirx_harness.dump_kernel')
+        with self.tool() as tool, mock.patch.dict(sys.modules, {module.__name__: module}), mock.patch.object(Path, 'write_text'):
+            tool.compile_kernel = lambda func: None
+            for errors, shown in (([text, 'other'], [said, 'other']), (['other'], ['other']), ([], [])):
+                module.dump_module = lambda *args, **kwargs: types.SimpleNamespace(ok=False, errors=errors, cuda='c', ptx=None)
+                report = tool.dump_report(None)
+                self.assertEqual((report['errors'], report.get('compiler_output')), (shown, errors if errors != shown else None))
+
     def test_a_failed_dump_leaves_no_files_of_an_earlier_source(self):
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
             workspace, files = Path(directory), ('kernel.cuda', 'kernel.ptx')

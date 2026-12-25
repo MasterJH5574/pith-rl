@@ -823,6 +823,7 @@ class RunKernelCheckTest(unittest.TestCase):
                             self.kernel.main([str(Path(directory) / 'none.py'), '--cpu', '--set', 'X=('], stdout=io.StringIO())
                             self.assertEqual((output.exists(), previous.read_bytes()), (False, earlier))
 
+    @mock.patch.object(sys, 'path', [str(BASE), *sys.path])  # endless_iteration.py, which each place of run_kernel.py has
     def test_a_long_compile_error_keeps_its_reason(self):
         text = self.kernel.compile_text
         ir = '\n'.join(f'v_{i} = T.decl_tensor()' for i in range(2000))
@@ -834,8 +835,10 @@ class RunKernelCheckTest(unittest.TestCase):
         warnings = '\n'.join(f'k.cu({i}): warning #177-D: unused' for i in range(200))
         log = f'NVRTC compilation failed:\n{warnings}\nk.cu(9): error: identifier "v" is undefined\n{warnings}\n\0\n'
         shown = text(log)
-        self.assertEqual(shown.splitlines()[:2], ['NVRTC compilation failed:', 'k.cu(9): error: identifier "v" is undefined'])
-        self.assertNotIn('\0', shown)
+        self.assertEqual(shown, 'NVRTC compilation failed:\nk.cu(9): error: identifier "v" is undefined')
+        self.assertEqual(text('int x;\n' * 9000 + '\n' + log.replace('NVRTC compilation failed:', 'Compilation error:')),
+                         'Compilation error:\nk.cu(9): error: identifier "v" is undefined')
+        self.assertIn('warning #177-D: unused', text(log.replace('error:', 'warning:')))
         self.assertEqual(text('short: error: x'), 'short: error: x')
         import io
         for stage in ([], ['--stage', 'run']):  # the run's load can be where NVRTC compiles

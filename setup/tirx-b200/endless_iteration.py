@@ -6,12 +6,14 @@ and a plain import of the kernel ran to their time limit (run 5486805.1457, epis
 iteration itself ends, with the text that harness_check.py gives (said).
 
 run_kernel.py and harness_check.py's load, which the CPU gate shares, call install(). In an episode's sandbox this file is
-also seeded as sitecustomize.py (run_tool.py), so every Python a command starts has it. The build of a candidate never loads
-it. Only an iteration ends: an index that the source writes (`x[70000]`) is never refused, nor is an iteration that something
-else stops before last_item.
+also seeded as sitecustomize.py (run_tool.py), so every Python a command starts has it. The build of a candidate never
+installs it. Only an iteration ends: an index that the source writes (`x[70000]`) is never refused, nor is an iteration that
+something else stops before last_item.
 
 Also here, because run_kernel.py on the GPU machine has this file and not harness_check.py: how large the expressions of a
 kernel are, the other reason why a load does not end (checked_expression). It only says so; harness_check.py refuses.
+And what a compiler's output says about errors (compiler_errors), for these two and for task_worker.py, which gets this
+file with the judge's common files.
 """
 import os
 import sys
@@ -279,6 +281,57 @@ def checked_expression(frame):
         return (size, getattr(found[0], 'loc', None)) if size is not None and size > EXPRESSION_SHOWN else None
     except Exception:
         return None
+
+
+# TVM gives a compiler's refusal as one text: a line that names the compiler's failure, then the compiler's output (for nvcc
+# the whole generated source comes before that line). The errors are a few lines of it, among hundreds about warnings: the
+# cuts of run_kernel.py, the dump check and evaluate each lost them (nvfp4 5514192.177, episode 3).
+COMPILER_FAILED = r'^(?:NVRTC compilation failed|Compilation error|nvcc -\w+ failed\b.*):[ \t\r]*$'
+# The first line of a diagnostic of nvcc, NVRTC, ptxas, nvlink or the host compiler: a place or a program, the severity,
+# perhaps a number, a colon. The other lines of a diagnostic (its source line, its candidates) are indented.
+DIAGNOSTIC = r'(?:\S.*?\s)??(?:(?P<error>error|fatal)|(?P<note>note)|warning|remark|info)(?:\s+#?[\w-]+)?\s*:'
+ERRORS_CUT = '\n... [{count} characters left out] ...\n'
+
+
+def compiler_errors(text, keep):
+    """What a compiler's output says about errors, in its own lines and at most keep characters: each error with its place,
+    message, source line and notes, and the lines that belong to no diagnostic (the number of errors). Of several errors, or
+    of one that is too long, the lines that are not indented come first, so that a cut leaves out source lines before it
+    leaves out errors. None for any other text, and for an output without an error."""
+    import re
+    head = re.search(COMPILER_FAILED, text, re.MULTILINE)
+    if head is None:
+        return None
+    # ahead: lines that introduce the next diagnostic ("In file included from a.h:3,") and go where it goes; last: where
+    # the last diagnostic went, and its notes go.
+    kept, dropped, ahead, found = [], [], [], 0
+    last = block = dropped
+    for line in text[head.end():].replace('\0', '').split('\n'):
+        if line[:1].strip():
+            start = re.match(DIAGNOSTIC, line, re.IGNORECASE)
+            if start and not start['note']:
+                last = kept if start['error'] else dropped
+                found += last is kept
+            introduces = not start and last is dropped and line.rstrip()[-1] in ',:'
+            block = ahead if introduces else last if start else kept
+            if not introduces:
+                block += ahead
+                ahead.clear()
+        block.append(line)
+    if not found:
+        return None
+    details = re.sub(r'\n\s*\n', '\n\n', '\n'.join([*kept, *ahead])).strip('\n').rstrip()
+    first = '\n'.join([head[0].rstrip(), *(line.rstrip() for line in kept + ahead if line[:1].strip())])
+    said = f'{head[0].rstrip()}\n{details}'
+    if len(said) <= keep and (found == 1 or said == first):
+        return said
+    said = first if details == first.split('\n', 1)[1] else f'{first}\n\n{details}'
+    if len(said) <= keep:
+        return said
+    cut = len(ERRORS_CUT.format(count=len(said)))
+    end = '' if len(first) + cut <= keep else first.rsplit('\n', 1)[1][-200:]  # the number of errors
+    room = keep - len(end) - cut
+    return said[:room] + ERRORS_CUT.format(count=len(said) - room - len(end)) + end
 
 
 def source_loader():
