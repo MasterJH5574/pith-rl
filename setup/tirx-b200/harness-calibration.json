@@ -497,7 +497,7 @@
       "requests": 9,
       "worker": "rope_kv_append_worker.py",
       "worker_sha256": "78110eb66586c94140d9a709f0c19d9d1658c32a6d045a8f40be01296d46e264",
-      "reference_sha256": "0d35cf45ece88f9a21fec88b274bce5dc96cae21429eef712edb1ecd9cf5f51a",
+      "reference_sha256": "62b7d47383f81a4668ff98feb34830e7a7b856606113d6d757fb7f0fcbde867f",
       "timing_backends": [
         "cupti",
         "cupti",

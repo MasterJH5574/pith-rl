@@ -72,7 +72,7 @@ EARLIER = {
     'gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1': '1122d619',
     'mla_decode_bf16_b200_16_128_512_64_p64_v1': ('714ca61e', 'fbcde046'),
     'top_k_top_p_fp32_b200_64_32000_v1': 'c364462b',
-    'rope_kv_append_bf16_b200_32_8192_8_128_p64_v1': ('7ba894df', 'b1cba043'),
+    'rope_kv_append_bf16_b200_32_8192_8_128_p64_v1': ('7ba894df', 'b1cba043', '0d35cf45'),
 }
 # Shown at their calibration time: the CPUs of the judge's host were saturated during most of their recorded requests,
 # which slows PyTorch on these tasks, while the calibration ran on an unloaded host.
