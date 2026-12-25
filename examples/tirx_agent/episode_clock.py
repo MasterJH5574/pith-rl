@@ -24,7 +24,8 @@ config's "episode_clock": "model" it does not count:
 - cpu_gate_overrun  a CPU gate that overran its budget and was run again with more resources
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
-                 overrun did before.
+                 overrun did before. With the RL config's "one_cpu_gate_run", the one run's time beyond
+                 the budget.
 - cpu_gate_crash_retry  the repeat of a CPU gate whose checker crashed: its run and its waits, less those
                  already left out.
 

@@ -1749,6 +1749,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             event = result.metadata['tirx_events'][0]
             self.assertEqual(event['observation']['note'], note)
             self.assertEqual(event['command_cpu'], {'cpu_seconds': 220.4, 'time_limit_seconds': 220})
+            self.assertLess(event['command_seconds'], 60)
         # A kill with little CPU time, or another exit, keeps the bare result.
         for exit_code, cpu, messages in ((137, 30., 'v10'), (137, 30., 'v11'), (1, 220.4, 'v11')):
             result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(exit_code, cpu),

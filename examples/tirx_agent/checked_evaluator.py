@@ -89,6 +89,10 @@ CHECKER_CRASH_EXITS = frozenset({134, 139})
 # Of 133 such restarts 109 finished, 104 of them within 30 min; of the 38 whose kernel then passed the GPU
 # tests one took longer, at 3% of its reference's speed (2026-12-22).
 ESCALATION_CPUS = 8
+# "one_cpu_gate_run" (generate.py; off by default, an experiment) gives every gate the retry's resources from the
+# start, so a check over the budget goes on instead of starting again. The model's clock is charged as before.
+# "long_check_from_probe" (generate.py; off by default) does so only for bytes whose check in a command of the episode
+# already took longer than the budget (long_check).
 
 
 def gate_cpus(runtime):
@@ -248,6 +252,21 @@ def check_passed(item):
                                   and item.get('failure_kind') is None and item.get('status') == 'passed')
 
 
+def long_check(events, sha256, budget=None):
+    """Whether a CPU check of these bytes, in a command of the episode, probably took longer than the gate's budget.
+
+    A guess from the command: the controller's wall time of the whole command (core.py's command_seconds), its text, which
+    names the check, and the digest of kernel.py after it. The controller has no record of the check itself, which runs in
+    the model's sandbox. So a command that checks another file, runs two checks, waits for something else or changes
+    kernel.py afterwards can flag a short kernel, and a check started from a script flags none. The guess only picks
+    the gate's CPUs and time limit, never a check or a verdict."""
+    budget = CPU_GATE_SECONDS if budget is None else budget
+    calls = (call for event in events or () for call in (event, *event.get('parallel_calls', ())))
+    return any(call.get('artifact_sha256') == sha256 and (call.get('command_seconds') or 0) > budget
+               and 'harness_check.py' in str((call.get('action') or {}).get('arguments', {}).get('command'))
+               for call in calls)
+
+
 def needs_large_compile(checks):
     """Whether the CPU checks found loops the compiler unrolls, so the build and measure get the larger budget."""
     return any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
@@ -257,12 +276,14 @@ def needs_large_compile(checks):
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True,
-                 time_baseline=False, quick_exit=False, parallel_check=False):
+                 time_baseline=False, quick_exit=False, parallel_check=False, one_gate_run=False, known_long=None):
         self.directory = directory
+        self.one_gate_run = one_gate_run
+        self.known_long = known_long or (lambda sha256: False)  # whether these bytes' checks overrun the budget
         self.image = image
         self.count = 0
         self.cpu_cache = {}
-        self.cpu_gate_times = {}  # sha256 -> the cpu_gate_time of the gate run that cleared those bytes
+        self.cpu_gate_times = {}  # sha256 -> the _gate_time of the gate run that cleared those bytes
         # The episode sandbox's load_check(source) (EnrootEnvironment), set once that sandbox is open; None: the gate only.
         self.load_check = None
         self.gate_runs = []  # the CPU gate runs since the last report (cpu_gate_runs)
@@ -322,7 +343,8 @@ class CheckedEvaluator:
             report = {**cpu, 'gpu_unchecked_pass': gpu}
         else:
             report = {**gpu, 'sha256': cpu.get('sha256'), 'cpu_gate_unfinished': cpu,
-                      **{k: cpu[k] for k in ('cpu_gate_time', 'unclassified_finding_kinds') if k in cpu}}
+                      **{k: cpu[k] for k in ('cpu_gate_time', 'cpu_gate_one_run', 'unclassified_finding_kinds')
+                         if k in cpu}}
         (self.directory / f'preflight-{self.count:03d}').with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
@@ -360,9 +382,17 @@ class CheckedEvaluator:
             report = {**copy.deepcopy(report), 'cpu_checks_reused_from': original}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(source, stem)
+        # The retry's resources from the start, and the option that gave them. They change no check and no verdict, only
+        # how long a check may take.
+        one_run = ('one_cpu_gate_run' if self.one_gate_run else
+                   'long_check_from_probe' if self.known_long(source_hash) else None)
+        result = await self._load_failure(source, source_hash, stem) or await self._run_cpu_gate(
+            source, stem, escalated=bool(one_run), one_run=one_run)
         run, escalation = stem, None  # run: the files of the gate run whose result is used
-        if result.returncode == 124:
+        if one_run:
+            episode_clock.exclude('cpu_gate_overrun',
+                                  (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
+        elif result.returncode == 124:
             # The bytes exceed the budget: run the same checks again with the resources an
             # overrun needs (ESCALATION_CPUS, ESCALATION_SECONDS). The model's clock is charged what an
             # overrun cost it before, the budget at most: the first attempt leaves it, and so does
@@ -384,20 +414,22 @@ class CheckedEvaluator:
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': 124, 'sha256': source_hash, 'budget_seconds': ESCALATION_SECONDS,
-                      'cpu_check_timeouts': [escalation['first_attempt'],
+                      'cpu_check_timeouts': [*([escalation['first_attempt']] if escalation else []),
                                              {'attempt': run.name, 'exit_code': 124, **_killed(result)}],
-                      'cpu_gate_escalated': escalation, **self._gate_time(result), **_stopped_checks(result),
+                      **({'cpu_gate_escalated': escalation} if escalation else {}),
+                      **self._gate_time(result), **_stopped_checks(result),
                       'error': f'CPU safety analysis exceeded its {ESCALATION_SECONDS} s limit '
                                'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
         if (result.returncode and _out_of_memory(result)) or _checker_crash(result) == 'checker_out_of_memory' or (
-                escalation and _checker_crash(result) and getattr(result, 'oom_kills', None)):
+                (escalation or (one_run and (getattr(result, 'gate_seconds', None) or 0) > self.cpu_gate_seconds))
+                and _checker_crash(result) and getattr(result, 'oom_kills', None)):
             # The gate, or a check inside it (e.g. rustc building the generated program of a long unrolled
             # kernel), ran out of the sandbox's memory. That is the checker's limit, not a verdict on the
-            # kernel: the candidate has no CPU-check result. A crash of the escalated run with an OOM kill in
-            # its sandbox counts too, so that no second long run follows.
+            # kernel: the candidate has no CPU-check result. A crash of the escalated run, or of a one_run beyond the
+            # budget, with an OOM kill in its sandbox counts too, so that no second long run follows.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': result.returncode, 'sha256': source_hash, 'memory_limit': CPU_GATE_MEMORY,
@@ -416,7 +448,7 @@ class CheckedEvaluator:
                      **self._gate_time(result)}
             with episode_clock.excluded('cpu_gate_crash_retry'):
                 result = await self._run_cpu_gate(source, run.with_name(run.name + '-retry1'),
-                                                  escalated=escalation is not None)
+                                                  escalated=bool(one_run) or escalation is not None, one_run=one_run)
             second = _checker_crash(result)
             if result.returncode == 124:
                 return self._ungraded_retry(stem, source_hash, result, crash, 'timed_out')
@@ -542,16 +574,20 @@ class CheckedEvaluator:
 
     def _gate_time(self, run):
         """{'cpu_gate_time': {seconds, limit_seconds}} of a gate run (its result or overflow): the
-        wall-clock seconds it measured and the gate's time limit; {} when it measured none."""
+        wall-clock seconds it measured and the gate's time limit; left out when it measured none. Also cpu_gate_one_run,
+        the option that gave the run the retry's resources from the start, when one did: for the run reports only."""
+        option = getattr(run, 'one_run', None)
+        said = {'cpu_gate_one_run': option} if option else {}
         seconds = getattr(run, 'gate_seconds', None)
         if seconds is None:
-            return {}
+            return said
         limit = getattr(run, 'limit_seconds', None) or self.cpu_gate_seconds
-        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit}}
+        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit}, **said}
 
-    async def _run_cpu_gate(self, source, stem, escalated=False):
+    async def _run_cpu_gate(self, source, stem, escalated=False, one_run=None):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124. An escalated
-        run has ESCALATION_SECONDS instead of the budget and at least ESCALATION_CPUS (_gate_cpus)."""
+        run has ESCALATION_SECONDS instead of the budget and at least ESCALATION_CPUS (_gate_cpus). one_run: the option
+        that escalated it from the start, for the report (_gate_time)."""
         seconds = ESCALATION_SECONDS if escalated else self.cpu_gate_seconds
         cpus = self._gate_cpus(escalated)
         runtime = self.execution_runtime
@@ -634,9 +670,9 @@ class CheckedEvaluator:
             self.gate_runs.append({'attempt': stem.name, **{k: durations[k] for k in (
                 'slurm_step_wait', 'failed_start', 'checks', 'total') if k in durations}})
         if overflow is not None:
-            overflow.gate_seconds, overflow.limit_seconds = elapsed, seconds
+            overflow.gate_seconds, overflow.limit_seconds, overflow.one_run = elapsed, seconds, one_run
             raise overflow
-        result.gate_seconds, result.limit_seconds = elapsed, seconds
+        result.gate_seconds, result.limit_seconds, result.one_run = elapsed, seconds, one_run
         stem.with_suffix('.stdout').write_text(result.stdout)
         stem.with_suffix('.stderr').write_text(raw_stderr)
         return result
