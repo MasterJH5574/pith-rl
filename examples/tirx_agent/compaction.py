@@ -239,6 +239,8 @@ REATTACH_RECENT = ('Restored by the controller after this compaction (not a tool
                    'the workspace, read from the sandbox now.')
 REATTACH_RECENT_CHECK = REATTACH_RECENT[:-1] + ', and the latest check result of this episode.'
 REATTACH_FILE = '--- {path} ({what}) ---'
+REATTACH_CHECK_ONLY = ('Restored by the controller after this compaction (not a tool result, not a turn): the latest '
+                       'check result of this episode.')
 REATTACH_DRAFT = 'the last file you changed or checked that defines {entry}; '
 REATTACH_NOT_START = 'the last file you changed or checked that defines {entry} and differs from the start kernel; '
 REATTACH_SAME = 'identical to {path}; '
@@ -283,7 +285,8 @@ KEPT_CUT_NOTICE = ('Your last turn before this compaction reached the {cap}-toke
 # Runs as /usr/bin/python3 -I -c WORKSPACE_SCRIPT PAYLOAD in the sandbox and prints one JSON value.
 # Without a path: [[path, seconds since its last change, whether it contains the entry's name], ...] of
 # the Python files under the root, last changed first, without the read-only start kernel, hidden
-# folders (.tirx has the tools) and the cargo registry. The change time is st_ctime: unlike st_mtime
+# folders (.tirx has the tools), the cargo registry and names that are no printable text. Of more than
+# 50 files those that contain the name stay, so that a copied library cannot hide a kernel. The change time is st_ctime: unlike st_mtime
 # it also moves with mv and cp -p. With a path: base64 of zlib of [line count, [[number, text], ...]],
 # the middle lines left out when the reply would pass max_bytes.
 WORKSPACE_SCRIPT = r'''
@@ -318,9 +321,11 @@ for folder, folders, names in os.walk(request["root"]):
                 found.append([path, info.st_ctime, bool(request["entry"]) and request["entry"].encode() in read(path)])
         except OSError:
             pass
-found.sort(key=lambda f: -f[1])
+found = [f for f in found if len(f[0]) < 200 and f[0].isprintable()]
+found.sort(key=lambda f: (not f[2], -f[1]))
+found = sorted(found[:50], key=lambda f: -f[1])
 now = time.time()
-print(json.dumps([[path, now - at, named] for path, at, named in found if len(path) < 200][:50]))
+print(json.dumps([[path, now - at, named] for path, at, named in found]))
 '''
 # The arguments of a check command, to the end of its command; its first .py word is the file.
 CHECK_COMMAND = re.compile(r'(?:harness_check|run_kernel)\.py\b((?:\\\n|[^\n;|&])*)')
@@ -1018,6 +1023,8 @@ def reattach_block(mode, material, cap, tokenizer):
             used += count(block) + 2
     if not parts and not check:
         return None
+    if mode == 'recent' and not parts:
+        header = REATTACH_CHECK_ONLY
     return '\n\n'.join([header] + parts + check)
 
 
@@ -1364,8 +1371,8 @@ class Checkpoint:
             shown.append(start[1])
         draft = None
         for _, path, named in recent:
-            if named and workspace.entry:
-                read = (len(own), own) if path == KERNEL and own is not None else await workspace.read(path)
+            if named and workspace.entry and (path != KERNEL or own is not None):
+                read = (len(own), own) if path == KERNEL else await workspace.read(path)
                 if read and read[1] not in shown and defines_kernel('\n'.join(text for _, text in read[1]), workspace.entry):
                     draft = path
                     break

@@ -3512,6 +3512,23 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ages, sorted(ages))
         self.assertTrue(0 <= ages[0] < 30)
 
+    def test_a_copied_library_or_an_odd_name_does_not_hide_the_draft(self):
+        import tempfile
+        from pathlib import Path
+        from .compaction import workspace_command, workspace_reply
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / 'draft.py').write_text('def gemm(): pass\n')
+            time.sleep(0.05)
+            (root / 'lib').mkdir()
+            for n in range(60):
+                (root / f'lib/m{n}.py').write_text('x = 1\n')
+            for name in (b'bad\xff.py', b'new\nline.py', b'two words.py'):
+                Path(os.fsdecode(os.fsencode(root) + b'/' + name)).write_text('gemm\n')
+            listed = workspace_reply(self.sandbox_run(workspace_command(entry='gemm'), root))
+        self.assertEqual(len(listed), 50)
+        self.assertEqual([path for path, _, named in listed if named], ['/workspace/two words.py', '/workspace/draft.py'])
+
     def test_the_sandbox_script_prints_a_file(self):
         import random
         import tempfile
@@ -3604,6 +3621,9 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(shown(await self.material(copies, checks + extra, start)), [
                 ('/workspace/v/k3.py', differs), ('/workspace/kernel.py', 'current content, 1 lines'),
                 ('/workspace/debug.py', other), ('/workspace/k2.py', other)])
+        # A kernel.py that the controller could not read is not the draft, and does not end the search.
+        unread = {**files, '/workspace/kernel.py': (70, 'def gemm(): 7\n')}
+        self.assertEqual(shown(await self.material(unread, checks))[0], ('/workspace/v/k3.py', draft))
         # No kernel.py, no draft, and at most REATTACH_FILES files.
         files = {f'/workspace/t{n}.py': (n, f'x = {n}\n') for n in range(1, 9)}
         self.assertEqual([path for path, _ in shown(await self.material(files, [(0, 'ls')]))],
@@ -3623,7 +3643,7 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(text.endswith('kernel line 400\n\nLatest check result (turn 3, evaluate):\n{"status": "failed"}'))
 
     def test_recent_block_puts_the_draft_first_and_others_whole_or_not_at_all(self):
-        from .compaction import REATTACH_RECENT, _numbered, reattach_block
+        from .compaction import REATTACH_CHECK_ONLY, REATTACH_RECENT, _numbered, reattach_block
         file = lambda name, n, whole: (f'/workspace/{name}', f'current content, {n} lines', n,  # noqa: E731
                                        _numbered(f'{name} line\n' * n), whole)
         material = {'files': [file('draft', 100, False), file('kernel.py', 100, False), file('large', 100, True),
@@ -3648,6 +3668,7 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
             draft, kernel = text[text.index('--- /workspace/draft'):].split('--- /workspace/kernel')
             self.assertGreater(len(kernel if lines == 100 else draft), least)
         self.assertIsNone(reattach_block('recent', {'files': [], 'record': True}, 6000, self.tokenizer))
+        self.assertEqual(reattach_block('recent', {'files': [], 'check': 'C'}, 6000, self.tokenizer), REATTACH_CHECK_ONLY + '\n\nC')
 
     async def episode(self, actions, checkpoint, files, **kwargs):
         """An episode whose sandbox's workspace holds `files` ({name: text}); the workspace script runs
@@ -3736,6 +3757,22 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(compaction['reattach']['files'], [f'/workspace/{n}.py' for n in ('k2', 'kernel', 'debug')])
         # The resumed window, restored files included, still leaves room for a whole turn.
         self.assertLess(compaction['resume_tokens'], checkpoint.trigger(9000))
+
+    async def test_a_second_compaction_lists_only_files_changed_since_the_first(self):
+        written = []
+
+        def script(n):
+            if len(self.summaries) == 1 and not written:
+                written.append(n)
+                return tool_call('run_command', command="cat > /workspace/late.py <<'EOF'\nimport kernel\nEOF")
+            return self.script(n)
+        checkpoint = Checkpoint(turn_tokens=1500, max_compactions=2, tail_bound=True, retry=True, reattach='recent')
+        with mock.patch('examples.tirx_agent.core.kernel_entry', return_value='gemm'):
+            result = await self.episode(script, checkpoint, self.FILES, max_turns=40)
+        first, second = [[path.removeprefix('/workspace/') for path in c['reattach']['files']]
+                         for c in result.metadata['tirx_compactions'][:2]]
+        self.assertEqual(first, ['k2.py', 'kernel.py', 'debug.py'])
+        self.assertEqual(second, ['k2.py', 'kernel.py', 'late.py'])
 
     async def test_kernel_restores_kernel_and_the_latest_check(self):
         checkpoint = Checkpoint(turn_tokens=1500, max_compactions=1, tail_bound=True, retry=True, reattach='kernel')
