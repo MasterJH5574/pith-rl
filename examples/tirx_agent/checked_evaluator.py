@@ -309,7 +309,8 @@ class CheckedEvaluator:
         except CheckerOutputOverflow as overflow:
             report = self._overflow_report(source, overflow)
         except UnseededGateSandbox as error:
-            # Twice (_run_cpu_gate). Not in CPU_UNFINISHED: nothing was learned about the kernel, so it does not go on to the GPU.
+            # Twice (_run_cpu_gate), and no check of this kernel ran before (_check keeps the result of one that did).
+            # Not in CPU_UNFINISHED: nothing was learned about the kernel, so it does not go on to the GPU.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_sandbox', 'stage': 'cpu_analysis',
                       'sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -393,7 +394,10 @@ class CheckedEvaluator:
             escalation = {'first_attempt': first, 'cpus': self._gate_cpus(escalated=True),
                           'limit_seconds': ESCALATION_SECONDS,
                           'attempt': run.name}
-            result = await self._run_cpu_gate(source, run, escalated=True)
+            try:
+                result = await self._run_cpu_gate(source, run, escalated=True)
+            except UnseededGateSandbox as error:
+                return self._unseeded_escalation(stem, source_hash, result, first, error)
             episode_clock.exclude('cpu_gate_overrun',
                                   (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
         if result.returncode == 124:
@@ -434,9 +438,12 @@ class CheckedEvaluator:
             # ends at its time limit leaves the first run's cause too.
             crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **_oom_kills(result),
                      **self._gate_time(result)}
-            with episode_clock.excluded('cpu_gate_crash_retry'):
-                result = await self._run_cpu_gate(source, run.with_name(run.name + '-retry1'),
-                                                  escalated=escalation is not None)
+            try:
+                with episode_clock.excluded('cpu_gate_crash_retry'):
+                    result = await self._run_cpu_gate(source, run.with_name(run.name + '-retry1'),
+                                                      escalated=escalation is not None)
+            except UnseededGateSandbox as error:
+                return self._ungraded_retry(stem, source_hash, result, crash, 'not_started', str(error))
             second = _checker_crash(result)
             if result.returncode == 124:
                 return self._ungraded_retry(stem, source_hash, result, crash, 'timed_out')
@@ -534,19 +541,39 @@ class CheckedEvaluator:
             {'call_start': started, 'load_check': True, 'durations': durations}, indent=2))
         return result
 
-    def _ungraded_retry(self, stem, source_hash, result, first, outcome):
+    def _unseeded_escalation(self, stem, source_hash, result, first, error):
+        """The report of a gate run that reached its time limit (result) when neither sandbox for the longer run had the
+        prebuilt simulator cache (UnseededGateSandbox): the first run's own result, not that the checks did not run.
+        It is stored as any overrun is, so the same bytes do not pay that limit again."""
+        report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                  'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis', 'exit_code': 124,
+                  'sha256': source_hash, 'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds,
+                  'cpu_check_timeouts': [first], 'escalation_not_started': str(error),
+                  **self._gate_time(result), **_stopped_checks(result),
+                  'error': 'CPU safety analysis exceeded its time limit on these exact bytes, and no sandbox for the '
+                           f'longer run had a prebuilt simulator cache: {error}'}
+        self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
+        stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+        print(f'UNSEEDED CPU-CHECK SANDBOX (ours; the first run\'s result is kept): {stem.name}: {error}', flush=True)
+        return report
+
+    def _ungraded_retry(self, stem, source_hash, result, first, outcome, error=None):
         """The ungraded report of a gate whose first run crashed (first) and whose repeat gave no verdict
-        either: retry_outcome 'timed_out' (it reached its time limit) or 'out_of_memory'. The candidate keeps
+        either: retry_outcome 'timed_out' (it reached its time limit), 'out_of_memory' or 'not_started' (no sandbox
+        for it had the prebuilt simulator cache: error; result is then the first run's). The candidate keeps
         the first run's cause, never an execution error."""
-        then = {'timed_out': 'reached its time limit', 'out_of_memory': 'ran out of its memory'}[outcome]
+        then = {'timed_out': 'reached its time limit', 'out_of_memory': 'ran out of its memory',
+                'not_started': f'got no sandbox with a prebuilt simulator cache ({error})'}[outcome]
+        started = outcome != 'not_started'
         report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                   'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis', 'exit_code': first['exit_code'],
                   'sha256': source_hash, 'first_attempt': first, 'retry_outcome': outcome,
-                  'retry': {'attempt': first['attempt'] + '-retry1', 'exit_code': result.returncode, 'outcome': outcome,
-                            **_killed(result), **_memory(result), **self._gate_time(result)},
+                  'retry': {'attempt': first['attempt'] + '-retry1', 'outcome': outcome,
+                            **({'exit_code': result.returncode, **_killed(result), **_memory(result),
+                                **self._gate_time(result)} if started else {'error': error})},
                   **({'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds}
                      if outcome == 'timed_out' else {}),
-                  **self._gate_time(result), **_stopped_checks(result, repeat=True),
+                  **self._gate_time(result), **_stopped_checks(result, repeat=started),
                   'error': f'CPU safety analysis crashed on these exact bytes and its repeat {then}; '
                            'GPU numerical evaluation was not run.'}
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))

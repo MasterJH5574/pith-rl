@@ -1078,6 +1078,55 @@ class UnseededSandboxTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(shown['next_step'], 'No verdict was reached. This outcome can differ between evaluations of the same kernel.py.')
             self.assertNotIn('manifest', json.dumps(shown))
 
+    async def after_first(self, first, gpu_report, evaluations=1):
+        """The report of a kernel whose first gate run is `first` and whose larger or repeated run finds no seeded sandbox."""
+        from .checked_evaluator import CheckedEvaluator
+        gates = [killed_gate(clean=True), killed_gate(clean=True)]
+        for gate in gates:
+            gate.ready = {'numsim_prebuilt': {'seeded': False, 'reason': 'manifest hash mismatch'}}
+            gate.request = AsyncMock()
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
+            evaluator.gpu = AsyncMock(side_effect=lambda *_, **__: dict(gpu_report))
+            with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=[first, *gates]) as made, \
+                    patch('sys.stdout', new=io.StringIO()):
+                reports = [await evaluator('source', {}) for _ in range(evaluations)]
+        for gate in gates:
+            gate.request.assert_not_called()
+        self.assertEqual((made.call_count, evaluator.gpu.await_count), (3, evaluations))
+        return reports
+
+    async def test_an_overrun_keeps_its_result_when_the_longer_run_gets_no_seeded_sandbox(self):
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        race = 'tirx-gate-timing racecheck_start 1.0\nKilled'
+        text = 'The CPU safety checks did not finish within their 600 s limit. racecheck did not finish. synccheck was not started.'
+        first, again = await self.after_first(killed_gate(message=race), UnfinishedGateTests.PASS, evaluations=2)
+        self.assertEqual((first['failure_kind'], first['correct'], first['budget_seconds'], failure_credit(first)),
+                         ('cpu_check_budget_exceeded', False, 600, None))
+        self.assertIn('manifest hash mismatch', first['escalation_not_started'])
+        self.assertEqual(again['cpu_checks_reused_from'], 'preflight-001')  # not another 600 s
+        shown = tool_result(first, 1, None, messages='v11', next_steps='v2', cpu_time=True)
+        self.assertEqual((shown['status'], shown['message'].endswith('is not scored. ' + text)), ('not_graded', True))
+        [failed] = await self.after_first(killed_gate(message=race), UnfinishedGateTests.WRONG)
+        self.assertEqual((failed['failure_kind'], failure_credit(failed)), ('correctness', -1.))
+        shown = tool_result(failed, 1, None, messages='v11', next_steps='v2', cpu_time=True)
+        self.assertEqual((shown['details']['cpu_check'], shown['cpu_check_time']), (text, '600 s of 600 s limit'))
+        self.assertNotIn('could not set up', json.dumps(shown))
+
+    async def test_a_crash_keeps_its_result_when_the_repeat_gets_no_seeded_sandbox(self):
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        crash = killed_gate(exit_code=134, checks_seconds=50., message='tirx-gate-timing racecheck_start 1.0\nAborted')
+        [report] = await self.after_first(crash, UnfinishedGateTests.PASS)
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], report['exit_code'], failure_credit(report)),
+                         ('cpu_check_crashed', 'not_started', 134, None))
+        self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['racecheck'], 'not_started': ['synccheck']})
+        self.assertIn('manifest hash mismatch', report['retry']['error'])
+        self.assertTrue(tool_result(report, 1, None, messages='v11')['message'].endswith(
+            'is not scored. The CPU safety checker crashed, and the evaluation system could not set up the sandbox to repeat '
+            'it. racecheck did not finish. synccheck was not started.'))
+
     async def test_a_validation_may_ask_for_cold_sandboxes(self):
         report, requests, _, _, _ = await self.evaluate(False, runtime={'backend': 'enroot', 'numsim_prebuilt': False})
         self.assertEqual((report['correct'], requests), (True, [1]))

@@ -492,6 +492,8 @@ RETRY_OUTCOMES = {
                                         'not finish within its {budget} limit.',
     ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
                                             'ran out of memory.',
+    ('cpu_check_crashed', 'not_started'): 'The CPU safety checker crashed, and the evaluation system could not set up '
+                                          'the sandbox to repeat it.',
 }
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 # In place of NOT_GRADED after the v10/v11 memory messages and the checker_execution message. Under the
@@ -843,7 +845,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds') and MARKER not in report
             and not unchecked):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
-        if gate['limit_seconds'] < ESCALATION_SECONDS:
+        if (gate['limit_seconds'] < ESCALATION_SECONDS
+                and not (report.get('cpu_gate_unfinished') or report).get('escalation_not_started')):
             shown['cpu_check_time'] += CPU_CHECK_RERUN.format(rerun=ESCALATION_SECONDS)
     shown['best'] = None
     if best:
