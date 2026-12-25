@@ -31,6 +31,9 @@ async def main():
     source = (SETUP / 'rl/controls/gemm.py').read_text()
 
     async with EnrootEnvironment(IMAGE, task='gemm', runtime=run, log_dir=OUT / 'model', memory='32g', workspace_size='8g', command_timeout=900) as env:
+        # An episode's first command (generate.py): without it cargo finds no crates, and an episode without the prebuilt simulator has no check.
+        first, = re.findall(r"env\.run\('(mkdir -p /workspace/cargo [^'\n]*)'\)", (REPO / 'examples/tirx_agent/generate.py').read_text())
+        r = await env.run(first); assert not r['exit_code'] and not r['timed_out'], r
         await run_tool.seed(env)
         error = await gpu_run.write_back(env, '/workspace/kernel.py', source.encode(), True); assert error is None, error
         for name, command, wanted in (('dump', 'python /opt/harness_check.py dump kernel.py', r'"status": ?"passed"'), ('synccheck', 'python /opt/harness_check.py synccheck kernel.py', r'"verdict": ?"clean"'),
