@@ -7,6 +7,7 @@ kernel here, next to a harmless twin. The defects behind such a construct were c
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -152,7 +153,12 @@ BEYOND = {
     'the next array, at an index without a known range': (OWN, UNKNOWN),
     # The simulator places arrays in the order they are made: FIRST is before the kernel's pool, `waits` 260 bytes in.
     'a pool after the array': (IN_POOL.replace(FIRST_IN_POOL, 'pass'), PUT.replace('tid', 'tid + 67')),
+    # Guards what held before: the parts of one pool are told apart by their bytes.
     'the next part of one pool': (IN_POOL, PUT.replace('tid', 'tid + 1')),
+    'the next part of one pool, at an address cut to 8 bits': (IN_POOL, PUT.replace(
+        'first.ptr_to([tid])', 'txl.cast(txl.cast(txl.cuda.cvta_generic_to_shared(first.ptr_to([tid])), "uint8"), "uint32")')),
+    'the same bytes of the next CTA': (IN_POOL, 'txl.ptx.st.shared.b16(txl.ptr_byte_offset(waits.data, 1 << 24, '
+                                                'ty=txl.Ptr("uint16", "shared.dyn")), word)'),
 }
 INSIDE = {'its own array': (OWN, PUT), 'its own part of a pool': (IN_POOL, PUT),
           'its own array, through a longer view': (OWN + LONGER, PUT.replace('first', 'longer'))}
@@ -163,6 +169,99 @@ def waits(arrays, store):
     return source if 'first =' in source else source.replace('    pool =', f'    {FIRST}\n    pool =')
 
 
+# A copy through a tensor map of 128-byte rows; the word at STEER, below what the copy brings or behind it, decides whether
+# threads wait. ROWS x WIDE elements in a box, with a SWIZZLE; `first` has SIZE words.
+COPY = """import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((128, 128), "bfloat16"),
+    B: txl.Tensor((128, 128), "bfloat16"),
+    C: txl.Tensor((128, 128), "bfloat16"),
+):
+    a_map = txl.stack_alloca("tensormap", 1)
+    txl.cu_tensor_map_encode_tiled(a_map, "bfloat16", 2, A.data, 128, 128, 256, WIDE, ROWS, 1, 1, 0, SWIZZLE, 2, 0)
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=16, block=64))
+    tid = txl.thread_id()
+    cta = txl.cta_id()
+    first = txl.alloc_tensor((SIZE,), "uint32", scope="shared", align=128)
+    waits = txl.alloc_tensor((96,), "uint32", scope="shared", align=128)
+    mark = txl.alloc_tensor((64,), "uint32", scope="shared", align=128)
+    bar = txl.alloc_tensor((1,), "uint64", scope="shared", align=8)
+    held = txl.local_scalar("uint32")
+    txl.ptx.st.shared.u32(waits.ptr_to([tid]), txl.uint32(0))
+    with txl.if_(tid == 0), txl.then_():
+        txl.ptx.mbarrier.init.shared.b64(bar.ptr_to([0]), txl.uint32(1))
+    txl.ptx.fence.mbarrier_init.release.cluster()
+    txl.cuda.cta_sync()
+    with txl.if_(tid == 0), txl.then_():
+        txl.ptx.mbarrier.arrive.expect_tx.shared.b64(bar.ptr_to([0]), txl.uint32(BYTES))
+        txl.ptx["cp.async.bulk.tensor.2d.shared::cluster.global.MODEmbarrier::complete_tx::bytes"](
+            first.ptr_to([0]), txl.address_of(a_map), 0, ROW, bar.ptr_to([0]))
+    txl.cuda.mbarrier_wait(bar.ptr_to([0]), 0)
+    txl.cuda.cta_sync()
+    txl.ptx.ld.shared.u32(held, STEER)
+    txl.ptx.st.shared.u32(mark.ptr_to([tid]), txl.uint32(1))
+    with txl.if_(held == txl.uint32(0)), txl.then_():
+        txl.cuda.cta_sync()
+    txl.ptx.ld.shared.u32(held, mark.ptr_to([(tid + 1) % 64]))
+    txl.ptx.st.global_.b16(C.ptr_to([cta * 8, tid]), txl.cast(held, "uint16"))
+"""
+
+
+def copy(rows, size, steer, gather=False, wide=64, swizzle=0):
+    values = {'ROWS': rows, 'SIZE': size, 'STEER': steer, 'WIDE': wide, 'SWIZZLE': swizzle,
+              'MODE': 'tile::gather4.' if gather else '', 'ROW,': '0, 1, 2, 3,' if gather else '0,',
+              'BYTES': 2 * wide * (4 if gather else rows)}
+    source = COPY
+    for name, value in values.items():
+        source = source.replace(name, str(value))
+    return source
+
+
+COPIES = {  # {name: (kernel, is it shown)}
+    'a gather, its first row': (copy(1, 128, 'first.ptr_to([0])', gather=True), False),
+    'a gather, its second row': (copy(1, 128, 'first.ptr_to([33])', gather=True), False),
+    'a gather that runs into the next array': (copy(1, 32, 'waits.ptr_to([1])', gather=True), False),
+    'a gather inside its own array': (copy(1, 128, 'waits.ptr_to([1])', gather=True), True),
+    'a box, its second row': (copy(4, 128, 'first.ptr_to([33])'), False),
+    'a box that runs into the next array': (copy(4, 32, 'waits.ptr_to([1])'), False),
+    'a box inside its own array': (copy(4, 128, 'waits.ptr_to([1])'), True),
+    # Rows of 64 bytes are 128 apart under a 128-byte swizzle.
+    'the last row of a swizzled box': (copy(4, 128, 'first.ptr_to([99])', wide=32, swizzle=3), False),
+    'the same words without the swizzle': (copy(4, 128, 'first.ptr_to([99])', wide=32), True),
+}
+# What an instruction may touch at its shared address: (instruction, modifiers, operands, bytes), from the engine's
+# source. matrix: memory_ops.rs, plan_raw_{ldmatrix,stmatrix}_access; bulk: raw_bulk_copy_layout; tensor: tensor_map.rs,
+# tensor_map_geometry, tensor_map_shared_byte_offset, RawTmaG2cTransferPlan::gather4. None: any byte. Tensor memory
+# (tcgen05.ld, .st, .cp) is data as a whole and has no bytes here.
+WIDTHS = [
+    ('ld', {'type': 'u8'}, {}, 1), ('ld', {'type': 'b128', 'sem': 'relaxed'}, {}, 16),
+    ('ld_vec', {'type': 'u32', 'vec': 'v4'}, {}, 16), ('st_vec', {'type': 'b64', 'vec': 'v2'}, {}, 16),
+    ('ld_vec', {'type': 'u32', 'vec': 'v16'}, {}, None), ('st', {'type': 'f16x2'}, {}, None),
+    ('st', {'type': 'f32', 'stride': 'x2'}, {}, None), ('st', {}, {}, None),
+    ('atom', {'type': 'f64'}, {}, 8), ('atom_exch', {'type': 'b128'}, {}, 16), ('red', {'type': 's32'}, {}, 4),
+    *[(name, {'type': 'f32', 'vec': 'v4'}, {}, None) for name in (
+        'ld_vec256', 'st_vec256', 'ldu', 'ldu_vec', 'ld_proxy_readonly', 'atom_half', 'atom_vec_f32', 'atom_vec_half',
+        'atom_f32_noftz', 'atom_vec_f32_noftz', 'red_half', 'red_vec_f32', 'red_vec_half', 'red_f32_noftz',
+        'red_vec_f32_noftz', 'cp_async_bulk_s2c', 'cp_async_bulk_s2g', 'cp_reduce_async_bulk_s2c',
+        'cp_reduce_async_bulk_s2g', 'cp_async_bulk_tensor_s2g', 'cp_reduce_async_bulk_tensor')],
+    ('ldmatrix', {'shape': 'm8n8', 'num': 'x4', 'trans': 'trans', 'type': 'b16'}, {}, 16),
+    ('ldmatrix_m16n16_b8', {'shape': 'm16n16', 'num': 'x2', 'type': 'b8'}, {}, 16),
+    ('ldmatrix_b8fmt', {'shape': 'm8n16', 'num': 'x4', 'dst_fmt': 'b8x16', 'src_fmt': 'b6x16_p32'}, {}, 16),
+    ('stmatrix', {'shape': 'm8n8', 'num': 'x4', 'type': 'b16'}, {}, 16),
+    ('stmatrix_m16n8_b8', {'shape': 'm16n8', 'num': 'x4', 'type': 'b8'}, {}, 16),
+    ('ldmatrix', {'shape': 'm8n32', 'num': 'x4', 'type': 'b16'}, {}, None),
+    ('cp_async_cg', {'src': 'global'}, {'cp_size': ('16',)}, 16), ('cp_async_ca_src_size', {}, {'cp_size': ('8',)}, 8),
+    ('cp_async_bulk_g2s_cta', {'ignore_oob': 'ignore_oob', 'type': 'b128'}, {'size': ('256',)}, 256),
+    ('cp_async_bulk_g2s_cluster', {'multicast': 'multicast::cluster'}, {'size': ('256',)}, 256),
+    ('tcgen05_alloc', {'type': 'b32', 'cta_group': 'cta_group::2'}, {}, 4),
+    ('clusterlaunchcontrol_try_cancel', {'multicast': 'multicast::cluster::all', 'type': 'b128'}, {}, 16),
+    *[(f'cp_async_bulk_tensor_g2s_{to}', {'load_mode': mode, **more}, {'tmap': (1,)}, size)
+      for to, more in (('cta', {}), ('cluster', {}), ('cluster', {'multicast': 'multicast::cluster'}))
+      for mode, size in (('', (512, 128)), ('tile', (512, 128)), ('tile::gather4', (2048, 128)), ('im2col', None))],
+]
 EXCHANGE = ('txl.ptx.ld.shared.b16(unset, s.ptr_to([(tid + 1) % 64]))\n'
             'txl.ptx.st.shared.b16(s.ptr_to([tid]), unset)')
 # {defect: (step, the check that finds it, the kind of its finding)}: nothing wrong on zero inputs.
@@ -219,6 +318,34 @@ class DataDependenceTests(unittest.TestCase):
             with self.subTest(index):
                 found = self.analyze(KERNEL.replace('STEP', step.replace('INDEX', index)))
                 self.assertEqual(found[0], shown, found)
+
+    def test_a_copy_through_a_tensor_map(self):
+        for name, (source, shown) in COPIES.items():
+            with self.subTest(name):
+                found = self.analyze(source)
+                self.assertEqual(found[0], shown, found)
+
+    def test_the_bytes_an_instruction_may_touch(self):
+        from checker_compat import _BYTES, _MEMORY_PTX, _NO_BYTES, _DataFlow
+        from tirx_harness.numsim.transpiler.ptx_dialect import PTX_SCHEMA_BY_OP_NAME
+        flow = _DataFlow(SimpleNamespace(params=()), ())
+        flow.boxes = {'map': (512, 128)}
+        seen = set()
+        with mock.patch.multiple(flow, create=True, value=lambda v: v, of=lambda labels: [('map', False)]):
+            for name, modifiers, operands, size in WIDTHS:
+                with self.subTest(name, **modifiers):
+                    op = f'tirx.ptx.{name}'
+                    call = SimpleNamespace(modifiers=modifiers, operands=operands)
+                    self.assertEqual(flow.width(op, call), size)
+                    if size is not None:
+                        seen.add(op)
+        # A new modifier of an instruction with a width has to be looked up in the engine first.
+        for op in seen:
+            for slot in PTX_SCHEMA_BY_OP_NAME[op].slots:
+                self.assertTrue(slot.name in _NO_BYTES or set(slot.choices) <= _BYTES[slot.name], (op, slot.name))
+        listed = {f'tirx.ptx.{row[0]}' for row in WIDTHS}
+        same = {f'tirx.ptx.cp_async_{kind}{form}' for kind in ('ca', 'cg') for form in ('', '_src_size', '_ignore_src')}
+        self.assertEqual({op for op, touched in _MEMORY_PTX.items() if any(touched)} - listed - same, set())
 
     def test_what_it_does_not_know_is_not_shown(self):
         import checker_compat
