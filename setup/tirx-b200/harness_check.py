@@ -2368,13 +2368,28 @@ def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
     return {**without_note(second), 'inputs': said}
 
 
-# The check at the buffers' end comes after a verdict that would stand without it. That verdict is lost only to an error seen
-# there, never to a run that is late, fails or finds nothing: it runs in a process of its own and ends END_RUN_LAST seconds
-# after this one began, before the CPU gate's first limit (task_registry.CPU_GATE_SECONDS). A gate that is older than that limit is its longer run (ESCALATION_SECONDS),
-# where it ends after END_RUN_LAST_LONG. A command's own limit is not known to be the gate's: there it takes at most half of the
-# time left, which the later steps of a probe need too.
-GATE_FIRST_LIMIT = 600
-END_RUN_LAST, END_RUN_LAST_LONG = 540, 1680
+# The checks at the buffers' end come after a verdict that would stand without them. That verdict is lost only to an error seen
+# there, never to a run there that is late, fails or finds nothing, so that run is in a process of its own and ends END_RUN_LEFT
+# seconds before the limit of the CPU gate. The check that decides about an error may use the first gate run up: a gate
+# that reaches its limit is run again with GATE_LONG_LIMIT (task_registry.ESCALATION_SECONDS). There it ends before the limit
+# too, and its margin END_RUN_LEFT_LONG also holds the compile that follows a check without a verdict.
+# In a command, whose limit is not the gate's, each run takes at most half of the time left, which the later steps of a probe need too.
+GATE_LONG_LIMIT = 1800
+END_RUN_LEFT, END_RUN_LEFT_LONG = 60, 120
+END_RUN_LAST = 540  # where nobody told a limit: seconds after this process began
+
+
+def gate_limit():
+    """(the limit of this CPU gate run in seconds, when it ends), as enroot_worker.gate_limit tells it; None elsewhere. Read
+    before a kernel's file runs."""
+    try:
+        limit, end = os.environ.get('TIRX_GATE_LIMIT', '').split()
+        return float(limit), float(end)
+    except ValueError:
+        return None
+
+
+GATE_LIMIT = gate_limit()
 END_CLEAN = ' With {values} the check found no defect either.'
 END_SETTLED = (' With {values}, a sequence that ends where the buffers end, it stopped: {message}. That proves no defect, because a '
                'kernel need not accept these values; a check with {own}, which decides, found none.')
@@ -2385,15 +2400,19 @@ END_NOT_RUN = {'late': ' A check with {values} was stopped at its time limit.', 
                'no time': ' There was no time left for a check with {values}.'}
 
 
-def end_run_seconds():
-    """The time the check at the buffers' end may still take."""
-    age = time.monotonic() - BEGAN
-    ends = [(END_RUN_LAST if age < GATE_FIRST_LIMIT else END_RUN_LAST_LONG) - age]
+def end_run_seconds(decides=False):
+    """The time that a check at the buffers' end, or the one that decides about its error, may still take."""
+    if GATE_LIMIT:
+        limit, end = GATE_LIMIT
+        if limit >= GATE_LONG_LIMIT:
+            return end - time.time() - END_RUN_LEFT_LONG
+        return float('inf') if decides else end - time.time() - END_RUN_LEFT
+    halves = [left / 2 for _, left in timeouts()]
     try:
-        ends.append((float(os.environ.get('TIRX_COMMAND_LIMIT', '').split()[1]) - time.time()) / 2)
-    except (ValueError, IndexError):  # the gate, or an older worker
+        halves.append((float(os.environ.get('TIRX_COMMAND_LIMIT', '').split()[1]) - time.time()) / 2)
+    except (ValueError, IndexError):  # an older worker
         pass
-    return min([*ends, *(left / 2 for _, left in timeouts())])
+    return min(halves, default=END_RUN_LAST - (time.monotonic() - BEGAN))
 
 
 def at_buffer_end(mode, func, spec, normalized, zeros, report, reached):
@@ -2415,9 +2434,9 @@ def at_buffer_end(mode, func, spec, normalized, zeros, report, reached):
         return report
     import tirx_harness
 
-    def on(inputs):
+    def on(inputs, decides=False):
         return in_time(lambda: getattr(tirx_harness, mode)(normalized, {n: a.copy() for n, a in inputs.items()}).to_dict(),
-                       end_run_seconds())
+                       end_run_seconds(decides))
 
     def said(text, **values):
         return {**report, 'inputs': report.get('inputs', '') + text.format(values=end[1], **values)}
@@ -2427,7 +2446,8 @@ def at_buffer_end(mode, func, spec, normalized, zeros, report, reached):
     if finished_without_error(last):
         return said(END_CLEAN)
     own = task_inputs(task, func, spec, zeros, False)
-    decides, why = on(own[0])
+    # Only an error is worth the gate's longer run: without one, a check that does not finish leaves the pass.
+    decides, why = on(own[0], decides=last.get('verdict') == 'error')
     if decides and (decides.get('verdict') == 'error' or any(proven_defect(f) for f in decides.get('findings') or [])):
         return {**decides, 'inputs': INPUTS_CHECKED.format(values=own[1])}  # no verdict when nothing there is a proven defect
     message = next((str(f['message']) for f in last.get('findings') or [] if f.get('message')), 'without a finding').rstrip('.')[:300]
@@ -2443,7 +2463,7 @@ def undecided_end(mode, report, last, end_run):
     """The report as incomplete, with the findings of the run at the buffers' end, whose error nothing decided. The first has
     end_run: the values of that run, those of the one that decides and why that has no result (check_record.END_WHY)."""
     findings = [f for f in last.get('findings') or [] if isinstance(f, dict)] or [
-        {'kind': 'checker_error', 'message': 'the checker reported an error without a finding'}]
+        {'kind': 'checker_error', 'message': 'an error without a finding'}]
     findings = [{**f, 'status': 'incomplete'} for f in findings]
     findings[0]['end_run'] = end_run
     counts, total = {}, len(findings) + len(report.get('findings') or [])

@@ -288,10 +288,12 @@ class HarnessCheckRegistryTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory, self.tool(task, self.untouched) as tool:
                 kernel = Path(directory) / 'kernel.py'
                 kernel.write_text('kernel source')
+                given = []  # the seconds that the extra runs may take
                 cut = []  # why the next extra runs have no report; None for one that has
 
                 def in_time(run, seconds):
                     self.assertGreater(seconds, 0)
+                    given.append(seconds)
                     why = cut.pop(0) if cut else None
                     try:
                         return (None, why) if why else (run(), None)
@@ -334,6 +336,14 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                             self.assertIn(f'With CU_SEQLENS = {list(end)}, a sequence that ends where the buffers end', step['next_step'])
                             self.assertIn(found['message'], step['reason'])
                             self.assertIn(tool.check_record.END_WHY[found['end_run']['why']].format(own="the numsim case's CU_SEQLENS"), step['next_step'])
+                # In the gate's first run only a check that decides about an error may use up the gate.
+                for verdicts, capped in ((['clean', oob, oob], False), (['clean', 'error', 'clean'], False), (['clean', 'incomplete', 'clean'], True)):
+                    with (self.subTest(task=task, verdicts=verdicts), mock.patch.object(tool, 'in_time', in_time),
+                          mock.patch.object(tool, 'GATE_LIMIT', (600, time.time() + 600))):
+                        self.verdicts[:] = verdicts
+                        given.clear()
+                        tool.check(kernel, 'synccheck')
+                        self.assertEqual([seconds < 541 for seconds in given], [True, capped])
                 with mock.patch.object(tool, 'in_time', in_time):  # a kernel that data can steer: both its runs pass first
                     self.independent, self.verdicts[:] = False, ['clean', 'clean', oob, oob]
                     self.checked.clear()
@@ -351,17 +361,47 @@ class HarnessCheckRegistryTests(unittest.TestCase):
 
     def test_the_run_at_the_buffers_end_leaves_the_check_its_time(self):
         with self.tool('gdn_prefill', self.untouched) as tool:
-            for age, limit, seconds in ((0, None, 540), (500, None, 40), (590, None, -50), (700, None, 980), (1700, None, -20),
-                                        (0, 200, 100), (0, 5000, 540), (0, -10, -5)):
-                environment = {'TIRX_COMMAND_LIMIT': f'900 {time.time() + limit}' if limit else ''}
-                with (self.subTest(age=age, limit=limit), mock.patch.object(tool, 'BEGAN', time.monotonic() - age),
-                      mock.patch.object(tool, 'timeouts', list), mock.patch.dict(os.environ, environment)):
+            for limit, seconds in ((200, 100), (1800, 900), (-10, -5)):  # a command
+                with (self.subTest(limit=limit), mock.patch.object(tool, 'timeouts', list),
+                      mock.patch.dict(os.environ, {'TIRX_COMMAND_LIMIT': f'900 {time.time() + limit}'})):
                     self.assertAlmostEqual(tool.end_run_seconds(), seconds, delta=1)
+                    self.assertAlmostEqual(tool.end_run_seconds(decides=True), seconds, delta=1)
             with mock.patch.object(tool, 'timeouts', lambda: [('60', 60.0)]):
-                self.assertLessEqual(tool.end_run_seconds(), 30)
-            self.assertEqual(tool.GATE_FIRST_LIMIT, task_registry.CPU_GATE_SECONDS)
+                self.assertEqual(tool.end_run_seconds(), 30)
+            with mock.patch.object(tool, 'timeouts', list), mock.patch.object(tool, 'BEGAN', time.monotonic() - 500):
+                self.assertAlmostEqual(tool.end_run_seconds(), 40, delta=1)  # nobody told a limit
+            # The gate, also under a `timeout` of its own (Docker). Its first run is run again when it reaches its limit.
+            for limit, left, seconds, decides in ((600, 600, 540, None), (600, 40, -20, None), (1800, 1800, 1680, 1680),
+                                                  (1800, 100, -20, -20)):
+                with (self.subTest(limit=limit, left=left), mock.patch.object(tool, 'timeouts', lambda: [('600', 1.0)]),
+                      mock.patch.object(tool, 'GATE_LIMIT', (limit, time.time() + left))):
+                    self.assertAlmostEqual(tool.end_run_seconds(), seconds, delta=1)
+                    if decides is None:
+                        self.assertEqual(tool.end_run_seconds(decides=True), float('inf'))
+                    else:
+                        self.assertAlmostEqual(tool.end_run_seconds(decides=True), decides, delta=1)
+            self.assertEqual(tool.GATE_LONG_LIMIT, task_registry.ESCALATION_SECONDS)
             self.assertLess(tool.END_RUN_LAST, task_registry.CPU_GATE_SECONDS)
-            self.assertLess(tool.END_RUN_LAST_LONG, task_registry.ESCALATION_SECONDS)
+            self.assertIsNone(tool.GATE_LIMIT)
+            for told, limit in (('600 1000', (600, 1000)), ('', None), ('600', None), ('x y', None)):
+                with mock.patch.dict(os.environ, {'TIRX_GATE_LIMIT': told}):
+                    self.assertEqual(tool.gate_limit(), limit)
+            self.assertEqual(tool.in_time(lambda: 1, float('inf')), (1, None))
+
+    def test_the_gate_is_told_its_limit(self):
+        from . import enroot_worker
+        name, told = enroot_worker.gate_limit(600).split('=')
+        self.assertEqual((name, told.split()[0]), ('TIRX_GATE_LIMIT', '600'))
+        self.assertAlmostEqual(float(told.split()[1]), time.time() + 600, delta=2)
+        here = Path(__file__).parent
+        self.assertIn("argv = ['/usr/bin/env', gate_limit(args.timeout), '/bin/sh', '-c', GATE_COMMAND]",
+                      (here / 'enroot_worker.py').read_text())
+        said, = [line for line in (here / 'checked_evaluator.py').read_text().splitlines() if 'TIRX_GATE_LIMIT=' in line]
+        command = said.strip().removeprefix("f'").split(' timeout ')[0].replace('{seconds}', '600')
+        done = subprocess.run(['sh', '-c', command + ' env'], capture_output=True, text=True)
+        told = next(line for line in done.stdout.splitlines() if line.startswith('TIRX_GATE_LIMIT=')).split('=')[1].split()
+        self.assertEqual(told[0], '600')
+        self.assertAlmostEqual(float(told[1]), time.time() + 600, delta=2)
 
     def test_a_kernel_its_data_may_steer_needs_both_runs(self):
         def reduced(*_):

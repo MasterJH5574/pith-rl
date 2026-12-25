@@ -1099,6 +1099,12 @@ def command_limit(timeout):
     return f'TIRX_COMMAND_LIMIT={timeout} {time.time() + timeout:.0f}'
 
 
+def gate_limit(timeout):
+    """The same for the CPU gate, under a name of its own: a command's checks leave time for the steps after them
+    (harness_check.end_run_seconds)."""
+    return f'TIRX_GATE_LIMIT={timeout} {time.time() + timeout:.0f}'
+
+
 def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None):
     """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
     limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch).
@@ -1445,7 +1451,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 argv = ['/bin/tar', '--exclude=./cargo', '--exclude=./.cache', '-C', '/workspace', '-cf', '-', '.']
                 limit = 64 * 1024**2
             elif method == 'cpu_gate':
-                argv = ['/bin/sh', '-c', GATE_COMMAND]
+                argv = ['/usr/bin/env', gate_limit(args.timeout), '/bin/sh', '-c', GATE_COMMAND]
                 limit = 1_000_000
             elif method == 'load_check':  # from /, where no file of the model can be imported
                 argv = LOAD_CHECK_ARGV if LOAD_CHECK_ARGV[-1] in spec_files else NO_LOAD_CHECK_ARGV
