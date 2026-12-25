@@ -215,10 +215,11 @@ PATH = re.compile(r'(?<![\w.])(/[\w.+\-/]+)')
 #   harness_check result of the episode (at most REATTACH_CHECK_CHARS characters).
 # - "recent": at most REATTACH_FILES files (reattach_material), and the check result as "kernel" has it:
 #   1. the last file the model changed or checked that defines the task's kernel (core.defines_kernel:
-#      by content, so a debug script never takes its place);
-#   2. /workspace/kernel.py, if it is another file (once, when the two are identical);
+#      by content, so a debug script never takes its place), unless it is a copy of the start kernel;
+#   2. /workspace/kernel.py, if it is another file (once, when the two are identical); when both do
+#      not fit whole, up to a third of the block is kept for it;
 #   3. the other Python files changed or checked in the replaced window, most recent first, each only
-#      if it fits whole.
+#      if it fits whole, and no copy of the start kernel or of a file above it.
 #   What changed is what the sandbox says (WORKSPACE_SCRIPT), not what the commands look like: most
 #   changes are made by Python programs, loops and commands after a cd. What was checked is read from
 #   the harness_check.py, run_kernel.py and evaluate calls (checked_files).
@@ -239,6 +240,7 @@ REATTACH_RECENT = ('Restored by the controller after this compaction (not a tool
 REATTACH_RECENT_CHECK = REATTACH_RECENT[:-1] + ', and the latest check result of this episode.'
 REATTACH_FILE = '--- {path} ({what}) ---'
 REATTACH_DRAFT = 'the last file you changed or checked that defines {entry}; '
+REATTACH_NOT_START = 'the last file you changed or checked that defines {entry} and differs from the start kernel; '
 REATTACH_SAME = 'identical to {path}; '
 REATTACH_CHANGED = 'changed or checked; '
 REATTACH_GAP = '[... lines {a}-{b} not shown ...]'
@@ -998,9 +1000,16 @@ def reattach_block(mode, material, cap, tokenizer):
         if used + count(text) + 2 <= cap:
             check = [text]
             used += count(text) + 2
-    for path, what, total, numbered, whole in material.get('files', []):
+    files = material.get('files', [])
+    reserve = 0
+    if len(files) > 1 and files[1][0] == KERNEL:  # Another file comes first: it leaves room for kernel.py.
+        _, what, total, numbered, _ = files[1]
+        needed = max(REATTACH_MIN_FILE_TOKENS + 2, count(_file_block(KERNEL, total, what)(numbered)) + 4)
+        reserve = min(cap // 3, needed) if cap // 3 > REATTACH_MIN_FILE_TOKENS + 1 else 0
+    for path, what, total, numbered, whole in files:
         # "kernel" keeps its room as it was: a cut kernel.py that fills the last 2 tokens is left out.
-        render, room = _file_block(path, total, what), cap - used - (2 if mode == 'recent' else 0)
+        render, room = _file_block(path, total, what), cap - used - (2 if mode == 'recent' else 0) - reserve
+        reserve = 0
         if parts and room < REATTACH_MIN_FILE_TOKENS:
             break
         block = render(numbered) if whole or not numbered else _fit_lines(numbered, room, render, tokenizer)
@@ -1350,11 +1359,14 @@ class Checkpoint:
             shown.append(numbered)
             material['files'].append((path, f'{note}current content, {total} lines', total, numbered, whole))
 
+        start = await workspace.read(START_COPY)
+        if start:
+            shown.append(start[1])
         draft = None
         for _, path, named in recent:
             if named and workspace.entry:
                 read = (len(own), own) if path == KERNEL and own is not None else await workspace.read(path)
-                if read and defines_kernel('\n'.join(text for _, text in read[1]), workspace.entry):
+                if read and read[1] not in shown and defines_kernel('\n'.join(text for _, text in read[1]), workspace.entry):
                     draft = path
                     break
         note = ''
@@ -1362,7 +1374,7 @@ class Checkpoint:
             if read[1] == own:
                 note = REATTACH_SAME.format(path=draft)
             else:
-                show(draft, REATTACH_DRAFT.format(entry=workspace.entry), *read, False)
+                show(draft, (REATTACH_NOT_START if start else REATTACH_DRAFT).format(entry=workspace.entry), *read, False)
         if own is not None:
             show(KERNEL, note, len(own), own, False)
         # The start of the replaced window: the files changed or checked before it are not recent.

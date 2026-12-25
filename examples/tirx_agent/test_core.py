@@ -3560,11 +3560,13 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
 
     async def material(self, files, checks=(), kernel=None, window=0, entry='gemm'):
         """reattach_material over files {path: (episode seconds, text)} and checks [(seconds, command)]."""
-        from .compaction import _numbered
+        from .compaction import START_COPY, _numbered
         class Workspace:
             async def files(self):
-                return sorted(((p, at, entry in text) for p, (at, text) in files.items()), key=lambda f: -f[1])
+                return sorted(((p, at, entry in text) for p, (at, text) in files.items() if p != START_COPY), key=lambda f: -f[1])
             async def read(self, path):
+                if path not in files:
+                    return None
                 lines = _numbered(files[path][1])
                 return len(lines), lines
         Workspace.entry = entry
@@ -3594,6 +3596,14 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown(await self.material({**files, '/workspace/v/k3.py': (30, start)}, checks, start))[:2],
                          [('/workspace/kernel.py', 'identical to /workspace/v/k3.py; current content, 1 lines'),
                           ('/workspace/debug.py', other)])
+        # A copy of the start kernel is neither the draft nor another file, and identical files are listed once.
+        copies = {**files, '/workspace/start_kernel.py': (0, start), '/workspace/backup.py': (45, start),
+                  '/workspace/k2b.py': (15, k2)}
+        differs = draft.replace('gemm;', 'gemm and differs from the start kernel;')
+        for extra in ([], [(50, 'python /opt/harness_check.py probe kernel.py')]):
+            self.assertEqual(shown(await self.material(copies, checks + extra, start)), [
+                ('/workspace/v/k3.py', differs), ('/workspace/kernel.py', 'current content, 1 lines'),
+                ('/workspace/debug.py', other), ('/workspace/k2.py', other)])
         # No kernel.py, no draft, and at most REATTACH_FILES files.
         files = {f'/workspace/t{n}.py': (n, f'x = {n}\n') for n in range(1, 9)}
         self.assertEqual([path for path, _ in shown(await self.material(files, [(0, 'ls')]))],
@@ -3616,20 +3626,27 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         from .compaction import REATTACH_RECENT, _numbered, reattach_block
         file = lambda name, n, whole: (f'/workspace/{name}', f'current content, {n} lines', n,  # noqa: E731
                                        _numbered(f'{name} line\n' * n), whole)
-        material = {'files': [file('draft', 100, False), file('kernel', 100, False), file('large', 100, True),
+        material = {'files': [file('draft', 100, False), file('kernel.py', 100, False), file('large', 100, True),
                               file('small', 3, True)], 'record': True}
         paths = lambda text: re.findall(r'^--- /workspace/(\S+) ', text, re.M)  # noqa: E731
         text = reattach_block('recent', material, 9000, self.tokenizer)
         self.assertTrue(text.startswith(REATTACH_RECENT + '\n\n--- /workspace/draft'))
-        self.assertEqual(paths(text), ['draft', 'kernel', 'large', 'small'])
+        self.assertEqual(paths(text), ['draft', 'kernel.py', 'large', 'small'])
         self.assertNotIn('not shown', text)
-        text = reattach_block('recent', material, 3500, self.tokenizer)
-        self.assertEqual(paths(text), ['draft', 'kernel', 'small'])
+        text = reattach_block('recent', material, 3600, self.tokenizer)
+        self.assertEqual(paths(text), ['draft', 'kernel.py', 'small'])
         self.assertNotIn('not shown', text)
         for cap in range(300, 3000, 7):  # The draft is always there, cut in its middle when it has to be.
             text = reattach_block('recent', material, cap, self.tokenizer)
             self.assertLessEqual(len(self.tokenizer.encode(text)), cap)
-            self.assertEqual(paths(text)[0], 'draft')
+            self.assertEqual(paths(text)[:2], ['draft', 'kernel.py'][:2 if cap >= 606 else 1])
+        # A long draft is cut to leave a third for kernel.py; what a short kernel.py does not need is the draft's.
+        for lines, least in ((100, 900), (3, 2600)):
+            material['files'][:2] = [file('draft', 1000, False), file('kernel.py', lines, False)]
+            text = reattach_block('recent', material, 3000, self.tokenizer)
+            self.assertEqual(paths(text), ['draft', 'kernel.py'] + ['small'] * (len(paths(text)) - 2))
+            draft, kernel = text[text.index('--- /workspace/draft'):].split('--- /workspace/kernel')
+            self.assertGreater(len(kernel if lines == 100 else draft), least)
         self.assertIsNone(reattach_block('recent', {'files': [], 'record': True}, 6000, self.tokenizer))
 
     async def episode(self, actions, checkpoint, files, **kwargs):
@@ -3711,7 +3728,7 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(compaction['landed'])
         live = self.live_resume(result)
         self.assertIn(REATTACH_RECENT_CHECK + '\n\n--- /workspace/k2.py (the last file you changed or checked that '
-                      'defines gemm; current content, 41 lines) ---\ndef gemm(A):\n' + '    DRAFT\n' * 40
+                      'defines gemm and differs from the start kernel; current content, 41 lines) ---\ndef gemm(A):\n' + '    DRAFT\n' * 40
                       + '\n--- /workspace/kernel.py (current content, 40 lines) ---\n' + 'KERNEL BODY\n' * 40
                       + '\n--- /workspace/debug.py (changed or checked; current content, 1 lines) ---\nimport k2\n\n'
                       'Latest check result (turn 3, evaluate):\n{"candidate": 1', live)
