@@ -77,8 +77,11 @@ CASES = [
     *[(f'compile-{name}', f'python {run_tool.PATH} {S}{name}.py --stage compile --out /tmp/c-{name} '
        f'&& ls /tmp/c-{name}', 0, [f'compiled {name}', 'kernel.so', 'kernel.json'], [])
       for name in ('affine', 'to_bf16', 'fragment', 'reverse', 'grid', 'hang')],
-    ('saved-npz', "cd /workspace && python -c \"import numpy as np; d=np.load('run-output.npz'); "
+    ('saved-npz', f"({RUN} grid.py) > /dev/null && cd /workspace && python -c \"import numpy as np; d=np.load('run-output.npz'); "
      "print(sorted(d.files), d['Y'].dtype)\"", 0, ["['Y']"], []),
+    # After saved-npz: a run that saves nothing leaves the output before it under the other name only.
+    ('refused-run-sets-npz-aside', f"({RUN} affine.py --set 'Q=1') > /dev/null 2>&1; echo \"exit $?\"; ls /workspace", 0,
+     ['exit 2', 'run-output.previous.npz'], ['run-output.npz']),
 ]
 NSIGHT_OFFLINE = ('nsight-cli', 'nsys-stats', 'nsys-export', 'ncu-import')
 # The same requests on the B200 through the judge (RunnerEnvironment), one at a time.
