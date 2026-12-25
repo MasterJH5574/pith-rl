@@ -117,7 +117,7 @@ class CheckReuseTests(HarnessTool):
                     ran = len(self.ran)
                     self.check(tool, *argv)
                     self.assertGreater(len(self.ran), ran)
-            for variable, runs in (('TIRX_TASK', 1), ('PYTHONPATH', 1), ('NUMSIM_CACHE_DIR', 1), ('TIRX_COMMAND_LIMIT', 0)):
+            for variable, runs in (('TIRX_TASK', 1), ('PYTHONPATH', 1), ('NUMSIM_CACHE_DIR', 1), ('MSA_X', 1), ('TIRX_COMMAND_LIMIT', 0), ('PWD', 0)):
                 with self.subTest(variable), mock.patch.dict(os.environ, {variable: 'gemm'}):
                     ran = len(self.ran)
                     self.check(tool, 'racecheck')
@@ -128,6 +128,30 @@ class CheckReuseTests(HarnessTool):
                 tool.TASKS, ran = self.work / 'tasks', len(self.ran)
                 self.check(tool, 'racecheck')
                 self.assertEqual(len(self.ran), ran + 1)
+
+    def test_a_probe_that_other_bytes_came_into_is_not_kept(self):
+        for name in ('another dump beside it', 'the file changed and changed back'):
+            with self.subTest(name), self.harness() as tool:
+                step, source, ran = tool.check_registry_task, SOURCE + f'# {name}\n', len(self.ran)
+
+                def disturbed(path, mode, task):
+                    if mode != 'synccheck':
+                        return step(path, mode, task)
+                    if name == 'another dump beside it':
+                        (self.work / tool.dump_files()[0]).write_text('of another entry')
+                        return step(path, mode, task)
+                    Path(path).write_text(source + '# B')
+                    try:
+                        return step(path, mode, task)
+                    finally:
+                        Path(path).write_text(source)
+                tool.check_registry_task = disturbed
+                self.check(tool, source=source)
+                tool.check_registry_task = step
+                _, printed, _ = self.check(tool, source=source)
+                self.assertNotIn('repeated', printed)
+                self.assertEqual(len(self.ran), ran + 8)  # both probes ran their four steps
+                self.assertIn('repeated', self.check(tool, source=source)[1])
 
     def test_a_file_that_may_read_something_else_always_runs(self):
         with self.harness() as tool:

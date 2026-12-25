@@ -2827,9 +2827,10 @@ def check(path, mode, entry=None):
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
                            'steps': steps, 'scope': 'CPU compile/checker probe of a test kernel; no numerical check'
                            if entry else 'CPU compile/checker/numerical probe; no GPU evaluation'}}
-    if entry:
-        return check_registry_task(path, mode, {'entry': entry, 'parameters': None})
-    return check_registry_task(path, mode, registry_task())
+    result = check_registry_task(path, mode, {'entry': entry, 'parameters': None} if entry else registry_task())
+    if mode == 'dump' and AFTER_DUMP is not None:
+        AFTER_DUMP()
+    return result
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands
@@ -3315,8 +3316,20 @@ OWN_IMPORTS = frozenset(('__future__', 'collections', 'dataclasses', 'functools'
                          'tirx_kernels', 'tvm_tirx', 'typing'))
 OUTSIDE_NAMES = frozenset(('__import__', '__loader__', '__spec__', '__builtins__', 'compile', 'eval', 'exec', 'globals', 'hash',
                            'id', 'input', 'open', 'vars'))
-# Not the command's deadline (TIRX_COMMAND_LIMIT), which differs in every command and no result shows.
-CHECK_ENVIRONMENT = re.compile(r'(CARGO|LD|NUMSIM|OMP|OPENBLAS|PYTHON|RUST|TIRX|TVM)(?!_COMMAND_LIMIT)')
+# The command's deadline, which differs in every command and no result shows, and what the shell itself changes.
+OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', 'PWD', 'OLDPWD', 'SHLVL', '_'))
+AFTER_DUMP = None  # main's note of the files that this command's own dump wrote (dump_texts)
+
+
+def dump_texts(workspace):
+    """The texts of the files that a dump writes; None for one that is not there."""
+    texts = {}
+    for name in dump_files():
+        try:
+            texts[name] = (workspace / name).read_text()
+        except (OSError, UnicodeDecodeError):
+            texts[name] = None
+    return texts
 
 
 def self_contained(source):
@@ -3350,7 +3363,7 @@ def repeat_record(options, workspace):
         read = sorted(here.glob('*.py')) + sorted(TASKS.glob('*.json'))
         parts = [hashlib.sha256(source).hexdigest(), os.path.realpath(options.path), options.mode, options.entry,
                  [[path.name, hashlib.sha256(path.read_bytes()).hexdigest()] for path in read],
-                 sorted(item for item in os.environ.items() if CHECK_ENVIRONMENT.match(item[0]))]
+                 sorted(item for item in os.environ.items() if item[0] not in OTHER_ENVIRONMENT)]
     except (OSError, UnicodeDecodeError):
         return None
     name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -3364,13 +3377,17 @@ def settled(result):
                for one in [result, *(steps or {}).values()])
 
 
-def keep_repeat(record, options, workspace, result, code, report, printed):
-    """Keep what a settled check wrote and printed, for the same check of the same bytes."""
+def keep_repeat(record, options, workspace, result, code, report, printed, dumped):
+    """Keep what a settled check wrote and printed, for the same check of the same bytes. dumped: dump_texts right after its
+    own dump. Nothing is kept when a step read other bytes, or when a command beside it replaced the dump's files."""
     path, sha256 = record
-    if result.get('source_sha256') != sha256 or not settled(result):
+    steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
+    if any(one.get('source_sha256') != sha256 for one in [result, *(steps or {}).values()]) or not settled(result):
         return
     try:
-        files = {name: (workspace / name).read_text() for name in dump_files()} if options.mode in ('dump', 'probe') else {}
+        files = dump_texts(workspace) if options.mode in ('dump', 'probe') else {}
+        if files != dumped or None in files.values():
+            return
         text = json.dumps({'sha256': sha256, 'mode': options.mode, 'at': json.loads(report)['checked']['at'], 'code': code,
                            'printed': printed, 'report': report, 'files': files})
         if len(text) > REPEAT_BYTES:
@@ -3430,7 +3447,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = arguments(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
-    global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH
+    global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH, AFTER_DUMP
     KERNEL_FILE = Path(options.path).name
     KERNEL_PATH = None if KERNEL_FILE == 'kernel.py' else os.path.realpath(options.path)
     artifact = str(workspace / (options.mode + '-report.json'))
@@ -3458,8 +3475,10 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     started = time.strftime(CHECKED_AT)
     mark_outdated(options.path, options.mode, workspace)
     removed = remove_dump(workspace) if options.mode in ('dump', 'probe') else []
-    progress = None
+    progress, dumped = None, {}
     try:
+        if record is not None:
+            AFTER_DUMP = lambda: dumped.update(dump_texts(workspace))
         PROGRESS = progress = Progress(options.mode, options.path, Path(artifact),
                                        progress_stream() if stdout is None else None, saved)
         result = check(options.path, options.mode, *([options.entry] if options.entry else []))
@@ -3469,7 +3488,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         if isinstance(exc, FileNotFoundError) and not os.path.lexists(options.path):
             result.update(failure_kind='missing_file', error=NO_FILE.format(path=options.path, cwd=os.getcwd()))
     finally:
-        PROGRESS = WARNINGS = None
+        PROGRESS = WARNINGS = AFTER_DUMP = None
     note_removed(result, removed, workspace)
     if warnings:
         label['warnings'] = file_named(warnings)
@@ -3487,7 +3506,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     whole = result
     written = emit(dict(result), options.mode, workspace, label, stdout, checked=(options.path, started))
     if record is not None:
-        keep_repeat(record, options, workspace, whole, 1 if failed else 0, *written)
+        keep_repeat(record, options, workspace, whole, 1 if failed else 0, *written, dumped)
     if progress is not None:
         progress.line(CLOSING_FINISHED.format(tool=options.mode, outcome=closing_outcome(result), file=artifact))
     return 1 if failed else 0
