@@ -219,18 +219,15 @@ class BarrierMessageTests(HarnessTool):
                     f'kernel.py:77) at bytes [65536, {end}), {end - 65536} bytes long{tail} ')
             with self.tool() as tool:
                 result.update(tool.diagnostic(result))
-                self.assertEqual(result['failure_kind'], 'checker_execution')
-                self.assertEqual(self.own(tool, result), seen + cr.ACCESS_UNDECIDED)
-                self.assertEqual(ff.no_verdict_stop({'synccheck': result}, SOURCE), seen + cr.ACCESS_UNDECIDED)
-                code, printed, saved = self.printed(tool, 'synccheck', result)
-                self.assertEqual((code, printed['next_step'], printed['reason']),
-                                 (1, seen + cr.ACCESS_UNDECIDED, 'no verdict: ' + seen.split('simulated kernel. ')[1].strip()))
-                self.assertEqual(printed['report']['summary'], 'error: 1 finding(s). ' + cr.NOTES['access'])
+                self.assertEqual((result['failure_kind'], result['proven_findings_total']), ('checker_findings', 1))
+                self.assertIsNone(self.own(tool, result))
+                # A reader without harness_check's classes says it of a record from before this was a proven defect.
+                old = {**result, 'failure_kind': 'checker_execution'}
+                self.assertEqual(ff.no_verdict_stop({'synccheck': old}, SOURCE), seen + cr.ACCESS_UNDECIDED)
                 # Another form of the message, or an access with a proven bound, keeps its text.
                 finding['message'] = message.split(':')[0] + ': out-of-bounds access: ' + (
                     'pointer byte range [4, 8) is outside tvm_access_ptr range [0, 4) on lane 1')
-                self.assertIsNone(self.own(tool, result))
-                self.assertIsNone(ff.no_verdict_stop({'synccheck': result}, SOURCE))
+                self.assertIsNone(ff.no_verdict_stop({'synccheck': old}, SOURCE))
 
     def test_the_texts_give_no_advice(self):
         text = ' '.join([cr.BARRIER_STOP, cr.UNDECIDED, *(t for _, t in cr.BARRIER_SEEN.values()), cr.ACCESS_STOP,
