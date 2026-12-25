@@ -231,12 +231,20 @@ def groups(findings, found):
     return sorted(grouped, key=lambda one: (_severity(one[0].get('status')), -one[2]))
 
 
+def equal_writes(check):
+    """The unordered writes of a finished check that may store equal values always, or not: its findings, else []."""
+    if not isinstance(check, dict) or check.get('failure_kind') != 'checker_unsupported':
+        return []
+    findings = [f for f in (check.get('report') or {}).get('findings') or [] if isinstance(f, dict)]
+    return [f for f in findings if check_record.equal_writes(f)] if findings and check_record.equal_writes(findings[0]) else []
+
+
 def no_verdict_stop(checks, source=None, engine=True):
     """Why the CPU checks ({tool: item}) gave no verdict: the engine error that one stopped at, else what else kept the
     first of them from one, in the words of the model's own check; None when their reports do not say. engine=False leaves
-    engine errors out."""
+    engine errors out. Of a check that is unsupported only its open writes (equal_writes) are said here."""
     found = [check_record.check_record({'tool': tool, **item}, Kernel(source)) for tool, item in (checks or {}).items()
-             if isinstance(item, dict) and item.get('failure_kind') == 'checker_execution']
+             if isinstance(item, dict) and (item.get('failure_kind') == 'checker_execution' or equal_writes(item))]
     parts = ('engine', 'stop') if engine else ('stop',)
     return next((text for part in parts for text in (say(record, part) for record in found) if text), None)
 

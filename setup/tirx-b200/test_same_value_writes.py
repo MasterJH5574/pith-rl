@@ -1,12 +1,13 @@
 """racecheck on unordered writes of equal bytes: python -m unittest test_same_value_writes.
 
 Requires the native TIRx/NumSim runtime (the sandbox image), not CI. Such writes pass only if they store literals or
-stored equal bytes on data that can tell values apart, too (harness_check.settle).
+stored equal bytes on data that can tell values apart, too; otherwise the check has no verdict (harness_check.settle).
 """
 import io
 import os
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -80,6 +81,15 @@ class SameValueWriteTests(unittest.TestCase):
         self.assertTrue(report['summary'].startswith(
             f"racecheck ERROR ({len(report['findings'])} findings, native execution)"), report['summary'])
 
+    def assert_open(self, result):
+        """No verdict: nothing shows that the values are always equal, or that they differ."""
+        self.assertEqual((result['status'], result['failure_kind']), ('unsupported', 'checker_unsupported'), result)
+        report, finding = result['report'], result['report']['findings'][0]
+        self.assertEqual((report['verdict'], finding['status'], finding['kind']), ('incomplete', 'incomplete', 'data_race'))
+        self.assertIn('store the same value on zeros', finding['message'])
+        self.assertTrue(report['summary'].startswith(
+            f"racecheck INCOMPLETE ({len(report['findings'])} findings, native execution)"), report['summary'])
+
     def test_one_value_stored_by_all_lanes_passes_on_nonzero_data(self):
         self.assert_passed(self.check(source()), 'random values')
         self.assert_passed(self.check(source(BLOCK='64')), 'random values')
@@ -98,7 +108,7 @@ class SameValueWriteTests(unittest.TestCase):
                 'two warps, shared memory': dict(BLOCK='64', SOURCE='X.ptr_to([tid // 32])', **shared)}.items():
             with self.subTest(name):
                 with mock.patch.object(harness_check, 'data_inputs', return_value=({}, None)):
-                    self.assert_refused(self.check(source(**fields)), 'store the same value')
+                    self.assert_open(self.check(source(**fields)))
                 self.assert_refused(self.check(source(**fields)), 'store different values')
 
     def test_partial_sums_of_a_warp_are_refused(self):
@@ -124,7 +134,7 @@ class SameValueWriteTests(unittest.TestCase):
                 with mock.patch.object(harness_check, 'data_inputs', return_value=({}, None)):
                     result = self.check(source(**same))
                 self.assertEqual(result['report']['analysis_normalization'].get('checked_ctas'), 1)
-                self.assert_refused(result, 'store the same value')
+                self.assert_open(result)
                 result = self.check(source(**same))
                 self.assertEqual((result['status'], result['report']['verdict']), ('passed', verdict), result)
                 self.assert_refused(self.check(source(**{**same, 'SOURCE': 'X.ptr_to([0, tid])'})), 'store different values')
@@ -145,13 +155,45 @@ class SameValueWriteTests(unittest.TestCase):
                 self.assertIn('racecheck: clean, 0 finding(s)', out.getvalue())
                 self.assertEqual(run_kernel.EQUAL_WRITES in out.getvalue(), told, out.getvalue())
 
-    def test_without_telling_data_the_writes_stay_refused(self):
+    def test_without_telling_data_the_writes_get_no_verdict(self):
         params = FLOATS['PARAMS'] + ', LEN: txl.Tensor((1,), "int32")'
-        self.assert_refused(self.check(source(PARAMS=params)), 'store the same value')
+        result = self.check(source(PARAMS=params))
+        self.assert_open(result)
+        self.assertIn('With random values in X, OUT; LEN: zeros the check did not show', result['report']['inputs'])
+        # The buffers that have data may still prove that the values differ.
+        self.assert_refused(self.check(source(PARAMS=params, SOURCE='X.ptr_to([tid])')), 'store different values')
         with mock.patch.object(harness_check, 'data_inputs', return_value=({}, None)):
             result = self.check(source())
-        self.assert_refused(result, 'store the same value')
+        self.assert_open(result)
         self.assertIn(harness_check.NO_TELLING_DATA, result['report']['inputs'])
+
+    def test_a_check_that_stops_on_zeros_still_finds_a_race_on_data(self):
+        # Both runs stop at the copy, which is never committed, and that proves no defect.
+        copy = ('txl.ptx["cp.async.ca.shared.global"](shared.ptr_to([tid]), X.ptr_to([tid]), txl.uint32(4), txl.uint32(4))')
+        behind_a_branch = ('other = txl.local_scalar("float32")\n'
+                           '    txl.ptx.ld.global_.f32(other, X.ptr_to([tid]))\n'
+                           '    with txl.if_(word != txl.float32(0)), txl.then_():\n'
+                           '        txl.ptx.st.global_.f32(OUT.ptr_to([1]), other)\n    ')
+        analyzed, real = [], harness_check.data_independent
+
+        def data_independent(*args):
+            analyzed.append(real(*args))
+            return analyzed[-1]
+        for name, (text, independent) in {
+                'a branch on data': (source(VALUE='txl.float32(0)', LAST=behind_a_branch + copy), False),
+                'equal writes, no data steers': (source(SOURCE='X.ptr_to([tid])', LAST=copy), True)}.items():
+            with self.subTest(name), mock.patch.object(harness_check, 'BEGAN', time.monotonic()), \
+                    mock.patch.object(harness_check, 'data_independent', data_independent):
+                text = text.replace('alloc((4,)', 'alloc((32,)')
+                with mock.patch.object(harness_check, 'in_time', return_value=(None, 'late')):
+                    result = self.check(text)
+                self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_execution'), result)
+                self.assertIn('was stopped at its time limit', result['report']['inputs'])
+                self.assertEqual(analyzed[-1][0], independent, analyzed)
+                result = self.check(text)
+                self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_findings'), result)
+                self.assertEqual(result['report']['findings'][0]['kind'], 'data_race')
+                self.assertIn('stopped on an error that does not prove a defect', result['report']['inputs'])
 
     def second_run(self, change, text=None):
         """The result when change(report) stands in for the second run's report."""
@@ -175,10 +217,11 @@ class SameValueWriteTests(unittest.TestCase):
             self.assertNotEqual(result['status'], 'passed')
             self.assertNotEqual(result['failure_kind'], 'checker_findings')
 
-    def test_only_a_second_run_without_an_error_proves_the_writes(self):
+    def test_a_second_run_that_stops_leaves_the_writes_without_a_verdict(self):
+        # Nothing shows that the values differ, so this is no proven race.
         unproven = {'status': 'error', 'kind': sorted(harness_check.REVIEW_KINDS)[0], 'message': 'stopped here'}
         result = self.second_run(lambda report: {**report, 'verdict': 'error', 'findings': [unproven]})
-        self.assert_refused(result, 'store the same value')
+        self.assertEqual((result['status'], result['failure_kind']), ('failed', 'checker_execution'), result)
 
     def test_a_write_the_second_run_never_makes_is_not_proven(self):
         # On zeros every lane stores to OUT[1]; on other data none does, and nothing compares X[1] with X[2].
@@ -187,7 +230,7 @@ class SameValueWriteTests(unittest.TestCase):
                               '    with txl.if_(word == txl.float32(0)), txl.then_():\n'
                               '        txl.ptx.st.global_.f32(OUT.ptr_to([1]), other)')
         result = self.check(guarded)
-        self.assert_refused(result, 'store the same value')
+        self.assert_open(result)
         self.assertEqual(len([f for f in result['report']['findings'] if f['kind'] == 'data_race']), 1, result)
         self.assertIn('did not show that they are always equal', result['report']['inputs'])
 
