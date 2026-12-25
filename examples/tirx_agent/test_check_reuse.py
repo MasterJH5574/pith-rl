@@ -187,9 +187,8 @@ class StepTests(Reuse):
             self.assertEqual(self.runs(tool, 'synccheck')[0], [])
             self.assertEqual(self.runs(tool)[0], [])
 
-    def test_a_probe_goes_on_after_a_step_that_stopped_as_before(self):
+    def test_a_probe_goes_on_after_a_step_without_a_verdict(self):
         with self.harness(racecheck=('checker_execution', {})) as tool:
-            tool.stopped_unproven = lambda result: result['stage'] == 'racecheck'
             self.check(tool)
             self.assertEqual(self.ran, list(PROBE))
             self.assertEqual(self.runs(tool)[0], ['racecheck'])

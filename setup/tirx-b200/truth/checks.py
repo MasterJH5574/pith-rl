@@ -348,7 +348,7 @@ def _facts_are_said(view, said, kernel, facts):
 
 
 # ---- All views of one kernel -----------------------------------------------------------------------
-STOPPED_AT = re.compile(r'^(\w+) (?:finished|did not finish)[:;]? .*?(?:at|from) (\w+);')
+STOPPED_AT = re.compile(r'^(\w+) (?:finished|did not finish)[:;]? .*?(?:at|from) (\w+)[;,]')  # the first step named
 GIVES_NONE = re.compile(r'^(\w+) gives no verdict|^No thread can continue')
 
 

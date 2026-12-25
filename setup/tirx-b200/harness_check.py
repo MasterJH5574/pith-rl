@@ -309,7 +309,7 @@ def stopped_on_unproven(report):
 
 def stopped_unproven(result):
     """Whether a check without a verdict stopped on an error of which no finding is about the check itself: each is a
-    possible issue that proves nothing (diagnostic). A probe runs its next step after such a check."""
+    possible issue that proves nothing (diagnostic)."""
     return result.get('failure_kind') == 'checker_execution' and stopped_on_unproven(result.get('report') or {})
 
 
@@ -2750,10 +2750,11 @@ def closing_line(result, reason, file, line=CLOSING_FINISHED, **more):
 
 
 def closing_outcome(result):
-    """The outcome of a finished check, for its closing progress line; of a probe, with the step that ended it."""
+    """The outcome of a finished check, for its closing progress line; of a probe, that of each step that did not pass, the
+    last one first, which the reason is about."""
     steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
-    at = next((name for name, step in reversed((steps or {}).items()) if outcome(step) != 'passed'), None)
-    return outcome(result) + (f'{" from" if outcome(result) == "no verdict" else " at"} {at}' if at else '')
+    ends = [(outcome(step), name) for name, step in reversed((steps or {}).items()) if outcome(step) != 'passed']
+    return ', '.join(f'{end} {"from" if end == "no verdict" else "at"} {name}' for end, name in ends) or outcome(result)
 
 
 # The steps of a probe. racecheck comes before synccheck, as in the CPU gate (cpu_gate.checks_and_diagnosis): most
@@ -2773,9 +2774,11 @@ def check(path, mode, entry=None):
                     PROGRESS.step(name, names, steps)
                 result = check(path, name, entry)
             steps[name] = result
-            if result['status'] != 'passed' and not stopped_unproven(result):
+            # A failure ends the probe: a verdict, or a kernel that no step can load or compile. A step without a verdict says
+            # nothing about the ones after it: 14 probes in 8 episodes had ended there, two of them before a race.
+            if outcome(result) == 'failed':
                 break
-        # The last step that did not pass is the probe's result: an earlier one was stopped_unproven.
+        # The last step that did not pass is the probe's result: an earlier one had no verdict.
         result = next((one for one in reversed(steps.values()) if one['status'] != 'passed'), result)
         return {**{k: result[k] for k in ('status', 'stage', 'failure_kind')},
                 'source_sha256': result['source_sha256'], 'tool': mode,

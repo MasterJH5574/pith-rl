@@ -242,6 +242,11 @@ class ProgressStreamTests(HarnessTool):
             for tool, status, kind, steps, text in (
                     ('probe', 'failed', 'data_race', {'dump': {}, 'synccheck': {}, 'racecheck': {'failure_kind': 'data_race', 'status': 'failed'}}, 'failed at racecheck'),
                     ('probe', 'unsupported', 'checker_unsupported', {'dump': {}, 'synccheck': {'failure_kind': 'checker_unsupported', 'status': 'unsupported'}}, 'no verdict from synccheck'),
+                    ('probe', 'failed', 'numerical_mismatch', {
+                        'dump': {}, 'racecheck': {'failure_kind': 'checker_unsupported', 'status': 'unsupported'},
+                        'synccheck': {'failure_kind': 'checker_execution', 'status': 'failed'},
+                        'numsim': {'failure_kind': 'numerical_mismatch', 'status': 'failed'}},
+                     'failed at numsim, no verdict from synccheck, no verdict from racecheck'),
                     ('probe', 'failed', 'checker_execution', {}, 'no verdict'), ('dump', 'failed', 'compile_error', None, 'failed'),
                     ('racecheck', 'passed', None, None, 'passed')):
                 self.assertEqual(h.closing_outcome({'tool': tool, 'status': status, 'failure_kind': kind, 'report': {'steps': steps}}),
