@@ -152,7 +152,9 @@ copy and the sandbox builds cold, as before. Each `run` and `cpu_gate` result
 carries `numsim_cache.cache_hit`, which is false when a dependency build was new
 or replaced. The gate also writes `preflight-NNN.timing.json` and a
 `tirx-gate-cache` stderr line. An executor with `"numsim_prebuilt": false`
-passes `--cold-numsim`; only validation uses it.
+passes `--cold-numsim`; only validation uses it. The CPU gate grades no kernel in
+a cold sandbox, so the launchers refuse a node where sandboxes would start cold
+(`localize_rootfs.require_prebuilt`).
 `validate_numsim_prebuilt.sh <candidate>` compares cold and prebuilt checks.
 
 ### Replacing the harness (sandbox image v4)

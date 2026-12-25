@@ -21,8 +21,9 @@ build_sandbox_image.sh on the stopped build container, after the additions are i
    /opt/task-provenance.json, which promotion and localization verify against the image digest.
 
 Generated code uses target-cpu=native. A sandbox on a node whose CPU differs from this build node
-skips the prebuilt cache (the worker compares the CPU identity) and builds cold, as before, unless
-its arm was given a layer built on such a node (prebuild_numsim_layer.py, TIRX_NUMSIM_LAYER).
+skips the prebuilt cache (the worker compares the CPU identity) and builds cold, so the launchers
+refuse such a node (localize_rootfs.require_prebuilt), unless the run was given a layer built on one
+(prebuild_numsim_layer.py, TIRX_NUMSIM_LAYER).
 
 usage: prebuild_numsim_cache.py <enroot container name> <container rootfs dir> <scratch dir>
 """

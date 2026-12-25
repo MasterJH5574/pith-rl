@@ -17,9 +17,13 @@ of a step that localizes the same validated executor gets the same path. As a sc
 (`localize_rootfs.py <executor.json>`) it localizes on this node, for the second node of the
 PithTrain layout when sandboxes spread over both (cluster_one_step_pithtrain.sh), and prints the
 path, the node and its CPU model (the image's prebuilt NumSim cache is keyed to the build node's).
+
+require_prebuilt(runtime), which the script calls too, then refuses a node whose sandboxes would not get
+that cache: every launcher calls it on each node that takes sandboxes, before an engine or a trainer starts.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -66,6 +70,32 @@ def localize(runtime):
     return local
 
 
+def require_prebuilt(runtime):
+    """Refuse a run whose sandboxes on this node would start without the prebuilt simulator cache: the CPU gate grades no
+    kernel there (checked_evaluator.UnseededGateSandbox), so the whole run would give no grade. Seeds a scratch directory
+    as a sandbox's worker does (enroot_worker), from the run's NumSim layer or the localized image. Call it after
+    localize(), on each node that takes sandboxes. None for a runtime that asks for cold sandboxes (a validation)."""
+    if runtime.get('numsim_prebuilt', True) is False:
+        return None
+    sys.path.insert(0, str(HERE.parents[2]))
+    from examples.tirx_agent import enroot_worker
+    from examples.tirx_agent.enroot_environment import numsim_layer
+    task = next(iter(runtime['tasks']))
+    layer = numsim_layer(runtime, task)
+    with tempfile.TemporaryDirectory(prefix='pith-rl-seed-check-') as workspace:
+        if layer:
+            seed = enroot_worker.seed_from_layer(layer['cache'], layer['manifest_sha256'], workspace)
+        else:
+            seed = enroot_worker.seed_from_image(runtime['tasks'][task]['rootfs'], workspace)
+    if not seed['seeded']:
+        raise RuntimeError(
+            f'Run not started: no sandbox on {socket.gethostname()} would get the prebuilt simulator cache '
+            f'({"NumSim layer " + layer["cache"] if layer else "the image cache"}: {seed["reason"]}), and without it no '
+            'kernel is graded. Build a layer on this node (setup/tirx-b200/rl/prebuild_numsim_layer.sh) and name its '
+            'layer.json in TIRX_NUMSIM_LAYER, or run on a node that the cache fits.')
+    return seed
+
+
 def cpu_model():
     for line in Path('/proc/cpuinfo').read_text().splitlines():
         if line.startswith('model name'):
@@ -75,4 +105,5 @@ def cpu_model():
 
 if __name__ == '__main__':
     runtime = json.loads(Path(sys.argv[1]).read_text())
-    print(json.dumps({'node': socket.gethostname(), 'rootfs': localize(runtime), 'cpu_model': cpu_model()}), flush=True)
+    print(json.dumps({'node': socket.gethostname(), 'rootfs': localize(runtime), 'cpu_model': cpu_model(),
+                      'numsim_prebuilt': require_prebuilt(runtime)}), flush=True)
