@@ -2739,7 +2739,7 @@ class Progress:
 # and 773 of them still showed this line, which the shell prints and no pipe behind the check takes.
 CLOSING_FINISHED = '{tool} finished: {outcome}; result in {file}{reason}'
 CLOSING_REASON = '. Reason: {reason}'
-CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running; result in {file}'
+CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running{open}; result in {file}'
 
 
 def closing_line(result, reason, file, line=CLOSING_FINISHED, **more):
@@ -3649,6 +3649,7 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     kept = kept if (kept.get('status'), kept.get('command_pid')) == ('unfinished', os.getpid()) else {}
     running = kept.get('running') or options.mode
     steps = (kept.get('report') or {}).get('steps') or {}
+    undecided = [name for name, step in steps.items() if outcome(step) == 'no verdict']
     name, (limit, _) = signal.Signals(end['signal']).name, resource.getrlimit(resource.RLIMIT_CPU)
     if end['stopped']:
         how = STOPPED_BY.get(name, CRASHED.format(signal=name))
@@ -3660,7 +3661,7 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
         how = CRASHED.format(signal=name)
     reason = ENDED_REASON.format(tool=options.mode, how=how, running=running, seconds=end['seconds'])
     if steps:
-        reason += ENDED_STEPS.format(steps=', '.join(steps))
+        reason += ENDED_STEPS.format(steps=', '.join(name + ' without a verdict' * (name in undecided) for name in steps))
     large = kept.get('large_expression')
     if isinstance(large, str):
         reason += ' ' + large[:1].upper() + large[1:]
@@ -3679,7 +3680,9 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     stream = progress_stream() if stdout is None else None
     if stream is not None:
         try:
-            os.write(stream, (CLOSING_ENDED.format(tool=options.mode, how=how, running=running, file=path) + '\n').encode())
+            os.write(stream, (CLOSING_ENDED.format(
+                tool=options.mode, how=how, running=running, file=path,
+                open=''.join(f', no verdict from {name}' for name in undecided)) + '\n').encode())
         except OSError:
             pass
 

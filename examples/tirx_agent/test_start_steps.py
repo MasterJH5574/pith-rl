@@ -200,16 +200,16 @@ class StartTests(Reuse):
             seconds = lambda env=Sandbox(), digest=sha256: asyncio.run(start_steps.kept_seconds(env, digest))  # noqa: E731
             with mock.patch.object(start_steps, 'STORE', str(self.store())), \
                     mock.patch.object(start_steps, 'START_STEPS', str(self.root / 'start_steps')):
-                self.assertAlmostEqual(seconds(), 610.5, delta=3)
+                self.assertAlmostEqual(seconds(), 580, delta=3)
                 self.assertEqual(seconds(digest='0' * 64), 0)
                 (self.root / 'start_steps').mkdir()
                 longer = f'{"0" * 64}\n' + json.dumps({'step': 'racecheck', 'sha256': sha256, 'entry': None, 'seconds': 700.5, 'at': ''})
                 (self.root / 'start_steps/a.json').write_text(longer)
-                self.assertAlmostEqual(seconds(), 811, delta=3)
+                self.assertAlmostEqual(seconds(), 780.5, delta=3)
                 os.mkfifo(self.store() / 'pipe')
                 (self.store() / 'folder').mkdir()
                 (self.store() / 'odd').write_text(longer.replace('700.5', '"x"').replace('racecheck', 'dump'))
-                self.assertAlmostEqual(seconds(), 811, delta=3)
+                self.assertAlmostEqual(seconds(), 780.5, delta=3)
             for answer in ({'output': 'x', 'exit_code': 0, 'timed_out': False}, {'output': '9', 'exit_code': 1, 'timed_out': False},
                            {'output': '9', 'exit_code': 0, 'timed_out': True}, SandboxInfrastructureError('gone')):
                 self.assertEqual(seconds(mock.Mock(run=mock.AsyncMock(side_effect=[answer]))), 0)

@@ -336,6 +336,15 @@ class StoppedCheckTests(unittest.TestCase):
         self.assertEqual(printed['report'], {'verdict': None, 'findings': [],
                                              'summary': 'racecheck produced no report (see reason).'})
 
+    def test_a_stopped_probe_names_the_steps_without_a_verdict(self):
+        end = ("s = json.loads(PROGRESS.artifact.read_text()); "
+               "s['report']['steps']['racecheck'].update(status='failed', failure_kind='checker_execution'); "
+               "PROGRESS.artifact.write_text(json.dumps(s)); os.kill(os.getpid(), 9)")
+        _, out, saved = self.command('probe', 'synccheck', end)
+        for result in (json.loads(out), saved):
+            self.assertIn('The steps before it finished (dump, racecheck without a verdict); their', result['reason'])
+        self.assertRegex(self.err, r'\nprobe did not finish: it was killed .* while synccheck was running, no verdict from racecheck; result in ')
+
     def test_a_large_expression_is_named_as_the_check_runs_and_in_a_stopped_result(self):
         place = 'type("L", (), dict(source_name=type("N", (), dict(name=str(path))), start_line=7))'
         text = 'he largest expression of the kernel (kernel.py:7) has 229,374 operations once written out.'

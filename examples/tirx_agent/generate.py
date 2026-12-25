@@ -932,7 +932,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 sample.metadata['tirx_start_steps'] = {'available': False, 'reason': f'the sandbox did not get the record: {unused}'}
                 print(f'{directory.name}: start kernel {start.id}: its checks run as usual ({unused})', flush=True)
             if long_check_from_probe and check_reuse:
-                checked.kept_seconds = lambda sha256: start_steps.kept_seconds(env, sha256)
+                async def kept_seconds(sha256):
+                    try:
+                        return await start_steps.kept_seconds(env, sha256)
+                    finally:
+                        tracker.call = 'evaluate'  # which asks: a failure after this is one of its sandboxes, not of env
+                checked.kept_seconds = kept_seconds
             if runner:
                 await run_tool.seed(env, launch_deadline=launch_deadline)
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
