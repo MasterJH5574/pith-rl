@@ -133,15 +133,19 @@ class CorrectnessTests(unittest.IsolatedAsyncioTestCase):
         for word in ('secret', 'worker_steps', 'service_lease', 'client_timing', 'worker_cpu', 'latency', 'request-'):
             self.assertNotIn(word, text)
 
-    async def test_off_by_default_and_a_missing_or_foreign_record_is_said(self):
+    async def test_a_start_without_a_record_is_refused_with_and_without_the_option(self):
+        for on in (None, False, True):
+            with self.assertRaisesRegex(ValueError, f'{VARIANT.id}.*no correctness record.*{VARIANT.sha256}'):
+                self.configure(on=on)
+        self.store({**correctness(), 'task_id': 'other'})
+        with self.assertRaisesRegex(ValueError, f'{VARIANT.id}.*another schema, kernel or task'):
+            self.configure()
+        self.assertEqual(self.requests, [])
+
+    async def test_off_by_default(self):
+        self.store(correctness())
         self.assertEqual(self.configure(on=None), (None, None))
         self.assertEqual(self.configure(variant=None), (None, None))
-        record = {'sha256': VARIANT.sha256, 'used': False}
-        self.assertEqual(self.configure(), (None, {**record, 'reason': 'no correctness record'}))
-        self.store({**correctness(), 'task_id': 'other'})
-        grade, record = self.configure()
-        self.assertIsNone(grade)
-        self.assertIn('another schema, kernel or task', record['reason'])
         self.assertEqual(self.requests, [])
         with self.assertRaisesRegex(ValueError, 'true or false'):
             self.configure(on='yes')
@@ -212,11 +216,13 @@ class CorrectnessTests(unittest.IsolatedAsyncioTestCase):
     def test_committed_records_are_of_registered_start_kernels_that_passed(self):
         known = {v.sha256 for v in start_kernel.variants().values()}
         paths = list(start_grade.CORRECTNESS.glob('*'))
-        self.assertEqual({p.stem for p in paths}, known)
+        self.assertLessEqual({p.stem for p in paths}, known)  # one without a record starts no episode (configure)
         self.assertEqual(start_grade.failed_kernels(), [])
         for variant in start_kernel.variants().values():
             with self.subTest(variant.id):
                 record, reason = start_grade.load_correctness(variant)
+                if reason == 'no correctness record':
+                    continue
                 self.assertIsNone(reason)
                 self.assertEqual({c['report']['verdict'] for c in record['report']['cpu_checks'].values()}, {'clean'})
                 self.assertIsInstance(record['large_compile'], bool)
