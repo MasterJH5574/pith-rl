@@ -70,6 +70,24 @@ def check_parameters(oracle, params):
     return ranks
 
 
+# The bits an output element holds before the launch where its oracle put NaN: a NaN that no computation gives. NumSim and
+# NumPy compute 0x7fc0, 0xffc0 and 0x7fff in BF16 (0x7e00, 0xfe00 and 0x7fff in FP16; 0x7fc00000, 0xffc00000 and 0x7fffffff
+# in FP32), so an element that still has these bits was not written, or got its value from one that was not.
+UNWRITTEN = {'bfloat16': 0x7fe5, 'float16': 0x7f25, 'float32': 0x7fe5a5a5}
+
+
+def mark_unwritten(oracle, name, array):
+    """The array of an output or inout buffer with UNWRITTEN in place of NumPy's NaN; its other NaNs, the random padding
+    of a state buffer, stay. An OUT buffer of bytes is taken as the arrays that its oracle's split() reads in it."""
+    marked = np.ascontiguousarray(array).copy()
+    for part in oracle.split(marked) if name == 'OUT' and hasattr(oracle, 'split') else [marked]:
+        code = UNWRITTEN.get(str(part.dtype))
+        if code is not None:
+            bits = part.view(f'uint{8 * part.itemsize}')
+            bits[bits == np.full(1, np.nan, part.dtype).view(bits.dtype)] = code
+    return marked
+
+
 def initial_state(oracle, inputs, expected):
     """Every buffer's contents before the kernel runs, in BUFFERS order and dtype."""
     state = {**inputs, **oracle.initial_outputs(inputs, expected)}
@@ -77,6 +95,8 @@ def initial_state(oracle, inputs, expected):
         array = state.get(name)
         if array is None or tuple(array.shape) != tuple(shape) or str(array.dtype) != dtype:
             raise RuntimeError(f'Trusted case is missing or malformed for buffer {name}')
+        if role != 'input':
+            state[name] = mark_unwritten(oracle, name, array)
     if set(state) != set(parameter_names(oracle)):
         raise RuntimeError('Trusted case has buffers outside BUFFERS')
     return {name: np.ascontiguousarray(state[name]) for name in parameter_names(oracle)}

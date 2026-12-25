@@ -141,7 +141,8 @@ class CaseTests(unittest.TestCase):
                                   part['samples'][0]['actual']),
                                  (output, 1, list(np.unravel_index(70, good.shape)), float(np.array(1e4, good.dtype))))
                 part, = case.report({})['mismatches']  # never written: NaN
-                self.assertEqual((part['failed'], part['still_initial']), (good.size, {'elements': good.size}))
+                self.assertEqual((part['failed'], part['still_initial']), (good.size, {
+                    'elements': good.size, 'meaning': self.cases.HELD_FILL}))
 
     def test_a_changed_input_is_shown_and_a_failing_description_keeps_the_verdict(self):
         case = self.cases.registry_case(entry_of('silu_and_mul'))
@@ -226,18 +227,19 @@ class FailedWhereTests(unittest.TestCase):
         for value in ('123', '77'):
             self.assertNotIn(value, json.dumps(found))
 
-    def test_elements_the_kernel_never_wrote(self):
+    def test_elements_that_hold_the_bits_from_before(self):
         before = {'X': np.zeros(4, 'float32'), 'D': np.full((4, 8), np.nan, 'float32')}
         expected = {'D': np.ones((4, 8), 'float32')}
         oracle, out = self.oracle(), expected['D'].copy()
         out[1:3, 6:] = np.nan
         out[0, 0] = 5
+        meaning = importlib.import_module('public_case').HELD_NAN  # this case is filled with NumPy's NaN
         part, = self.failed_where(oracle, before, {**before, 'D': out}, expected)
-        self.assertEqual((part['failed'], part['still_initial']), (5, {'elements': 4, 'axes': [
+        self.assertEqual((part['failed'], part['still_initial']), (5, {'elements': 4, 'meaning': meaning, 'axes': [
             {'axis': 0, 'indices_holding': 2, 'of': 4, 'indices': '1-2'},
             {'axis': 1, 'indices_holding': 2, 'of': 8, 'indices': '6-7'}]}))
         part, = self.failed_where(oracle, before, before, expected)  # nothing written: no ranges to repeat
-        self.assertEqual((part['failed'], part['still_initial']), (32, {'elements': 32}))
+        self.assertEqual((part['failed'], part['still_initial']), (32, {'elements': 32, 'meaning': meaning}))
         # An oracle that cannot assess the buffers before the launch: the rest of the detail stays.
         assess = oracle.assess
         def once(state, after, wanted):
@@ -343,6 +345,129 @@ class NumsimPaddingTests(sandbox.HarnessCheckRegistryTests):
                         self.assertEqual('evaluate runs other cases' in printer.text(), report['ok'])
                         self.assertEqual('(padding, must not change)' in printer.text(), damage is padding)
 
+
+class HeldTextTests(sandbox.HarnessCheckRegistryTests):
+    """What numsim, run_kernel.py --task-case and evaluate say of wrong elements that hold their old bits, for kernels that
+    wrote them or did not: gqa_varlen_prefill episode 17, whose kernel computed NaN, read that nothing was written."""
+    CLAIMS_NOT_WRITTEN = 'most likely not written, or computed from an output or padding element that was not written'
+    CLAIMS_VALUE = 'each was either not written or written with the value it already held'
+
+    def texts(self, task, write):
+        """The three texts on a kernel that does write(output array, the correct one)."""
+        from .core import _failed_where
+        spec = entry_of(task)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            path.write_text('kernel source')
+
+            def engine(oracle, func, inputs, outputs):
+                for name, good in self.correct(oracle, func, inputs, outputs).items():
+                    write(as_bits(inputs[name]).reshape(-1), as_bits(np.ascontiguousarray(good)).reshape(-1))
+                return {name: inputs[name] for name in outputs}
+            with self.tool(task, engine) as tool:
+                result = tool.check(path, 'numsim')
+                self.assertEqual(result['failure_kind'], 'numerical_mismatch')
+                shown = tool.reason_of(result)
+        case = self.cases.registry_case(spec)
+        oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
+        after = {name: array.copy() for name, array in case.before.items()}
+        for name, good in CaseTests.correct(self, case, oracle).items():
+            write(as_bits(after[name]).reshape(-1), as_bits(good).reshape(-1))
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        printer = kernel.Printer()
+        kernel.compare_case(printer, case, after)
+        where = [{**part, 'positions': []} for part in case.report(after)['mismatches']]  # as failed_where
+        return shown, printer.text(), _failed_where(where)[0]
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        self.cases = importlib.import_module('public_case')
+        self.worker = importlib.import_module('task_worker')
+
+    def test_not_written_and_written_as_nan_read_differently(self):
+        for task in ('gemm', 'gdn_prefill'):  # BF16, and BF16 with FP32 in one buffer of bytes
+            for text in self.texts(task, lambda output, good: None):
+                with self.subTest(task=task, text=text[:60]):
+                    self.assertIn(f'hold the same bytes as before the launch ({self.CLAIMS_NOT_WRITTEN})', text)
+                    self.assertNotIn('NaN', text)
+        for code in (0x7fc0, 0xffc0, 0x7fff):  # what NumSim computes for 0/0, inf - inf and a conversion
+            for text in self.texts('gemm', lambda output, good: output.fill(code)):
+                with self.subTest(code=hex(code), text=text[:60]):
+                    self.assertIn('were written as NaN', text)
+                    self.assertNotIn('before the launch', text)
+
+    def test_a_state_buffer_says_it_of_its_output_column_alone(self):
+        state, output = self.cases.registry_case(entry_of('gdn_decode')).report({})['mismatches']
+        self.assertEqual((state['still_initial']['meaning'], output['still_initial']['meaning']),
+                         (self.cases.HELD, self.cases.HELD_FILL))
+
+    def test_each_of_the_two_is_counted_where_it_is(self):
+        def some(output, good):
+            output[:] = good
+            output[:128] = 0x7fff
+            output[128:384] = self.worker.UNWRITTEN['bfloat16']
+        for text in self.texts('gemm', some):
+            with self.subTest(text=text[:60]):
+                self.assertRegex(text, r'\b256 (of \S+ (384|wrong elements) )?hold the same bytes')
+                self.assertRegex(text, r'\b128 (of \S+ (384|wrong elements) )?were written as NaN')
+
+    def test_outputs_begin_with_a_nan_that_kernels_do_not_compute(self):
+        """In every task: the fill is NaN, no element has NumPy's NaN any more, and a kernel that writes nothing fails."""
+        for spec in task_registry.tasks().values():
+            entry = entry_of(spec.name)
+            if 'numsim_case' not in vars(importlib.import_module(entry['oracle']['module'].removesuffix('.py'))):
+                continue
+            with self.subTest(task=spec.name):
+                case = self.cases.registry_case(entry)
+                oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
+                self.assertFalse(case.report({}, detail=False)['ok'])
+                for name, _, _, role in case.buffers:
+                    if role == 'input':
+                        continue
+                    array = case.before[name]
+                    for part in oracle.split(array) if name == 'OUT' and hasattr(oracle, 'split') else [array]:
+                        code = self.worker.UNWRITTEN.get(str(part.dtype))
+                        if code is not None:
+                            nan = as_bits(np.full(1, np.nan, part.dtype))[0]
+                            self.assertFalse((as_bits(part) == nan).any())
+                            marked = part[as_bits(part) == code]
+                            self.assertTrue(np.isnan(marked).all())
+                            if role == 'output':
+                                self.assertEqual(marked.size, part.size)
+
+    def test_the_payload_survives_the_types_an_oracle_reads_it_in(self):
+        import ml_dtypes
+        for name, code in self.worker.UNWRITTEN.items():
+            values = np.array([code], f'u{2 + 2 * (name == "float32")}').view(np.dtype(getattr(ml_dtypes, name, name)))
+            for dtype in (values.dtype, 'float32', 'float64'):
+                self.assertTrue(self.cases.unwritten(values.astype(dtype)).all())
+                self.assertFalse(self.cases.unwritten(np.full(1, np.nan, values.dtype).astype(dtype)).any())
+
+    def test_an_output_that_did_not_begin_as_nan(self):
+        for write in (lambda output, good: None, lambda output, good: output.fill(output[0])):  # top_k_top_p begins with -1
+            for text in self.texts('top_k_top_p', write):
+                self.assertIn(self.CLAIMS_VALUE, text)
+                self.assertNotIn('NaN', text)
+
+    def test_show_prints_values_of_different_shapes(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')  # episode 17 got NumPy's error for a tuple like this
+        self.assertEqual(kernel.formatted((np.arange(3), 3, [[0, 1], [5]])), '([0 1 2],\n 3,\n [[0 1],\n  [5]])')
+        self.assertEqual(kernel.formatted((1, 2)), '[1 2]')  # one array, as before
+        self.assertTrue(kernel.formatted([[0], *range(99)]).endswith(',\n ... (68 more)]'))
+
+    def test_the_run_and_its_help_say_what_was_compared(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        self.assertEqual((kernel.CHANGED, kernel.SAME), ('output (its bytes changed)', 'same bytes as before the launch'))
+        help_text = ' '.join(kernel.__doc__.split())
+        self.assertIn('every parameter not set, inputs as well as outputs, holds before the launch', help_text)
+        self.assertNotIn('nan shows unwritten elements', help_text)
+
+
+for _name in dir(sandbox.HarnessCheckRegistryTests):
+    if _name.startswith('test_'):
+        setattr(HeldTextTests, _name, None)
 
 # Only its own test: the inherited ones run in test_registry_sandbox.
 for _name in dir(sandbox.HarnessCheckRegistryTests):

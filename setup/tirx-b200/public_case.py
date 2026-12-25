@@ -216,13 +216,41 @@ def along_axes(mask, real, most=False):
     return axes
 
 
+HELD = 'each was either not written or written with the value it already held'
+HELD_NAN = 'they were NaN before it, so each was either not written or written as NaN'
+HELD_FILL = 'most likely not written, or computed from an output or padding element that was not written'
+
+
+def unwritten(values):
+    """Where the values are the NaN that outputs begin with (task_worker.UNWRITTEN), also in a wider type that an oracle
+    converted them to, which keeps the payload."""
+    from task_worker import UNWRITTEN
+    mask = np.zeros(values.shape, bool)
+    for name, code in UNWRITTEN.items() if values.dtype.kind not in 'iub' else ():
+        import ml_dtypes
+        dtype = np.dtype(getattr(ml_dtypes, name, name))
+        if dtype == values.dtype or dtype.itemsize < values.itemsize:
+            mask |= bits(values) == bits(np.array([code], f'uint{8 * dtype.itemsize}').view(dtype).astype(values.dtype))
+    return mask
+
+
+def held(values):
+    """What it means that elements with these values hold the same bits as before the launch. In general the bits cannot
+    tell a kernel that wrote nothing from one that wrote them again: outputs began with the NaN that kernels compute, and
+    an episode whose kernel computed NaN everywhere read that nothing was written. A kernel computes `unwritten` only by
+    chance (random bits), but in NumSim a sum keeps the payload of a NaN it reads, also from the padding of a state buffer."""
+    if unwritten(values).all():
+        return HELD_FILL
+    return HELD_NAN if values.dtype.kind not in 'iub' and np.isnan(values).all() else HELD
+
+
 def difference(output, actual, expected, failed, rows=None, start=None, initial=None):
     """The bounded description of one output's failed elements: how many, which indices of each axis they
     lie on, and SAMPLES of them evenly spaced over the failed ones in index order. rows: the mask of the
     output's rows that are checked, when the arrays hold only those. start: the arrays' first index in the
     output, when they are a slice of it. initial: `actual` before the launch; `still_initial` then counts the
-    failed elements that hold the same bits as then (which a kernel that never writes them leaves), and says
-    where they are unless it is all of them."""
+    failed elements that hold the same bits as then, says what that means (held) and where they are unless it is
+    all of them, and `written_as_nan` those that are NaN now with other bits than the `unwritten` ones they began with."""
     start = start or [0] * failed.ndim
     axis0 = np.arange(failed.shape[0]) + start[0] if rows is None else np.flatnonzero(rows)
     flat = np.flatnonzero(failed)
@@ -233,12 +261,20 @@ def difference(output, actual, expected, failed, rows=None, start=None, initial=
     real = [axis0, *(np.arange(size) + first for size, first in zip(failed.shape[1:], start[1:]))]
     result['axes'] = along_axes(failed, real, most=True)
     if initial is not None and initial.shape == actual.shape and initial.dtype == actual.dtype:
-        kept = failed & (bits(actual) == bits(initial))
-        if kept.any():
-            where = {} if (kept == failed).all() else {'axes': [
+        def some(mask):
+            return {'elements': int(mask.sum())}, {} if (mask == failed).all() else {'axes': [
                 {'axis': axis['axis'], 'indices_holding': axis['indices_failing'], 'of': axis['of'],
-                 'indices': axis['indices']} for axis in along_axes(kept, real)]}
-            result['still_initial'] = {'elements': int(kept.sum()), **where}
+                 'indices': axis['indices']} for axis in along_axes(mask, real)]}
+        same = bits(actual) == bits(initial)
+        kept = failed & same
+        if kept.any():
+            count, where = some(kept)
+            result['still_initial'] = {**count, 'meaning': held(actual[kept]), **where}
+        if actual.dtype.kind not in 'iub':
+            wrote_nan = failed & ~same & np.isnan(actual) & unwritten(initial)
+            if wrote_nan.any():
+                count, where = some(wrote_nan)
+                result['written_as_nan'] = {**count, **where}
     for at in flat[np.unique(np.linspace(0, len(flat) - 1, SAMPLES).astype('int64'))]:
         index = np.unravel_index(at, failed.shape)
         values = [shown(array[index]) for array in (actual, expected)]

@@ -489,9 +489,7 @@ class RunKernelCheckTest(unittest.TestCase):
             self.assertEqual(refused[1], 2, argv)
         text, code = self.check('--set', 'X=[[1, 2], [3]]')
         self.assertEqual((text.split(':')[0:2], code), (['run_kernel', ' ValueError'], 1))
-        text, code = self.check('--show', 'X[0, 0:4], X[1, 0:2]')  # printing a ragged tuple fails for any values
-        self.assertIn("run_kernel: --show 'X[0, 0:4], X[1, 0:2]': ValueError: ", text)
-        self.assertEqual(code, 2)
+        self.assertIsNone(self.check('--show', 'X[0, 0:4], X[1, 0:2]'))  # a ragged tuple can be printed
         for expression, expected in {'Y.nothing': 'AttributeError', 'np.nothing(Y)': 'AttributeError', 'Y.reshape(3, 5)': 'ValueError',
                                      'np.abs(Y - X[:3]).max()': 'ValueError', 'Y.max() + other': "NameError: name 'other'",
                                      'float(Y[0, 4])': 'IndexError'}.items():
