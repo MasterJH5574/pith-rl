@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import stat
@@ -49,6 +50,9 @@ PROBE = '/opt/.tirx-prebuild-readonly-probe'
 # enroot's start hooks rewrite these on every start, before the rootfs turns read-only. They are
 # not prebuild output; compare_image_trees still checks the exported image against the base.
 ENROOT_HOOK_PATHS = frozenset(('.lock', 'etc/apt/apt.conf.d/enroot', 'etc/group', 'etc/localtime', 'etc/passwd'))
+# The copies through which the hook 10-shadow.sh rewrites the last two (mktemp's names, and what grpck, pwck and the
+# hook derive from them). They last a moment, but another container that starts on the same rootfs has its own.
+ENROOT_HOOK_COPY = re.compile(r'etc/\.(?:passwd|group)\.[A-Za-z0-9]{6}(?![A-Za-z0-9])[^/]*')
 
 
 def listing(rootfs):
@@ -57,8 +61,10 @@ def listing(rootfs):
     for directory, dirnames, filenames in os.walk(rootfs):
         for name in dirnames + filenames:
             path = os.path.join(directory, name)
-            info = os.lstat(path)
             relative = os.path.relpath(path, rootfs)
+            if ENROOT_HOOK_COPY.fullmatch(relative):
+                continue
+            info = os.lstat(path)
             if stat.S_ISDIR(info.st_mode):
                 entries[relative] = ('d', info.st_mode)
             else:

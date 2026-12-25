@@ -1,5 +1,6 @@
 """Image-baked NumSim build cache: export, fail-closed seeding, miss detection, unchanged reports."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,39 @@ def fake_build(root):
     (build / 'locks').mkdir()
     os.utime(build / 'cargo-target' / ('a' * 64) / 'release' / 'deps' / 'libpyo3-2.rlib', ns=(10**18, 10**18))
     return build
+
+
+class RootfsListingTests(unittest.TestCase):
+    """The check that a prebuild changed nothing in a rootfs on which other containers start meanwhile."""
+
+    def setUp(self):
+        path = Path(__file__).parents[2] / 'setup/tirx-b200/rl/prebuild_numsim_cache.py'
+        spec = importlib.util.spec_from_file_location('prebuild_numsim_cache', path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def changed(self, *names, gone=()):
+        with tempfile.TemporaryDirectory() as directory:
+            (etc := Path(directory, 'etc')).mkdir()
+            before, lstat = self.module.listing(directory), os.lstat
+            for name in names:
+                (etc / name).touch()
+
+            def listed(path):
+                if os.path.basename(path) in gone:  # its container has finished starting since the directory was read
+                    raise FileNotFoundError(path)
+                return lstat(path)
+            with patch.object(self.module.os, 'lstat', listed):
+                return self.module.changes(before, self.module.listing(directory))
+
+    def test_the_start_of_another_container_is_no_change(self):
+        copies = ('.passwd.S7Oq9F', '.group.xY4KYW', '.group.xY4KYW-', '.passwd.S7Oq9F.lock')
+        self.assertEqual(self.changed(*copies), [])
+        self.assertEqual(self.changed(*copies, gone=copies), [])
+
+    def test_every_other_file_is_one(self):
+        names = ('.group.xY4KYWz', '.passwd.', '.shadow.S7Oq9F', 'passwd.S7Oq9F', 'shadow')
+        self.assertEqual(self.changed(*names), sorted(f'etc/{name}' for name in names))
 
 
 class PrebuiltSeedTests(unittest.TestCase):
