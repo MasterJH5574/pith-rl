@@ -855,6 +855,26 @@ class TaskMountTests(unittest.TestCase):
                 run('sleep 60 & kill $!; sleep .3', f'BASH_ENV={end}')
                 self.assertIn(enroot_worker.take_ended(count), (None, 1))
 
+    def test_a_command_cannot_signal_the_workers_process_group(self):
+        # The real entry program under a stand-in for the worker (enroot_worker.execute in a session of its own).
+        own = ['bwrap', '--unshare-pid', '--as-pid-1', '--die-with-parent', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+               '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--ro-bind', '/etc', '/etc', '--proc', '/proc',
+               '--dev', '/dev', '--dir', '/workspace', '--ro-bind', str(Path(__file__).with_name('enroot_entry.py')), '/entry.py',
+               '/usr/bin/python3', '/entry.py', str(32 * 1024**3), str(1024**3), '60']
+        if not shutil.which('bwrap') or subprocess.run([*own, '/bin/true'], capture_output=True).returncode:
+            self.skipTest('the entry program does not run here')
+        worker = ('import json, sys, time; sys.path.insert(0, sys.argv[1]); import enroot_worker as w; own = json.loads(sys.argv[2])\n'
+                  'for command, timeout in json.loads(sys.argv[3]):\n'
+                  '    r = w.execute(own + ["/bin/bash", "-c", command], timeout=timeout, limit=16000)\n'
+                  '    print(json.dumps([r["exit_code"], r["timed_out"], r["stdout"].decode(), r["wall_seconds"] < 5]), flush=True)\n')
+        # kill 0 from the shell and from a child; then the time limit, which still ends the command.
+        commands = [('kill 0; echo after', 20), ('kill -HUP 0; echo after', 20), ('sleep 60 & kill -KILL 0; echo after', 20),
+                    ('(kill -USR2 0); echo after', 20), ('sleep 5 & sleep 5', 1), ('echo last', 20)]
+        ran = subprocess.run([sys.executable, '-B', '-c', worker, str(Path(__file__).parent), json.dumps(own), json.dumps(commands)],
+                             capture_output=True, text=True, start_new_session=True, timeout=60)
+        self.assertEqual([json.loads(line) for line in ran.stdout.splitlines()],
+                         [[0, False, 'after\n', True]] * 4 + [[-9, True, '', True], [0, False, 'last\n', True]], ran.stderr)
+
     def test_the_count_of_ended_processes_is_taken_once_and_only_as_a_number(self):
         from . import enroot_worker
         with tempfile.TemporaryDirectory() as directory:
