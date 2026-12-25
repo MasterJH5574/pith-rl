@@ -1,8 +1,10 @@
 """endless_iteration.py: an iteration over a TIRx value ends with harness_check.py's text, in run_kernel.py and in a plain import."""
 import importlib
+import json
 import operator
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -200,6 +202,24 @@ class CompilerErrorTests(unittest.TestCase):
                      f'Compilation error:\n{WARNING}', 'Compilation error:\nx.cu(1): warning #1-D: this is an error: no\n  error: 1;\n'):
             with self.subTest(text[:60]):
                 self.assertIsNone(self.errors(text, 4000))
+
+    def test_the_lines_of_several_errors_come_before_their_source_lines(self):
+        source = '    f(' + 'a' * 330 + ');\n' + ' ' * 215 + '^\n'
+        lines = [f'k.cu({n}): error: identifier "v{n}" is undefined' for n in range(8)]
+        count = '8 errors detected in the compilation of "k.cu".'
+        text = 'NVRTC compilation failed:\n' + WARNING + '\n'.join(f'{line}\n{source}' for line in lines) + '\n' + count + '\n'
+        first = '\n'.join(['NVRTC compilation failed:', *lines, count])
+        whole = self.errors(text, 100_000)
+        self.assertEqual(whole, first + '\n\n' + '\n'.join(f'{line}\n{source}' for line in lines) + '\n' + count)
+        said = self.errors(text, 1500)
+        self.assertLessEqual(len(said), 1500)
+        self.assertTrue(said.startswith(first + '\n\n' + lines[0] + '\n    f(aaa'), said[:900])
+        shown, left_out = re.fullmatch(r'(.*)\n\.\.\. \[(\d+) characters left out\] \.\.\.\n', said, re.S).groups()
+        self.assertTrue(whole.startswith(shown))
+        self.assertEqual(int(left_out), len(whole) - len(shown))
+
+    def test_the_evaluators_sandbox_gets_the_module(self):
+        self.assertIn('endless_iteration.py', json.loads((BASE / 'tasks/index.json').read_text())['common_trusted_files'])
 
     def test_many_or_long_errors_keep_the_first_and_the_number(self):
         many = ''.join(ERROR.replace('469', str(line)) + '\n' for line in range(400)) + '400 errors detected in the compilation of "k.cu".\n'

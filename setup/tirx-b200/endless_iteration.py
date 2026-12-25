@@ -295,22 +295,23 @@ ERRORS_CUT = '\n... [{count} characters left out] ...\n'
 
 def compiler_errors(text, keep):
     """What a compiler's output says about errors, in its own lines and at most keep characters: each error with its place,
-    message, source line and notes, and the lines that belong to no diagnostic (the number of errors). None for any other
-    text, and for an output without an error."""
+    message, source line and notes, and the lines that belong to no diagnostic (the number of errors). Of several errors, or
+    of one that is too long, the lines that are not indented come first, so that a cut leaves out source lines before it
+    leaves out errors. None for any other text, and for an output without an error."""
     import re
     head = re.search(COMPILER_FAILED, text, re.MULTILINE)
     if head is None:
         return None
     # ahead: lines that introduce the next diagnostic ("In file included from a.h:3,") and go where it goes; last: where
     # the last diagnostic went, and its notes go.
-    kept, dropped, ahead, found = [], [], [], False
+    kept, dropped, ahead, found = [], [], [], 0
     last = block = dropped
     for line in text[head.end():].replace('\0', '').split('\n'):
         if line[:1].strip():
             start = re.match(DIAGNOSTIC, line, re.IGNORECASE)
             if start and not start['note']:
                 last = kept if start['error'] else dropped
-                found = found or last is kept
+                found += last is kept
             introduces = not start and last is dropped and line.rstrip()[-1] in ',:'
             block = ahead if introduces else last if start else kept
             if not introduces:
@@ -319,11 +320,17 @@ def compiler_errors(text, keep):
         block.append(line)
     if not found:
         return None
-    said = re.sub(r'\n\s*\n', '\n\n', '\n'.join([head[0].rstrip(), *kept, *ahead])).rstrip()
+    details = re.sub(r'\n\s*\n', '\n\n', '\n'.join([*kept, *ahead])).strip('\n').rstrip()
+    first = '\n'.join([head[0].rstrip(), *(line.rstrip() for line in kept + ahead if line[:1].strip())])
+    said = f'{head[0].rstrip()}\n{details}'
+    if len(said) <= keep and (found == 1 or said == first):
+        return said
+    said = first if details == first.split('\n', 1)[1] else f'{first}\n\n{details}'
     if len(said) <= keep:
         return said
-    end = said.rsplit('\n', 1)[1][-200:]  # the number of errors
-    room = keep - len(end) - len(ERRORS_CUT.format(count=len(said)))
+    cut = len(ERRORS_CUT.format(count=len(said)))
+    end = '' if len(first) + cut <= keep else first.rsplit('\n', 1)[1][-200:]  # the number of errors
+    room = keep - len(end) - cut
     return said[:room] + ERRORS_CUT.format(count=len(said) - room - len(end)) + end
 
 

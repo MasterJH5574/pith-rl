@@ -2592,7 +2592,7 @@ def failure(identity, stage, exc, message=None):
         result['compiler'] = 'tvm'
         text = str(exc)
         said, whole = message or text, nvrtc_errors_first(text)
-        errors = endless_iteration.compiler_errors(text, ERROR_KEPT)
+        errors = endless_iteration.compiler_errors(text, max(ERROR_KEPT - (len(said) - len(text)), ERROR_KEPT // 2))
         result['error'] = said.replace(text, errors or whole)[:ERROR_KEPT]
         if errors:
             result['compiler_output'] = said.replace(text, whole)[:ERROR_KEPT]
