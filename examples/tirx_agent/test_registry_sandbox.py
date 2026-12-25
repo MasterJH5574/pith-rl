@@ -909,6 +909,10 @@ class TaskMountTests(unittest.TestCase):
                     # Nothing of it reaches the output, wherever the command sent that.
                     ('exec 2>&1; sleep 60 & echo a', 0, 'a\n', '', 1),
                     (f'exec > {log} 2>&1; sleep 60 & echo a', 0, '', '', 1), (f'cat {log}', 0, 'a\n', '', None),
+                    # A tee of the shell's output ends with the shell and is not counted. The shell's own traps do not run for the count.
+                    (f'exec > >(tee {directory}/tee); echo a; exit 2', 2, 'a\n', '', None),
+                    (f'exec 2> >(tee {directory}/tee >&2); echo a >&2; sleep .1', 0, '', 'a\n', None),
+                    ("set -T; trap 'echo D >&2' DEBUG; true", 0, '', 'D\n', None), ('exec 1>&-; sleep 60 & true', 0, '', '', 1),
                     # A script and a shell that the command starts are not its shell.
                     ('bash -c "sleep .3 & echo ${BASH_ENV-unset}"; sleep .6', 0, 'unset\n', '', None),
                     ("python3 -c 'import os; os.kill(os.getpid(), 9)'", 137, '', None, None)):
