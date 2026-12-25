@@ -311,7 +311,7 @@ class EnrootEnvironment:
                                      output_limit_bytes=result.get('stdout_limit'))
             if isinstance(result.get('wall_seconds'), (int, float)):
                 self.last_run['wall_seconds'] = result['wall_seconds']
-            # The processes that were still running when the command ended (enroot_worker.COMMAND_END).
+            # The background processes that were stopped when the command ended (enroot_worker.COMMAND_END).
             if isinstance(result.get('ended_processes'), int):
                 self.last_run['ended_processes'] = result['ended_processes']
         output = result['stdout'].decode(errors='replace') + result['stderr']

@@ -35,6 +35,9 @@ NOT_RUN = 'checked before the GPU run: nothing ran on the GPU and the run was no
 # /tmp is the run's own new directory.
 ABSENT = ('/workspace', '/tmp')
 PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')
+# After the error of a first word such as `timeout` of a command line, which names a file: '/work/timeout'.
+COMMAND_AS_SCRIPT = ("\nkcoral_python: the arguments after '--' are Python's own, so {word} was taken as the file name of a "
+                     'Python script, not as a command')
 # tool_launcher.py's interpreter options that need no handling (its IGNORED), and -u.
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P', '-u'}
 RUN_KERNEL = '/workspace/.tirx/run_kernel.py'
@@ -307,7 +310,8 @@ def check_python(argv, gpu, *, local, cwd, env, launcher):
     state, relative, absolute = found
     if state == 'absent':
         if launcher:
-            raise Refused(f"FileNotFoundError: [Errno 2] No such file or directory: '{absolute}'", 1)
+            text = f"FileNotFoundError: [Errno 2] No such file or directory: '{absolute}'"
+            raise Refused(text + (COMMAND_AS_SCRIPT.format(word=value) if re.fullmatch(r'[\w-]+', value) else ''), 1)
         raise Refused(f"python: can't open file '{absolute}': [Errno 2] No such file or directory", 2)
     if state != 'file':
         return

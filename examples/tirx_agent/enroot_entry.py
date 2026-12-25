@@ -6,10 +6,28 @@ import resource
 import sys
 
 
+# The standard names of a process's own descriptors, which bash's <(...) and scripts that read /dev/stdin use. The sandbox's
+# /dev is an empty tmpfs with a few devices.
+DESCRIPTORS = {'fd': '/proc/self/fd', 'stdin': '/proc/self/fd/0', 'stdout': '/proc/self/fd/1', 'stderr': '/proc/self/fd/2'}
+
+
+def link_descriptors(directory='/dev'):
+    """Links to what /proc already shows each process: they reach nothing else. The judge's build sandbox runs as
+    another user than its /dev's owner and stays without them."""
+    if os.getuid() != 0:
+        return
+    for name, target in DESCRIPTORS.items():
+        try:
+            os.symlink(target, os.path.join(directory, name))
+        except FileExistsError:
+            pass
+
+
 def main():
     memory, storage, timeout = map(int, sys.argv[1:4])
     program = sys.argv[4:]
     libc = ctypes.CDLL(None, use_errno=True)
+    link_descriptors()
     # Root is only a user-namespace mapping, but its namespace capabilities
     # would still permit remounting the runtime. Drop bounding and active sets.
     if libc.prctl(38, 1, 0, 0, 0):  # PR_SET_NO_NEW_PRIVS

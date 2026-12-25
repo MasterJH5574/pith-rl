@@ -510,6 +510,23 @@ class TaskMountTests(unittest.TestCase):
             self.assertNotIn(worker.GENERIC_GUIDE, files)
             self.assertIn(f"/opt/tirx-docs/{task_registry.get_task(task).sandbox['docs']}", task_registry.task_prompt(task))
 
+    def test_the_entry_links_a_process_to_its_own_descriptors_only(self):
+        from . import enroot_entry
+        with tempfile.TemporaryDirectory() as directory:
+            for _ in range(2):  # a link that is there stays
+                with mock.patch.object(enroot_entry.os, 'getuid', return_value=0):
+                    enroot_entry.link_descriptors(directory)
+            self.assertEqual({p.name: os.readlink(p) for p in Path(directory).iterdir()},
+                             {'fd': '/proc/self/fd', 'stdin': '/proc/self/fd/0', 'stdout': '/proc/self/fd/1',
+                              'stderr': '/proc/self/fd/2'})
+            done = subprocess.run([sys.executable, '-c', f'print(open({directory + "/stdin"!r}).read())'], input='its own input',
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.stdout, 'its own input\n')
+        with tempfile.TemporaryDirectory() as directory:  # the judge's build sandbox: another user than /dev's owner
+            with mock.patch.object(enroot_entry.os, 'getuid', return_value=65534):
+                enroot_entry.link_descriptors(directory)
+            self.assertEqual(os.listdir(directory), [])
+
     def test_opt_view_hides_other_tasks_mount_points(self):
         """A shared node-local extraction carries empty mount points for other tasks' oracles, task
         files and guides; the private /opt view shows the image's real entries and this task's files."""
