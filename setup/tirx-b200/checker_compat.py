@@ -7,6 +7,7 @@ original function. Unknown aliasing, effects and layouts remain unsupported.
 import hashlib
 import itertools
 import json
+import math
 import re
 import time
 
@@ -2264,7 +2265,11 @@ def reduced_function(func, grid, reps):
 # - Memory: one label set per object (a buffer, a shared allocation with all views of it, a register
 #   array). A store adds to the whole object. An address that derives from no known object may be in any.
 #   Kernels keep the address of their tensor memory in the same shared allocation as their data, so an
-#   access to shared memory whose byte range is known (place) counts for these bytes only.
+#   access to shared memory whose byte range is known (place) counts for these bytes only, if they are
+#   in its own allocation: one that may leave it can touch any of them (reached). A global address counts
+#   for the buffers it is computed from; the simulator finds the buffer of one that went through a 64-bit
+#   integer by its value. That a kernel does not reach another buffer this way, whose place it never
+#   names, is an assumption: large host arrays often lie next to each other.
 # - PTX calls: decoded with TVM's own instruction table, which says which operands an instruction
 #   writes. _DATA_OPERANDS names the only operands of a memory or collective operation that may be data.
 # - Implicit flow: a value written under a DATA condition is DATA. Such a branch may only touch registers
@@ -2364,6 +2369,14 @@ _DATA_OPERANDS = {**{op: {'value'} for op in _MEMORY_PTX if op.split('.')[-1].st
                   **{f'tirx.ptx.{name}': {'a'} for name in (
                       'shfl_sync', 'shfl_sync_p', 'vote_sync', 'vote_sync_ballot', 'redux_sync',
                       'redux_sync_bitwise', 'redux_sync_f32')}}
+# Modifiers that change no byte range, and the values that _DataFlow.width accounts for of those that may. It has no
+# answer for an instruction with any other. A multicast puts the same bytes at the same place in several CTAs.
+_NO_BYTES = frozenset('mmio sem scope space cop nc l1ev cache prefetch op api kind unit dim dst src completion multicast '
+                      'sync aligned trans cta_group action async_'.split())
+_BYTES = {'type': {kind + bits for kind in 'busf' for bits in _TYPE_BYTES}, 'vec': {'v2', 'v4'}, 'num': {'x1', 'x2', 'x4'},
+          'shape': {'m8n8', 'm8n16', 'm16n8', 'm16n16'}, 'dst_fmt': {'b8x16'}, 'src_fmt': {'b6x16_p32', 'b4x16_p64'},
+          'ignore_oob': {'ignore_oob'}, 'load_mode': {'tile', 'tile::gather4'}}
+_SWIZZLE_BYTES = {0: 1, 1: 32, 2: 64, 3: 128}  # CUtensorMapSwizzle; the 96-byte one is not known here
 
 
 class _DataFlow:
@@ -2379,7 +2392,9 @@ class _DataFlow:
         self.views = {}       # tensor Var -> place() of its first element, when known
         self.places = {}      # pointer Var -> place() of its value
         self.bounds = {}      # integer node or Var -> (lo, hi) over all threads and iterations, or None
-        self.boxes = {}       # tensor map Var -> the bytes of its largest box, or None
+        self.boxes = {}       # tensor map Var -> (the bytes of its largest box, those of its swizzle), or None
+        self.shared = {}      # shared allocation Var -> its bytes, or None
+        self.aligned = {}     # shared allocation Var -> the alignment it asks for
         self.lets, self.loops, self.stored = {}, {}, {}  # Var -> its value; its loop; {store: value} (or bounds)
         self.calls = {}       # PTX call -> its decoded operands
         self.set = set()      # (register array, index) that certainly holds a value here
@@ -2403,7 +2418,7 @@ class _DataFlow:
         from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
         from tirx_harness.numsim.transpiler.ptx_dialect import PTX_SCHEMA_BY_OP_NAME
         written = set()  # register arrays an operation may write, or whose address is taken
-        self.threads, rings = None, []
+        self.threads, self.pool, rings = None, None, []
         for node in post_order_nodes(self.func.body):
             name = _cls(node)
             if name == 'Bind':
@@ -2414,8 +2429,10 @@ class _DataFlow:
                 self.stored.setdefault(_key(node.dest), {})[_key(node)] = node.value
             elif name == 'SeqStmt':
                 rings += [ring for pair in zip(node.seq, list(node.seq)[1:]) if (ring := self.ring(*pair))]
-            elif name == 'RegionStmt' and len(node.args) == 6 and all(_cls(a) == 'IntImm' for a in node.args):
-                self.threads = int(np.prod([int(a.value) for a in node.args[3:]]))
+            elif name == 'RegionStmt':
+                if len(node.args) == 6 and all(_cls(a) == 'IntImm' for a in node.args):
+                    self.threads = int(np.prod([int(a.value) for a in node.args[3:]]))
+                self.pool = dict(node.attrs or {}).get('cuda.smem_required')
             elif name == 'Call':
                 op = _op(node)
                 targets = [a for a in node.args if _cls(a) == 'Var' or op == 'tirx.address_of']
@@ -2521,8 +2538,8 @@ class _DataFlow:
         name = _cls(e)
         if name == 'Var':
             return self.views.get(_key(e)) or self.places.get(_key(e))
-        if name == 'Cast':
-            return self.place(e.value)
+        if name == 'Cast':  # one to fewer bits may name any other byte
+            return self.place(e.value) if re.fullmatch(r'u?int(32|64)', str(e.ty)) or 'Ptr' in str(e.ty) else None
         if name != 'Call':
             return None
         op, args = _op(e), e.args
@@ -2566,44 +2583,60 @@ class _DataFlow:
             return view[0], lo + min(at), hi + max(at)
         return view[0], lo, hi + -(-_int(layout.span()) * size // 1024) * 1024 - size
 
-    @staticmethod
-    def spread(place, width):
-        """The bytes [first, end) an access of `width` bytes at a place may touch."""
-        return None if place is None or width is None else (place[0], place[1], place[2] + width)
+    def spread(self, place, width):
+        """The bytes [first, end) an access of `width` bytes at a place may touch.
+
+        A width (bytes, block) is a swizzled box: it exchanges bytes inside each aligned block that it touches."""
+        if place is None or width is None:
+            return None
+        k, first, last = place
+        size, block = width if isinstance(width, tuple) else (width, 1)
+        end = last + size
+        if block > 1:
+            aligned = len(self.shared) == 1 or self.aligned.get(k, 1) % block == 0
+            end = -(-end // block) * block if aligned else end + block
+        return k, first, end
 
     def width(self, op, call):
-        """The most bytes a PTX instruction touches at its shared address, or None."""
-        name, mods = op.split('.')[-1], call.modifiers
-        if name.startswith(('ldmatrix', 'stmatrix')):
+        """The most bytes a PTX instruction touches at its shared address (see spread), or None."""
+        name, mods = op.split('.')[-1], {k: v for k, v in call.modifiers.items() if v}
+        if any(k not in _NO_BYTES and v not in _BYTES.get(k, ()) for k, v in mods.items()):
+            return None
+        if name.startswith(('ldmatrix', 'stmatrix')):  # each lane's address is of one row
             return 16
         if name == 'tcgen05_alloc':
             return 4
         if name == 'clusterlaunchcontrol_try_cancel':
             return 16
         if name in ('ld', 'st', 'ld_vec', 'st_vec', 'atom', 'atom_exch', 'red'):
-            digits = re.sub(r'\D', '', mods.get('type') or '')
-            return _TYPE_BYTES[digits] * int((mods.get('vec') or 'v1')[1:]) if digits in _TYPE_BYTES else None
+            return _TYPE_BYTES[mods['type'][1:]] * int(mods.get('vec', 'v1')[1:]) if 'type' in mods else None
         if name.startswith(('cp_async_ca', 'cp_async_cg', 'cp_async_bulk_g2s')):
             size = (call.operands.get('cp_size') or call.operands.get('size'))[0]
             size = (int(size),) if isinstance(size, str) else self.interval(size)
             return size and size[-1]
         if name in ('cp_async_bulk_tensor_g2s_cta', 'cp_async_bulk_tensor_g2s_cluster'):
-            maps = self.of(self.value(call.operands['tmap'][0]))
-            boxes = [self.boxes.get(k) for k, _ in maps]
-            return None if None in boxes else max(boxes)
+            boxes = [self.boxes.get(k) for k, _ in self.of(self.value(call.operands['tmap'][0]))]
+            if None in boxes:
+                return None
+            size, block = map(max, zip(*boxes))  # gather4 writes four boxes, of one row each
+            return size * (4 if mods.get('load_mode') == 'tile::gather4' else 1), block
         return None
 
-    def box(self, tmap, dtype, rank, operands):
-        """Record the bytes one copy through a tensor map moves: its box, rows padded to 32 bytes."""
+    def box(self, tmap, dtype, rank, operands, modes):
+        """Record the bytes one copy through a tensor map moves: its box, each row padded to 32 bytes and to the
+        swizzle's. No answer for an interleaved map or one with a type of its own."""
         try:
             sizes = [_int(v) for v in operands[2 * rank - 1:3 * rank - 1]]
-            size = -(-sizes[0] * _dtype_bytes(dtype) // 32) * 32 * int(np.prod(sizes[1:]))
-        except CtaRefuse:
-            size = None
+            interleave, swizzle, _, _, *force = modes
+            block = None if interleave or any(v != -1 for v in force) else _SWIZZLE_BYTES.get(swizzle)
+            row = -(-sizes[0] * _dtype_bytes(dtype) // 32) * 32
+            new = block and (max(row, block) * math.prod(sizes[1:]), block)
+        except (CtaRefuse, ValueError):
+            new = None
         for k, _ in self.of(tmap):
-            old = self.boxes.get(k, 0)
-            new = self.boxes[k] = None if size is None or old is None else max(old, size)
-            self.changed |= new != old
+            old = self.boxes.get(k, (0, 1))
+            self.boxes[k] = found = None if new is None or old is None else tuple(map(max, old, new))
+            self.changed |= found != old
 
     def new_object(self, var, contents=0, registers=False):
         k = _key(var)
@@ -2613,6 +2646,9 @@ class _DataFlow:
             self.labels[k] = contents
             if not registers and k in self.lets:  # a shared allocation or a tensor map, no parameter
                 self.views[k] = k, 0, 0
+                if _op(self.lets[k]) == 'tirx.alloc_tensor':
+                    self.shared[k], self.changed = self.allocated(var), True  # accesses before it may reach it too
+                    self.aligned[k] = int(getattr(var.ty, 'data_alignment', None) or 1)
 
     def grow(self, k, labels, spread=None):
         table, at = (self.labels, k) if spread is None else (self.parts.setdefault(k, {}), spread)
@@ -2636,19 +2672,48 @@ class _DataFlow:
         found = [entry for label, entry in self.objects.items() if address & label]
         return found or list(self.objects.values())
 
-    def contents(self, address, spread=None):
+    def allocated(self, var):
+        """The bytes of a shared allocation, or None. The launch gives a pool's (txl.smem_pool), not its type."""
+        try:
+            shape, dtype, scope = _tensor_type(var)
+            if scope == 'shared.dyn' and not math.prod(shape):
+                return None if self.pool is None else int(self.pool)
+            layout = getattr(var.ty, 'layout', None)
+            count = math.prod(shape) if layout is None or layout.is_trivial() else _int(layout.span())
+            return count * _dtype_bytes(dtype)
+        except CtaRefuse:
+            return None
+
+    def reached(self, address, spread):
+        """[(object, its bytes (first, end) or None for all)] an access may touch.
+
+        The simulator keeps a CTA's shared allocations in one buffer, with padding between them. It stops an indexed
+        access (a[i]) that leaves its own array, but one through a pointer only when it leaves the buffer. So one that
+        is not shown to stay inside its own counts for all bytes of every one; for an indexed one that is more than
+        needed. With one allocation there is no other: its bytes count, but from an offset of 2**24 on, the address is
+        one of the next CTA's same bytes."""
         if spread is not None:
-            return self.held(spread[0], spread[1:])
+            k, first, end = spread
+            size = self.shared.get(k)
+            inside = size is not None and 0 <= first and end <= size
+            if k not in self.shared or inside or len(self.shared) == 1 and -1 << 24 < first and end <= 1 << 24:
+                return [(k, (first, end))]
+            found = [k]
+        else:
+            found = [k for k, _ in self.of(address)]
+        if any(k in self.shared for k in found):
+            found += [k for k in self.shared if k not in found]
+        return [(k, None) for k in found]
+
+    def contents(self, address, spread=None):
         out = 0
-        for k, _ in self.of(address):
-            out |= self.held(k)
+        for k, part in self.reached(address, spread):
+            out |= self.held(k, part)
         return out
 
     def write(self, address, labels, spread=None):
-        if spread is not None:
-            return self.grow(spread[0], labels, spread[1:])
-        for k, _ in self.of(address):
-            self.grow(k, labels)
+        for k, part in self.reached(address, spread):
+            self.grow(k, labels, part)
 
     def mapped(self, tmap):
         """The address labels of the buffers behind a tensor map: what its descriptor was made from."""
@@ -2821,7 +2886,10 @@ class _DataFlow:
                 dtype, rank, args = str(dtype.value), _int(rank), [tmap, *rest]
             else:
                 dtype, rank = e.attrs.descriptor_dtype, int(e.attrs.rank)
-            self.box(self.value(args[0]), dtype, rank, args[2:])
+            modes = args[4 * rank + 1:]
+            modes = [_int(v) for v in modes] if op == 'tirx.call_packed' else [
+                int(getattr(e.attrs, k)) for k in ('interleave', 'swizzle', 'l2_promotion', 'oob_fill', 'force_cu_dtype')]
+            self.box(self.value(args[0]), dtype, rank, args[2:], modes)
             out = 0
             for a in args:
                 out |= self.value(a)
