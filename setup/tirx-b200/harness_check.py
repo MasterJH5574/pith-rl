@@ -457,6 +457,7 @@ def with_next_steps(result, entry=None, source=''):
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
             result['next_step'] += TEST_KERNEL_STEP
+        say_compiler_answer(result)
     return result
 
 
@@ -2584,8 +2585,10 @@ def check_registry_task(path, mode, spec):
         else:
             stage = 'compile_error'
             report = dump_report(func)
+            COMPILED.add(source)
         result = {**identity, 'report': report}
-        return {**diagnostic(result), **result}
+        result = {**diagnostic(result), **result}
+        return with_compiler_answer(result, func, source, spec, path) if mode in ('synccheck', 'racecheck') else result
     except Exception as exc:
         said = explain(source, entry, parameters, stage, exc, path=path)
         proven, note = False, None
@@ -2595,7 +2598,60 @@ def check_registry_task(path, mode, spec):
         result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said), exc)
         if proven and WARNINGS is not None:  # only the model's own check: no evaluation runs numsim
             result.update(stage=mode, failure_kind='out_of_bounds')
+        from tirx_harness.numsim import UnsupportedTIRxError
+        unsupported = stage == 'checker_execution' and isinstance(exc, UnsupportedTIRxError)
+        return with_compiler_answer(result, func, source, spec, path) if unsupported else result
+
+
+# A checker reports what its simulator does not take, whether the kernel or the simulator is at fault. TIRx decides which:
+# an argument that TIRx refuses is the kernel's error, one that it compiles is a gap of the simulator. A blockwise FP8 episode
+# spent 17,000 tokens on "NumSim does not yet support ... invalid dtype combination ... A=e4m3", a name that TIRx takes.
+REFUSED = 'The kernel does not compile, whatever the simulator supports: {error}'
+REFUSED_STEP = ('Compiling the kernel to CUDA and PTX failed, which is an error in the kernel. {tool} also stopped, at an operation '
+                'or argument that its simulator does not take.')
+COMPILES_STEP = ('The kernel compiles, so TIRx accepts the operation or argument that the reason names; the simulator does not support '
+                 'it. The CPU analysis is incomplete, which is not evidence of a wrong result.')
+COMPILED = set()  # the sources that this command has compiled
+
+
+def with_compiler_answer(result, func, source, spec, path):
+    """The result of a check that met something its simulator does not support, with `compiles`: True, or what the compiler said
+    when it refused the kernel (compile_error's text). Only the model's own check; status and failure kind stay."""
+    if WARNINGS is None or result.get('failure_kind') != 'checker_unsupported' or misaligned_tensor(result) or (
+            'error' not in result and not met_unsupported(result['report'])):
         return result
+    if source not in COMPILED:
+        try:
+            compile_kernel(func)
+        except TVMCompileError as exc:
+            return {**result, 'compiles': explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path)}
+        except Exception:  # not the compiler's answer
+            return result
+        COMPILED.add(source)
+    return {**result, 'compiles': True}
+
+
+def met_unsupported(report):
+    """Whether a check stopped at something that its simulator does not support, not at a limit or an open question."""
+    return any(isinstance(f, dict) and (f.get('details') or {}).get('reason') == 'native_frontend_unsupported'
+               for f in report.get('findings') or [])
+
+
+def say_compiler_answer(result):
+    """The result with next_step, and reason or error, from `compiles`, which is taken off."""
+    answer = result.pop('compiles', None)
+    if answer is True:
+        result['next_step'] = COMPILES_STEP
+    elif answer:
+        said = REFUSED.format(error=answer)
+        result['next_step'] = REFUSED_STEP.format(tool=result['tool'])
+        if 'error' in result:
+            result['error'] = f'{said}\n{result["error"]}'[:4000]
+        else:
+            short = ' '.join(said.split())
+            short = short if len(short) <= EXPLAINED_CHARS else ' '.join(said.split('\n', 1)[0].split())
+            result['reason'] = clip(short, EXPLAINED_CHARS)
+    return result
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
@@ -2956,6 +3012,7 @@ def check(path, mode, entry=None):
         # The last step that did not pass is the probe's result: an earlier one was stopped_unproven.
         result = next((one for one in reversed(steps.values()) if one['status'] != 'passed'), result)
         return {**{k: result[k] for k in ('status', 'stage', 'failure_kind')},
+                **({'compiles': result['compiles']} if 'compiles' in result else {}),
                 'source_sha256': result['source_sha256'], 'tool': mode,
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
                            'steps': steps, 'scope': 'CPU compile/checker probe of a test kernel; no numerical check'

@@ -822,6 +822,58 @@ class If:
                 shown = tool.with_next_steps({'tool': 'numsim', 'failure_kind': kind, 'error': text})
                 self.assertEqual(shown['next_step'], tool.NEXT_STEPS[kind])
 
+    def test_what_the_simulator_does_not_take_is_the_kernels_error_only_if_the_compiler_refuses_it(self):
+        text = 'NumSim does not yet support all reachable TIRx nodes: op#346:tcgen05 dense descriptor D=float32, A=E4M3'
+        incomplete = {'verdict': 'incomplete', 'summary': 'synccheck INCOMPLETE (1 findings)', 'findings': [
+            {'status': 'incomplete', 'kind': 'analysis_incomplete', 'message': text, 'details': {'reason': 'native_frontend_unsupported'}}]}
+        with self.tool() as tool, tempfile.TemporaryDirectory() as directory:  # a probe has compiled the kernel already
+            kernel, out = Path(directory) / 'kernel.py', io.StringIO()
+            kernel.write_text(GOOD)
+            tool.dump_report, tool.compile_kernel = (lambda func: {'ok': True}), None
+            tool.settle = lambda *args: json.loads(json.dumps(incomplete))
+            tool.main(['probe', str(kernel)], workspace=Path(directory), stdout=out)
+            shown = json.loads(out.getvalue())
+            self.assertEqual((shown['next_step'], shown['report']['steps']['synccheck']['next_step']), (tool.COMPILES_STEP,) * 2)
+        for mode in ('synccheck', 'numsim'):
+            for refused in (False, True):
+                with self.subTest(mode=mode, refused=refused), self.tool() as tool, tempfile.TemporaryDirectory() as directory:
+                    kernel, out, compiled = Path(directory) / 'kernel.py', io.StringIO(), []
+                    kernel.write_text(GOOD)
+
+                    def compile_kernel(func):
+                        compiled.append(func)
+                        if refused:
+                            raise tool.TVMCompileError('Unrecognized PTX data type E4M3')
+
+                    def stopped(*args, **kwargs):
+                        raise sys.modules['tirx_harness.numsim'].UnsupportedTIRxError(text)
+                    tool.compile_kernel = compile_kernel
+                    tool.settle = lambda *args: json.loads(json.dumps(incomplete))
+                    tool.run_numsim = stopped
+                    self.assertEqual(tool.main([mode, str(kernel)], workspace=Path(directory), stdout=out), 1)
+                    shown = json.loads(out.getvalue())
+                    # The grade's fields are those of an unsupported check in both cases.
+                    self.assertEqual((shown['status'], shown['failure_kind']), ('no verdict', 'checker_unsupported'))
+                    self.assertEqual((len(compiled), 'compiles' in shown), (1, False))
+                    self.assertIn(text, out.getvalue())
+                    if refused:
+                        self.assertTrue(shown['reason'].startswith('The kernel does not compile, whatever the simulator supports: '))
+                        self.assertIn('E4M3', shown['reason'])
+                        self.assertEqual(shown['next_step'], tool.REFUSED_STEP.format(tool=mode))
+                    else:
+                        self.assertIn('NumSim does not yet support', shown['reason'])
+                        self.assertEqual(shown['next_step'], tool.COMPILES_STEP)
+
+    def test_the_gate_does_not_ask_the_compiler_about_an_unsupported_kernel(self):
+        with self.tool() as tool:
+            tool.compile_kernel = None  # a call would fail
+            result = {'tool': 'numsim', 'failure_kind': 'checker_unsupported', 'error': 'not supported'}
+            self.assertEqual(tool.with_compiler_answer(result, None, GOOD, {}, 'kernel.py'), result)
+            tool.WARNINGS = []
+            limit = {'tool': 'racecheck', 'failure_kind': 'checker_unsupported', 'report': {'findings': [
+                {'kind': 'analysis_incomplete', 'details': {'reason': 'resource_limit'}}]}}
+            self.assertEqual(tool.with_compiler_answer(limit, None, GOOD, {}, 'kernel.py'), limit)
+
     def test_printed_unsupported_results_state_that_they_are_not_a_kernel_defect(self):
         with self.tool() as tool:
             summary = {'tool': 'synccheck', 'status': 'unsupported', 'failure_kind': 'checker_unsupported',
