@@ -32,7 +32,7 @@ BASE = Path(__file__).resolve().parents[1]
 DOCS = BASE / 'docs'
 OUTPUT = DOCS / 'v12j'
 OPTIONS = ('guide_factory', 'guide_layout')
-WIDTH = 104
+WIDTH = 107
 MAX_LINES = 120
 
 # The v12i shared text, with <ENTRY> for the entry name. Parsing requires each guide to match it. BOUNDARY and
@@ -100,11 +100,11 @@ python /opt/harness_check.py numsim /workspace/kernel.py
 Each command prints its result. `incomplete` is not `clean`.
 When NumSim's outputs differ from the expected ones, `report.mismatches` gives, for
 each output, the failed elements per axis and a sample of them.
-Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
-sections with rg/sed. These commands have no GPU access. `evaluate` separately
-runs trusted CPU checks and then the isolated kcoral GPU
-correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and evaluator checks are logged
-separately. Submit ends the episode; a kernel changed since its last evaluation is
+Dump and probe write `kernel.cuda` and `kernel.ptx`, named after the checked file, to
+`/workspace`; inspect narrow sections with rg/sed. These commands have no GPU access.
+`evaluate` separately runs trusted CPU checks and then the isolated kcoral GPU
+correctness/timing worker; a defect that a CPU check proves fails the kernel.
+Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a kernel changed since its last evaluation is
 evaluated once first.
 '''
 
@@ -137,8 +137,8 @@ NOTES = '''The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 `txl.tanh`, `txl.pow`, `txl.erf`, `txl.sigmoid`, `txl.fabs`, `txl.max`,
 `txl.min`, `txl.Select` and `txl.if_then_else`, and the PTX math instructions
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
-Unsupported CPU analysis does not establish a numerical failure. Full reports
-remain on disk.
+Unsupported CPU analysis does not establish a numerical failure. Reports
+are saved on disk, with long lists and texts cut.
 Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
 and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
@@ -157,13 +157,14 @@ GPU alignment faults return feedback. Other infrastructure errors remain distinc
 from an incorrect kernel. An alignment fault is an access whose address is not a
 multiple of its width.
 
-A synccheck or racecheck result has a `status` (`passed`, `failed` or `no verdict`) and
-the checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
+A synccheck or racecheck result has a `status` (`passed`, `failed`, `no verdict`, or
+`unfinished` for a check that was stopped) and the checker's own `report.verdict`: `clean`,
+`review`, `error` or `incomplete`, or null for a check that was stopped.
 `review` findings are possible defects that the checker does not count as proof,
 such as a read of bytes nothing wrote before it (`uninitialized_read`): by
 themselves they fail neither the check nor evaluate, whose GPU tests decide.
 Such an access can be intended, for example padding that is read and then
-discarded. `incomplete` means the analysis did not finish; it is not `clean`.
+discarded. `incomplete` means the check reached no verdict; it is not `clean`.
 '''
 
 # guide_factory: the Submission ABI's statement of the two accepted forms (factory_contract.validate:
@@ -207,7 +208,8 @@ def denied_routes(compact=False):
         return f'in its {constant}' if compact else _code(names)
     return [
         'other imports, and imports inside functions',
-        'names starting with `__` and attributes starting with `_`',
+        "names starting with `__`, and attributes starting with `_` except `self._x` in a method of a class of the file "
+        '(unless in its PRIVATE_ROUTES)',
         'assigning into ' + _code(c.IMPORT_NAMES) + ' or replacing library code in any other way, and writing an input',
         'class patterns in a `match`',
         'the host-call, channel and parse-later names ' + listed(c.DENIED_NAMES, 'DENIED_NAMES')
@@ -215,7 +217,9 @@ def denied_routes(compact=False):
         'the host routes the libraries hold ' + listed(c.HOST_LEAVES, 'HOST_LEAVES') + ', wherever read',
         'the builtins ' + _code(c.DENIED_BUILTINS) + ' and the exceptions ' + _code(c.EXIT_EXCEPTIONS),
         'the generator and coroutine attributes ' + _code(c.INTROSPECTION_ATTRIBUTES),
-        'a `stream=` other than `None`',
+        'the names ' + _code(c.PARSER_NAMES) + ' inside a function decorated with ' + _code(c.PARSED).replace(' and ', ' or ')
+        + ', unless the file binds them',
+        'a `stream=` other than `None`, and `**` in a `LaunchConfig` call',
     ]
 
 def _wrap(text, width):
@@ -230,13 +234,8 @@ def _wrap(text, width):
     return '\n'.join(lines + [line])
 
 
-# Accepted by the contract, not named in the guides: with it, @txl.kernel() cannot read a parameter's annotation
-# (harness_check.FUTURE_ANNOTATIONS).
-UNLISTED_IMPORTS = {'from __future__ import annotations'}
-
-
 def render_boundary():
-    imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
+    imports = _code(_contract().IMPORTS)
     return _wrap(f'The authoring boundary accepts the imports {imports}, one decorated <ENTRY> (buffers are '
                  'passed by position, so its parameters may have other names), and any other '
                  'Python but the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True))
@@ -244,7 +243,7 @@ def render_boundary():
 
 
 def render_forms_rules():
-    imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
+    imports = _code(_contract().IMPORTS)
     return _wrap(f'Both forms accept only these module-level imports: {imports}. Any other Python is accepted but '
                  'the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True)) + '. A kernel '
                  'may encode any number of TMA tensor maps on the host, with no extra parameter: '

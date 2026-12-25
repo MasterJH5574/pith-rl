@@ -28,6 +28,6 @@ freely.
 
 Write /workspace/kernel.py exporting gdn_verify(Q,K,V,A,B,A_LOG,DT_BIAS,S0,S) in one of the accepted forms described in
 /opt/tirx-docs/GDN_VERIFY.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

@@ -2,10 +2,14 @@ Implement a native B200 kernel for C=A@B.T, contiguous row-major
 {size}x{size} BF16 inputs and output, FP32 accumulation, CUDA sm_100a.
 A is stored as (M,K), B as (N,K), and C as (M,N), with M=N=K={size}.
 Mathematical reference: (A.astype(float32) @ B.astype(float32).T).astype(bfloat16).
+The independent evaluator accepts |C - ref| <= 0.5 BF16 ULP(ref) + E, with
+E = 2 gamma_K sum_k|A[m,k]*B[n,k]| + 1e-7 (gamma_K = K u/(1-K u), u = 2^-24), against an
+FP32 reference. C must equal the correctly rounded result where every product is zero, and,
+if all elements of A and B are multiples of 1/8, where sum_k|A[m,k]*B[n,k]| < 2^18.
 Preserve A and B; write every C element. Choose the implementation and instructions freely.
 
 Write /workspace/kernel.py exporting gemm(A,B,C) in one of the accepted forms described in
 /opt/tirx-docs/GEMM.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

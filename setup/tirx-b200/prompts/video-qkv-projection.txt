@@ -24,6 +24,6 @@ BF16 projection or norm in between does not. Choose instructions freely.
 
 Write /workspace/kernel.py exporting video_qkv_projection(A,W,Q_NORM_W,K_NORM_W,COS_SIN,POSITIONS,OUT) in one of the accepted forms described in
 /opt/tirx-docs/VIDEO_QKV_PROJECTION.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

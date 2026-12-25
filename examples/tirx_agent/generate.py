@@ -469,7 +469,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         expected_prompt = stated
     # "seed_kernel_stub": true starts the episode with /workspace/kernel.py holding only the task's
     # entry interface and an empty body (kernel_stub.py) and says so in the prompt in place of
-    # "The workspace starts empty."; off by default.
+    # "The workspace has no kernel.py."; off by default.
     stub, stated = kernel_stub.prepare(config, task, sample.metadata['task_id'], expected_prompt)
     if stub is not None:
         if sample.prompt == expected_prompt:
