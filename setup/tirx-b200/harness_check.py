@@ -70,7 +70,6 @@ if __name__ == '__main__':
 import argparse
 import ast
 import contextlib
-import functools
 import hashlib
 import importlib.util
 import json
@@ -2212,12 +2211,13 @@ BEGAN = time.monotonic()
 
 def in_time(run, seconds):
     """(run()'s report from a forked child, None), or (None, why there is none: a key of SECOND_RUN)."""
-    if seconds <= 0:
-        return None, 'no time'
     try:
-        return _forked(run, seconds)
+        report, why = _forked(run, seconds) if seconds > 0 else (None, 'no time')
     except OSError:  # no process or temporary file
-        return None, 'failed'
+        report, why = None, 'failed'
+    if STEPS and report is None:
+        STEPS.cut = True
+    return report, why
 
 
 def _forked(run, seconds):
@@ -2720,8 +2720,7 @@ def dump_report(func):
     executable = compile_kernel(func)
     dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
     files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
-    for suffix, name in files.items():
-        Path(name).write_text(str(getattr(dump, suffix)))
+    write_dump({name: str(getattr(dump, suffix)) for suffix, name in zip(('cuda', 'ptx'), dump_files())})
     return {'ok': dump.ok, 'errors': dump.errors, **files,
             'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
 
@@ -2863,15 +2862,15 @@ class Progress:
     """The steps a running command has finished and the one it is in: a line on stream as each changes, and the report
     file, which main replaces with the final report."""
 
-    def __init__(self, mode, path, artifact, stream, saved):
+    def __init__(self, mode, path, artifact, stream, saved, runs=True):
         self.mode, self.artifact, self.stream, self.saved = mode, artifact, stream, saved
         self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
         self.path, self.expression = path, None
-        self.running, self.steps, self.seen_load = mode, {}, False
-        late = time_left(mode) if stream is not None else None
+        self.running, self.steps, self.seen_load, self.seen_step = mode, {}, False, False
+        late = time_left(mode) if stream is not None and runs else None
         if late:
             self.line(late)
-        if mode != 'probe':
+        if mode != 'probe' and runs:  # not when its result was kept (Steps)
             self.line(f'{mode}: loading the kernel')
             self.save()
 
@@ -2900,8 +2899,8 @@ class Progress:
 
     def step(self, name, names, steps):
         done = [f'{n} passed' if step['status'] == 'passed' else f'{n} gave no verdict' for n, step in list(steps.items())[-1:]]
-        where = '' if steps else f'; finished steps are saved in {self.artifact}'
-        self.running, self.steps = name, dict(steps)
+        where = '' if self.seen_step else f'; finished steps are saved in {self.artifact}'
+        self.running, self.steps, self.seen_step = name, dict(steps), True
         self.line(f'probe: {"; ".join([*done, f"running {name}"])} ({names.index(name) + 1} of {len(names)}){where}')
         self.save()
 
@@ -2929,7 +2928,7 @@ CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running; re
 
 def closing_line(result, reason, file, line=CLOSING_FINISHED, **more):
     """The last progress line of a finished check. reason: the printed result's own, None for a check that passed.
-    line, more: another text for it and that text's own fields (CLOSING_REPEATED)."""
+    line, more: another text for it and that text's own fields (Steps.closing)."""
     return line.format(tool=result['tool'], outcome=closing_outcome(result), file=file,
                        reason=CLOSING_REASON.format(reason=' '.join(reason.split())) if reason else '', **more)
 
@@ -2952,9 +2951,11 @@ def check(path, mode, entry=None):
         steps = {}
         names = PROBE_STEPS[:-1] if entry else PROBE_STEPS
         for name in names:
-            if PROGRESS:
-                PROGRESS.step(name, names, steps)
-            result = check(path, name, entry)
+            result = STEPS.find(name) if STEPS else None
+            if result is None:
+                if PROGRESS:
+                    PROGRESS.step(name, names, steps)
+                result = check(path, name, entry)
             steps[name] = result
             if result['status'] != 'passed' and not stopped_unproven(result):
                 break
@@ -2965,10 +2966,8 @@ def check(path, mode, entry=None):
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
                            'steps': steps, 'scope': 'CPU compile/checker probe of a test kernel; no numerical check'
                            if entry else 'CPU compile/checker/numerical probe; no GPU evaluation'}}
-    result = check_registry_task(path, mode, {'entry': entry, 'parameters': None} if entry else registry_task())
-    if mode == 'dump' and AFTER_DUMP is not None:
-        AFTER_DUMP()
-    return result
+    run = lambda: check_registry_task(path, mode, {'entry': entry, 'parameters': None} if entry else registry_task())
+    return STEPS.run(mode, run) if STEPS else run()
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands
@@ -3421,6 +3420,14 @@ def dump_files():
     return stem + '.cuda', stem + '.ptx'
 
 
+def write_dump(texts, workspace=Path('/workspace')):
+    """Write a dump's files, {name: text}."""
+    for name, text in texts.items():
+        (workspace / name).write_text(text)
+    if STEPS:
+        STEPS.dumped = dict(texts)
+
+
 def remove_dump(workspace):
     """Remove the files an earlier dump of the same file wrote, so that they never stand for a source that did not compile; their names."""
     removed = []
@@ -3441,36 +3448,34 @@ def note_removed(result, removed, workspace):
         dump['dump_files'] = DUMP_REMOVED.format(files=' and '.join(removed))
 
 
-# ---- The same check of the same bytes, asked again ---------------------------------------------------
-# In 20 GDN prefill episodes 30 of 171 checks repeated a finished one of the same file, 16% of the time spent on checks,
-# mostly because the command had kept only the last line of the output. An episode's sandbox with this file (config
-# "check_reuse", enroot_worker) answers such a command with what that check wrote and printed. The CPU gate's has none.
+# ---- The steps of a check, asked for again -----------------------------------------------------------
+# A check is one step, a probe up to four of them, and a step runs in the same way in both. In 20 GDN prefill episodes whole
+# commands hardly ever repeated, but a racecheck followed a probe of the same bytes, or a probe the racecheck. An episode's
+# sandbox with the file CHECK_REUSE (config "check_reuse", enroot_worker) therefore keeps the result of every step that ended
+# with a verdict, and every command asks for its steps' results. START_STEPS holds such results of the unchanged start kernel,
+# read-only, made in a sandbox like this one before the run (examples/tirx_agent/start_steps.py). The CPU gate has none of it.
 CHECK_REUSE = Path('/opt/check_reuse')
-REPEATED = 'This is the result of the same check of the same bytes, made in this sandbox at {at}; the check did not run again.'
+START_STEPS = Path('/opt/start_steps')
+STEP_STORE = '.cache/tirx-checks'  # in the workspace
+REPEATED = 'This is the result of the same check of the same bytes, made {where} at {at}; the check did not run again.'
+REPEATED_STEPS = 'Steps that did not run again: {steps}. Each has the result of the same check of the same bytes.'
+REPEATED_STEP = '{step} (made {where} at {at})'
+HERE, BEFORE = 'in this sandbox', 'before this episode'
 CLOSING_REPEATED = '{tool}: {outcome}, from the same check of the same bytes at {at}; result in {file}{reason}'
-# The failures of a check that ran to its end. A check without a verdict, and one that stopped before the simulation (a
+CLOSING_STEPS = '{tool} finished: {outcome}; not run again: {steps}; result in {file}{reason}'
+# The failures of a step that ran to its end. A step without a verdict, and one that stopped before the simulation (a
 # load or compile may have met a time limit), runs again.
 SETTLED_KINDS = (None, 'checker_findings', 'numerical_mismatch', 'out_of_bounds')
-REPEATS_KEPT, REPEAT_BYTES = 32, 16 * 1024**2
+STEP_BYTES, STEPS_KEPT, STORE_BYTES = 8 * 1024**2, 64, 64 * 1024**2
 # What a kernel file may use for its bytes alone to decide the check: nothing here reads another file, a clock or chance.
 OWN_IMPORTS = frozenset(('__future__', 'collections', 'dataclasses', 'functools', 'itertools', 'math', 'operator',
                          'tirx_kernels', 'tvm_tirx', 'typing'))
 OUTSIDE_NAMES = frozenset(('__import__', '__loader__', '__spec__', '__builtins__', 'compile', 'eval', 'exec', 'globals', 'hash',
                            'id', 'input', 'open', 'vars'))
-# The command's deadline, which differs in every command and no result shows, and what the shell itself changes.
+# The command's deadline, which differs in every command (Steps.cut), and what the shell itself changes.
 OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', 'PWD', 'OLDPWD', 'SHLVL', '_'))
-AFTER_DUMP = None  # main's note of the files that this command's own dump wrote (dump_texts)
-
-
-def dump_texts(workspace):
-    """The texts of the files that a dump writes; None for one that is not there."""
-    texts = {}
-    for name in dump_files():
-        try:
-            texts[name] = (workspace / name).read_text()
-        except (OSError, UnicodeDecodeError):
-            texts[name] = None
-    return texts
+IMPORT_FILES = 100
+STEPS = None  # main's Steps while the model's own check runs in a sandbox with CHECK_REUSE; None in the CPU gate
 
 
 def self_contained(source):
@@ -3491,113 +3496,172 @@ def self_contained(source):
     return True
 
 
-def repeat_record(options, workspace):
-    """(the file for the result of this check on these bytes, their sha256), or None where every check runs. Its name covers
-    what the result depends on: the bytes, the file's place, the check, the task's files, this checker and its environment."""
-    if not CHECK_REUSE.is_file():
-        return None
-    try:
-        source = Path(options.path).read_bytes()
-        if not self_contained(source.decode()):
-            return None
-        here = Path(__file__).resolve().parent
-        read = sorted(here.glob('*.py')) + sorted(TASKS.glob('*.json'))
-        parts = [hashlib.sha256(source).hexdigest(), os.path.realpath(options.path), options.mode, options.entry,
-                 [[path.name, hashlib.sha256(path.read_bytes()).hexdigest()] for path in read],
-                 sorted(item for item in os.environ.items() if item[0] not in OTHER_ENVIRONMENT)]
-    except (OSError, UnicodeDecodeError):
-        return None
-    name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
-    return workspace / '.cache/tirx-checks' / f'{name}.json', parts[0]
+def digests(files):
+    return [[str(file), hashlib.sha256(file.read_bytes()).hexdigest()] for file in files]
+
+
+def import_files(folders):
+    """The files in these folders; OSError for too many."""
+    found = []
+    for file in (file for folder in folders for file in folder.rglob('*')):
+        if '__pycache__' not in file.parts and file.is_file():
+            found.append(file)
+        if len(found) > IMPORT_FILES:
+            raise OSError(f'more than {IMPORT_FILES} files')
+    return sorted(found)
 
 
 def settled(result):
-    """Whether every check in the result ran to its end with a verdict."""
-    steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
-    return all(outcome(one) in ('passed', 'failed') and one.get('failure_kind') in SETTLED_KINDS
-               for one in [result, *(steps or {}).values()])
+    """Whether a step ran to its end with a verdict."""
+    return outcome(result) in ('passed', 'failed') and result.get('failure_kind') in SETTLED_KINDS
 
 
-def keep_repeat(record, options, workspace, result, code, dumped, report, printed):
-    """Keep what a settled check wrote and printed, for the same check of the same bytes. dumped: dump_texts right after its
-    own dump. Nothing is kept when a step read other bytes, or when a command beside it replaced the dump's files."""
-    path, sha256 = record
-    steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
-    if any(one.get('source_sha256') != sha256 for one in [result, *(steps or {}).values()]) or not settled(result):
-        return
-    try:
-        files = dump_texts(workspace) if options.mode in ('dump', 'probe') else {}
-        if files != dumped or None in files.values():
-            return
-        text = json.dumps({'sha256': sha256, 'mode': options.mode, 'at': json.loads(report)['checked']['at'], 'code': code,
-                           'printed': printed, 'report': report, 'files': files})
-        if len(text) > REPEAT_BYTES:
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        scratch = path.with_name(f'.{path.name}.{os.getpid()}')
+class Steps:
+    """The step results that a command can use in place of a run, and those that it keeps for later commands.
+
+    One file for each result: the sha256 of the rest, then JSON with the step, the bytes' sha256, when it ran, check()'s own
+    result, and what else the step left for main: WARNINGS, MBARRIERS and the files of a dump. Main words a kept result as it
+    words one of a step that ran."""
+
+    def __init__(self, path, entry, workspace):
+        self.path, self.entry, self.workspace = str(path), entry, workspace
+        self.again = {}   # {step: (where, when)} of the steps that did not run again
+        self.dumped = {}  # the files of the dump that runs (write_dump)
+        self.cut = False  # whether a time limit ended a part of the step that runs (in_time)
+        # As the command began: a library that a step imports may change both for the steps after it.
+        self.environment = sorted(item for item in os.environ.items() if item[0] not in OTHER_ENVIRONMENT)
+        folders = dict.fromkeys(Path(entry).resolve() for entry in sys.path)
+        writable = [Path(top).resolve() for top in (workspace, tempfile.gettempdir())]  # the sandbox has one in the workspace
+        self.imports = [folder for folder in folders if any(folder.is_relative_to(top) for top in writable)]
+
+    def key(self, step):
+        """(the name of the step's file, the sha256 of the kernel's bytes, the kernel file's stat), or None where the step
+        always runs. The name covers what the result depends on: the bytes, the file's place, the step, the entry, the
+        task's files, this checker, the modules a command can write and the environment."""
         try:
-            scratch.write_text(text)
-            os.replace(scratch, path)
+            stat = os.stat(self.path)
+            source = Path(self.path).read_bytes()
+            if not self_contained(source.decode()):
+                return None
+            read = [*sorted(Path(__file__).resolve().parent.glob('*.py')), *sorted(TASKS.glob('*.json')),
+                    *import_files(self.imports)]
+            sha256 = hashlib.sha256(source).hexdigest()
+            parts = [sha256, os.path.realpath(self.path), KERNEL_FILE, step, self.entry, digests(read), self.environment]
+        except (OSError, UnicodeDecodeError):
+            return None
+        name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+        return f'{name}.json', sha256, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    def find(self, step):
+        """The kept result of the step for the bytes that the file has now, with a dump's files written; None without one."""
+        key = self.key(step)
+        for folder, where in ((START_STEPS, BEFORE), (self.workspace / STEP_STORE, HERE)) if key else ():
+            kept = self.read(folder / key[0], step, key[1])
+            if kept is None:
+                continue
+            try:
+                write_dump(kept['files'], self.workspace)
+            except OSError:
+                return None
+            WARNINGS[:] = kept['warnings']
+            MBARRIERS.clear()
+            MBARRIERS.update(kept['mbarriers'])
+            self.again[step] = where, kept['at']
+            return kept['result']
+        return None
+
+    def read(self, file, step, sha256):
+        """The content of a step's file; None for a missing, damaged or foreign one."""
+        try:
+            if not file.is_file() or file.stat().st_size > STEP_BYTES:
+                return None
+            digest, text = file.read_text().split('\n', 1)
+            if hashlib.sha256(text.encode()).hexdigest() != digest:
+                return None
+            kept = json.loads(text)
+            result, files, kept['mbarriers'] = kept['result'], kept['files'], dict(kept['mbarriers'])
+            texts = [kept['at'], *kept['warnings'], *files.values()]
+            same = (kept['step'], kept['sha256'], result['tool'], result['source_sha256']) == (step, sha256, step, sha256)
+            if (same and settled(result) and all(isinstance(text, str) for text in texts) and kept['path'] in (None, self.path)
+                    and set(files) == set(dump_files() if step == 'dump' else ())):
+                return kept
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, MemoryError):
+            pass
+        return None
+
+    def run(self, step, check):
+        """check()'s result, kept if the step ended with a verdict that no time limit had a part in, on these very bytes:
+        the file and all else the key covers are untouched since before the step."""
+        key, at = self.key(step), time.strftime(CHECKED_AT)
+        self.dumped, self.cut = {}, False
+        result = check()
+        if (key is not None and settled(result) and not self.cut and key == self.key(step)
+                and (result.get('tool'), result.get('source_sha256')) == (step, key[1])):
+            try:
+                self.keep(step, key, at, result)
+            except (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError, MemoryError):
+                pass  # the next one runs
+        return result
+
+    def keep(self, step, key, at, result):
+        if step == 'dump' and dict.fromkeys(dump_files()) | self.dumped != {
+                name: (self.workspace / name).read_text() for name in dump_files()}:
+            return  # a dump beside this one replaced its files
+        content = {'step': step, 'sha256': key[1], 'at': at, 'path': None, 'result': result, 'warnings': WARNINGS,
+                   'mbarriers': sorted(MBARRIERS.items()), 'files': self.dumped}
+        parts, size = [], 0
+        for part in json.JSONEncoder().iterencode(content):  # a report can be too large to write out at all (bound_result)
+            parts.append(part)
+            size += len(part)
+            if size > STEP_BYTES - 1024:
+                return
+        text = ''.join(parts)
+        # A result that names the file as this command did is only for a command that names it so too.
+        if json.dumps(self.path)[1:-1] in text:
+            text = json.dumps({**content, 'path': self.path})
+        folder = self.workspace / STEP_STORE
+        folder.mkdir(parents=True, exist_ok=True)
+        scratch = folder / f'.{key[0]}.{os.getpid()}'
+        try:
+            scratch.write_text(f'{hashlib.sha256(text.encode()).hexdigest()}\n{text}')
+            os.replace(scratch, folder / key[0])
         finally:
             scratch.unlink(missing_ok=True)
-        for old in sorted(path.parent.glob('*.json'), key=lambda one: one.stat().st_mtime)[:-REPEATS_KEPT]:
-            old.unlink(missing_ok=True)
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
-        pass  # the next one runs
+        total = 0
+        for count, (_, size, file) in enumerate(sorted(((one.stat().st_mtime_ns, one.stat().st_size, one)
+                                                        for one in folder.glob('*.json')), reverse=True), 1):
+            total += size
+            if count > STEPS_KEPT or total > STORE_BYTES:
+                file.unlink(missing_ok=True)
 
+    def note(self, mode):
+        """{'repeated': which results are of an earlier run} for the command's result; empty when every step ran."""
+        if not self.again:
+            return {}
+        if mode != 'probe':
+            where, at = self.again[mode]
+            return {'repeated': REPEATED.format(where=where, at=at)}
+        return {'repeated': REPEATED_STEPS.format(steps=', '.join(
+            REPEATED_STEP.format(step=step, where=where, at=at) for step, (where, at) in self.again.items()))}
 
-def repeated_check(record, options, workspace, stdout=None):
-    """The exit code of a check answered from the finished one of the same bytes: its files written and its result printed as
-    that check did, with `repeated` beside the reason. None, with nothing done, when there is none."""
-    path, sha256 = record
-    artifact = workspace / f'{options.mode}-report.json'
-    try:
-        kept = json.loads(path.read_text())
-        note, code = REPEATED.format(at=kept['at']), int(kept['code'])
-
-        def noted(text):
-            result = json.loads(text)
-            first = {k: result[k] for k in ('not_the_submission', 'status', 'reason') if k in result}
-            return json.dumps({**first, 'repeated': note, **result}, separators=(',', ':'))
-        printed, report = noted(kept['printed']), noted(kept['report'])
-        files = dict(kept['files'])
-        same = (kept['sha256'], kept['mode'], json.loads(report)['source_sha256']) == (sha256, options.mode, sha256)
-        if not same or len(printed.encode()) > PRINTED_BUDGET or not set(files) <= set(dump_files()):
-            return None
-        mark_outdated(options.path, options.mode, workspace)
-        history = workspace / 'harness-reports'
-        history.mkdir(exist_ok=True)
-        for name, text in files.items():
-            (workspace / name).write_text(text)
-        artifact.write_text(report)
-        (history / f'{options.mode}-{sha256}.json').write_text(report)
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    show(printed, stdout)
-    stream = progress_stream() if stdout is None else None
-    if stream is not None:
-        try:
-            result = json.loads(report)
-            os.write(stream, (closing_line(result, result.get('reason'), artifact, CLOSING_REPEATED, at=kept['at']) + '\n').encode())
-        except OSError:
-            pass
-    return code
+    def closing(self, mode):
+        """closing_line's text and fields for the command."""
+        if not self.again:
+            return {}
+        if mode != 'probe':
+            return {'line': CLOSING_REPEATED, 'at': self.again[mode][1]}
+        return {'line': CLOSING_STEPS, 'steps': ', '.join(self.again)}
 
 
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = arguments(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
-    global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH, AFTER_DUMP
+    global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH, STEPS
     KERNEL_FILE = Path(options.path).name
     KERNEL_PATH = None if KERNEL_FILE == 'kernel.py' else os.path.realpath(options.path)
     artifact = str(workspace / (options.mode + '-report.json'))
-    record = repeat_record(options, workspace)
-    if record is not None:
-        code = repeated_check(record, options, workspace, stdout)
-        if code is not None:
-            return code
-
+    steps = Steps(options.path, options.entry, workspace) if CHECK_REUSE.is_file() else None
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
 
     def saved(result):
@@ -3610,26 +3674,28 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
             source = ''
         result = file_named(with_where(with_next_steps(with_facts(result, source), options.entry, source), source))
-        return {**label, **bound_result(result, SAVED_BUDGET)}
+        return {**label, **(steps.note(options.mode) if steps else {}), **bound_result(result, SAVED_BUDGET)}
     WARNINGS = warnings = []
     MBARRIERS.clear()
     started = time.strftime(CHECKED_AT)
     mark_outdated(options.path, options.mode, workspace)
     removed = remove_dump(workspace) if options.mode in ('dump', 'probe') else []
-    progress, dumped = None, {}
+    progress = None
     try:
-        if record is not None:
-            AFTER_DUMP = lambda: dumped.update(dump_texts(workspace))
+        STEPS = steps
+        kept = steps.find(options.mode) if steps and options.mode != 'probe' else None
         PROGRESS = progress = Progress(options.mode, options.path, Path(artifact),
-                                       progress_stream() if stdout is None else None, saved)
-        result = check(options.path, options.mode, *([options.entry] if options.entry else []))
+                                       progress_stream() if stdout is None else None, saved, runs=kept is None)
+        result = kept or check(options.path, options.mode, *([options.entry] if options.entry else []))
+        if kept:
+            started = steps.again[options.mode][1]
     except (OSError, UnicodeDecodeError) as exc:  # the kernel file cannot be read
         result = {'status': 'failed', 'stage': options.mode, 'failure_kind': 'checker_execution', 'tool': options.mode,
                   'source_sha256': None, 'error': f'{type(exc).__name__}: {exc}'}
         if isinstance(exc, FileNotFoundError) and not os.path.lexists(options.path):
             result.update(failure_kind='missing_file', error=NO_FILE.format(path=options.path, cwd=os.getcwd()))
     finally:
-        PROGRESS = WARNINGS = AFTER_DUMP = None
+        PROGRESS = WARNINGS = STEPS = None
     note_removed(result, removed, workspace)
     if warnings:
         label['warnings'] = file_named(warnings)
@@ -3644,23 +3710,21 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = saved(result)  # the printed result is bounded further, to fit the tool output
-    keep = None if record is None else functools.partial(
-        keep_repeat, record, options, workspace, dict(result), 1 if failed else 0, dumped)
-    reason = emit(result, options.mode, workspace, label, stdout, checked=(options.path, started), keep=keep)
+    reason = emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
     if progress is not None:
-        progress.line(closing_line(result, reason, artifact))
+        progress.line(closing_line(result, reason, artifact, **(steps.closing(options.mode) if steps else {})))
     return 1 if failed else 0
 
 
-def emit(result, mode, workspace, label, stdout=None, checked=None, keep=None):
+def emit(result, mode, workspace, label, stdout=None, checked=None):
     """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape). checked:
-    the file and when its check started, which the report files say after the reason (mark_outdated). keep: called with both texts
-    before the print, which fails when the command's reader has ended (a `python3 -c` with a syntax error). Returns the reason."""
+    the file and when its check started, which the report files say after the reason (mark_outdated). Returns the reason."""
+    note = {'repeated': result.pop('repeated')} if 'repeated' in result else {}  # Steps.note
     whole = one_shape(result)
     said = {'checked': {'file': str(Path(checked[0]).resolve()), 'sha256': result['source_sha256'],
                         'at': checked[1]}} if checked and result['source_sha256'] else {}
     first = {k: whole[k] for k in ('not_the_submission', 'status', 'reason') if k in whole}
-    serialized = json.dumps({**first, **said, **whole}, separators=(',', ':'), default=str)
+    serialized = json.dumps({**first, **note, **said, **whole}, separators=(',', ':'), default=str)
     artifact = str(workspace / (mode + '-report.json'))
     Path(artifact).write_text(serialized)
     history = workspace / 'harness-reports'
@@ -3677,12 +3741,17 @@ def emit(result, mode, workspace, label, stdout=None, checked=None, keep=None):
             if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
             else step for name, step in steps.items()}}
     budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0) + stop_text_growth(result)
-    printed = without_counts(one_shape({**label, **bound_result(result, budget, compact=True)}, whole))
-    printed['full_report'] = artifact
-    printed['archived_report'] = str(archived)
-    line = json.dumps(printed, separators=(',', ':'), default=str)
-    if keep is not None:
-        keep(serialized, line)
+
+    def printed(budget):
+        shown = without_counts(one_shape({**label, **bound_result(result, budget, compact=True)}, whole))
+        if note:
+            shown = {**{k: shown[k] for k in first if k in shown}, **note, **shown}
+        shown['full_report'] = artifact
+        shown['archived_report'] = str(archived)
+        return json.dumps(shown, separators=(',', ':'), default=str)
+    line = printed(budget)
+    if note and len(line.encode()) > PRINTED_BUDGET:  # else the note displaces nothing
+        line = printed(budget - _size(note))
     show(line, stdout)
     return whole.get('reason')
 
@@ -3746,7 +3815,8 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     if options.mode == 'probe':
         result['report'] = {'ok': False, 'steps': steps}
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
-    emit({**label, **result}, options.mode, workspace, label, stdout,
+    note = {'repeated': kept['repeated']} if 'repeated' in kept else {}  # its finished steps may be of an earlier run
+    emit({**label, **note, **result}, options.mode, workspace, label, stdout,
          checked=(options.path, time.strftime(CHECKED_AT, time.localtime(end['begun']))))
     stream = progress_stream() if stdout is None else None
     if stream is not None:

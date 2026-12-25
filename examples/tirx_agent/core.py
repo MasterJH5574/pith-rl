@@ -175,7 +175,8 @@ def unfinished_check(command, output):
         if found is None:
             continue
         tool, loading, running, number = found.groups()
-        if loading or number == '1':
+        # The first line of a probe says where its report is; it names a later step when the first ones did not run again.
+        if loading or number == '1' or '; finished steps are saved in ' in line:
             begun += 1
             open_checks.setdefault(tool, []).append('the kernel was still loading' if loading else f'{running} was running')
         elif running and open_checks.get(tool):
