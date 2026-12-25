@@ -353,7 +353,7 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(_reads(events)[0], {'/opt/tirx-docs/A.md': 1})
 
     def test_compaction_helpers_see_the_turns_later_calls(self):
-        from .compaction import _last_check, fallback_note, touched_files
+        from .compaction import _last_check, checked_files, fallback_note
         edit = {'name': 'edit_file', 'arguments': {'path': '/workspace/kernel.py', 'old_string': 'a', 'new_string': 'b'}}
         events = [{'action': {'name': 'run_command', 'arguments': {'command': 'cat /workspace/notes.md'}},
                    'observation': {'episode_progress': {}, 'tool_result': {'exit_code': 0, 'output': 'n'}}},
@@ -370,13 +370,7 @@ class AccountingTests(unittest.TestCase):
         note = fallback_note(events, 'test')
         self.assertIn('- turn 2: edit_file /workspace/kernel.py -> ', note)
         self.assertIn('; evaluate -> passed numerics', note)
-        # A further call's read counts, unless its turn's observation was cut.
-        events[1]['parallel_calls'].insert(0, {'action': {'name': 'run_command',
-                                                          'arguments': {'command': 'cat /workspace/plan.md'}},
-                                               'observation': {'tool_result': {'exit_code': 0, 'output': 'p'}}})
-        self.assertIn('/workspace/plan.md', touched_files(events))
-        events[1]['observation_truncated'] = True
-        self.assertNotIn('/workspace/plan.md', touched_files(events))
+        self.assertEqual(checked_files(events), {'/workspace/kernel.py': 0})
 
     def test_milestones_count_every_call(self):
         from types import SimpleNamespace

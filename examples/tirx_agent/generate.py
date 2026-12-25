@@ -731,8 +731,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if isinstance(cut_turn_keep_tokens, bool) or not isinstance(cut_turn_keep_tokens, int) or not (
             0 < cut_turn_keep_tokens < config['turn_generation_tokens']):
         raise ValueError('cut_turn_keep_tokens must be a positive integer below turn_generation_tokens')
-    # "reattach": "kernel" | "recent" (with "reattach_tokens", default 6000) restores current file
-    # contents after each compaction that lands (compaction.reattach_block); off when absent.
+    # "reattach": "kernel" | "recent" (with "reattach_tokens", default 6000) restores current workspace
+    # files after each compaction that lands (compaction.reattach_block); off when absent.
     reattach = config.get('reattach')
     reattach_tokens = config.get('reattach_tokens', REATTACH_TOKENS)
     if reattach is not None:

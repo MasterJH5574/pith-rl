@@ -7,8 +7,10 @@ import math
 import posixpath
 import re
 import shlex
+import zlib
 
 from .finding_feedback import standing
+from .kernel_stub import KERNEL, START_COPY
 
 PROMPTS = Path(__file__).resolve().parents[2]/'setup/tirx-b200/prompts'
 PROMPT = PROMPTS/'compaction-v2.txt'
@@ -211,10 +213,15 @@ PATH = re.compile(r'(?<![\w.])(/[\w.+\-/]+)')
 # and labelled as restored by the controller (REATTACH_*):
 # - "kernel": /workspace/kernel.py (if it exists) and the latest evaluate, kernel_probe or
 #   harness_check result of the episode (at most REATTACH_CHECK_CHARS characters).
-# - "recent": kernel.py first, then the files the model itself read or wrote in the replaced window
-#   (touched_files), most recent first, at most REATTACH_FILES of them. Of a file the model only
-#   read, only the lines its commands printed are restored; a file it wrote whole (heredoc, echo or
-#   printf) is restored whole.
+# - "recent": at most REATTACH_FILES files (reattach_material), and the check result as "kernel" has it:
+#   1. the last file the model changed or checked that defines the task's kernel (core.defines_kernel:
+#      by content, so a debug script never takes its place);
+#   2. /workspace/kernel.py, if it is another file (once, when the two are identical);
+#   3. the other Python files changed or checked in the replaced window, most recent first, each only
+#      if it fits whole.
+#   What changed is what the sandbox says (WORKSPACE_SCRIPT), not what the commands look like: most
+#   changes are made by Python programs, loops and commands after a cd. What was checked is read from
+#   the harness_check.py, run_kernel.py and evaluate calls (checked_files).
 # The block is at most reattach_tokens tokens and at most half of the room left below the
 # compaction trigger, so the resumed window still leaves room for a whole turn; files are cut at
 # their middle lines (REATTACH_GAP) to fit.
@@ -223,14 +230,17 @@ REATTACH_TOKENS = 6000
 REATTACH_FILES = 5
 REATTACH_CHECK_CHARS = 1500
 REATTACH_MIN_FILE_TOKENS = 200
-REATTACH_FILE_BYTES = 14000  # below the sandbox's 16000-byte stdout cap of one command
+REATTACH_REPLY_BYTES = 15000  # below the sandbox's 16000-byte stdout cap of one command
 REATTACH_KERNEL = ('Restored by the controller after this compaction (not a tool result, not a turn): the '
                    'current /workspace/kernel.py, read from the sandbox now, and the latest check result of this '
                    'episode.')
-REATTACH_RECENT = ('Restored by the controller after this compaction (not a tool result, not a turn): the current '
-                   'contents of files you read or wrote before it, read from the sandbox now, most recent first. '
-                   'Of a file you only read, only the lines you printed are shown.')
+REATTACH_RECENT = ('Restored by the controller after this compaction (not a tool result, not a turn): current files of '
+                   'the workspace, read from the sandbox now.')
+REATTACH_RECENT_CHECK = REATTACH_RECENT[:-1] + ', and the latest check result of this episode.'
 REATTACH_FILE = '--- {path} ({what}) ---'
+REATTACH_DRAFT = 'the last file you changed or checked that defines {entry}; '
+REATTACH_SAME = 'identical to {path}; '
+REATTACH_CHANGED = 'changed or checked; '
 REATTACH_GAP = '[... lines {a}-{b} not shown ...]'
 REATTACH_NO_CHECK = 'Latest check result: none in this episode (no kernel_probe, harness_check or evaluate).'
 REATTACH_CHECK = 'Latest check result (turn {turn}, {kind}):\n{text}'
@@ -268,341 +278,92 @@ SCALED_SUMMARY_SHARE = 8
 REQUEST_LENGTH = re.compile(r'at most about ([\d,]+) tokens')
 KEPT_CUT_NOTICE = ('Your last turn before this compaction reached the {cap}-token turn limit before a complete '
                    'tool call; nothing from it ran or was saved.')
-KERNEL = '/workspace/kernel.py'
-# Runs as /usr/bin/python3 -I -c REATTACH_SCRIPT PAYLOAD in the sandbox: prints a JSON header (the
-# file's line count and the numbers of the lines that follow), then those lines, at most max_bytes.
-REATTACH_SCRIPT = r'''
-import base64, json, sys
+# Runs as /usr/bin/python3 -I -c WORKSPACE_SCRIPT PAYLOAD in the sandbox and prints one JSON value.
+# Without a path: [[path, seconds since its last change, whether it contains the entry's name], ...] of
+# the Python files under the root, last changed first, without the read-only start kernel, hidden
+# folders (.tirx has the tools) and the cargo registry. The change time is st_ctime: unlike st_mtime
+# it also moves with mv and cp -p. With a path: base64 of zlib of [line count, [[number, text], ...]],
+# the middle lines left out when the reply would pass max_bytes.
+WORKSPACE_SCRIPT = r'''
+import base64, json, os, stat, sys, time, zlib
 request = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
-try:
-    with open(request["path"], "rb") as stream:
-        data = stream.read(4000000)
-except OSError:
-    print(json.dumps({"ok": False})); sys.exit(0)
-if b"\0" in data:
-    print(json.dumps({"ok": False})); sys.exit(0)
-lines = data.decode("utf-8", "replace").split("\n")
-if lines and lines[-1] == "":
-    lines.pop()
-n = len(lines)
-if request["ranges"] is None:
-    numbers = list(range(1, n + 1))
-else:
-    numbers = []
-    for a, b in request["ranges"]:
-        a = n + 1 + a if a < 0 else a
-        b = n if b is None else (n + 1 + b if b < 0 else b)
-        numbers += range(max(1, a), min(n, b) + 1)
-numbers = sorted(set(numbers))
-drop = request.get("drop")
-if drop:
-    numbers = [x for i, x in enumerate(numbers, 1) if not drop[0] <= i <= drop[1]]
-cap, used, head, tail = request["max_bytes"], 0, [], []
-for i in range(len(numbers)):
-    take = numbers[i // 2] if i % 2 == 0 else numbers[len(numbers) - 1 - i // 2]
-    size = len(lines[take - 1].encode()) + 1
-    if used + size > cap:
-        break
-    used += size
-    (head if i % 2 == 0 else tail).append(take)
-kept = sorted(set(head + tail))
-print(json.dumps({"ok": True, "lines": n, "numbers": kept, "complete": len(kept) == len(numbers)}))
-for x in kept:
-    print(lines[x - 1])
+def read(path):
+    with open(path, "rb") as stream:
+        return stream.read(4000000)
+if request["path"]:
+    try:
+        lines = read(request["path"]).decode("utf-8", "replace").split("\n")
+    except OSError:
+        print("null"); sys.exit(0)
+    if lines[-1] == "":
+        lines.pop()
+    numbered, keep = list(enumerate(lines, 1)), len(lines)
+    while True:
+        kept = numbered[:keep - keep // 2] + numbered[len(lines) - keep // 2:]
+        reply = base64.b64encode(zlib.compress(json.dumps([len(lines), kept]).encode())).decode()
+        if len(reply) < request["max_bytes"]:
+            break
+        keep = keep * 3 // 4
+    print(json.dumps(reply)); sys.exit(0)
+found = []
+for folder, folders, names in os.walk(request["root"]):
+    folders[:] = [f for f in folders if not f.startswith(".") and f not in ("cargo", "__pycache__")]
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            info = os.lstat(path)
+            if name.endswith(".py") and stat.S_ISREG(info.st_mode) and path != request["skip"]:
+                found.append([path, info.st_ctime, bool(request["entry"]) and request["entry"].encode() in read(path)])
+        except OSError:
+            pass
+found.sort(key=lambda f: -f[1])
+now = time.time()
+print(json.dumps([[path, now - at, named] for path, at, named in found if len(path) < 200][:50]))
 '''
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
-SED_RANGE = re.compile(r'^(\d+)(?:,(\d+|\$))?p$')
-CUT_NOTE = re.compile(r'\[\.\.\. output lines (\d+)-(\d+) of (\d+) not shown')
-NUMBERED = re.compile(r'^\s*(\d+)\t', re.MULTILINE)
-READERS = ('cat', 'nl', 'less', 'more', 'head', 'tail', 'sed')
+# The arguments of a check command, to the end of its command; its first .py word is the file.
+CHECK_COMMAND = re.compile(r'(?:harness_check|run_kernel)\.py\b((?:\\\n|[^\n;|&])*)')
+CHECKED_FILE = re.compile(r'(?<![^\s\'"])[\w./-]+\.py(?![^\s\'"])')
 
 
-def reattach_command(path, ranges, max_bytes=REATTACH_FILE_BYTES, drop=None):
-    """The sandbox command that prints a file's lines for reattach (REATTACH_SCRIPT): all of them
-    (ranges None) or those of `ranges` ([a, b], 1-based and inclusive; negative counts from the end,
-    b None is the end), without the output positions `drop` ([a, b]) the model did not see."""
-    payload = base64.b64encode(json.dumps({'path': path, 'ranges': ranges, 'drop': drop,
+def workspace_command(path=None, entry=None, root='/workspace', max_bytes=REATTACH_REPLY_BYTES):
+    """The sandbox command that lists the workspace's Python files, or prints the one at `path`
+    (WORKSPACE_SCRIPT)."""
+    payload = base64.b64encode(json.dumps({'path': path, 'entry': entry, 'root': root, 'skip': START_COPY,
                                            'max_bytes': max_bytes}).encode()).decode()
-    return f'/usr/bin/python3 -I -c {shlex.quote(REATTACH_SCRIPT)} {payload}'
+    return f'/usr/bin/python3 -I -c {shlex.quote(WORKSPACE_SCRIPT)} {payload}'
 
 
-def reattach_lines(result):
-    """(line count, [(number, text)], complete) from the sandbox result of reattach_command, or None."""
-    if result.get('exit_code') or result.get('timed_out') or not isinstance(result.get('output'), str):
+def workspace_reply(result):
+    """What workspace_command printed: [[path, age, names the entry]], or (line count, [(number,
+    text)]) of one file; None when there is none."""
+    if result.get('exit_code') or result.get('timed_out') or result.get('truncated'):
         return None
-    header, _, body = result['output'].partition('\n')
     try:
-        info = json.loads(header)
-    except ValueError:
+        reply = json.loads(result['output'])
+        if not isinstance(reply, str):
+            return reply
+        total, numbered = json.loads(zlib.decompress(base64.b64decode(reply)))
+    except (KeyError, TypeError, ValueError, zlib.error):
         return None
-    if not isinstance(info, dict) or not info.get('ok'):
-        return None
-    texts = body.split('\n')[:len(info['numbers'])]
-    if len(texts) != len(info['numbers']):
-        return None
-    return info['lines'], list(zip(info['numbers'], texts)), bool(info.get('complete'))
+    return total, [tuple(line) for line in numbered]
 
 
-def _resolve(path, relative):
-    """An absolute, normalized path, or None (a glob, or relative when the command changes directory)."""
-    path = path.strip().strip('\'"')
-    if not path or any(c in path for c in '*?[$`~{') or path.startswith('-'):
-        return None
-    if not path.startswith('/'):
-        if not relative:
-            return None
-        path = posixpath.join('/workspace', path)
-    return posixpath.normpath(path)
-
-
-def _strip_heredocs(command):
-    """[(line, has_heredoc)] of a command's lines without heredoc bodies."""
-    lines, out, waiting = command.split('\n'), [], []
-    for line in lines:
-        if waiting:
-            if line.strip() == waiting[0]:
-                waiting.pop(0)
-            continue
-        found = HEREDOC.findall(line)
-        out.append((line, bool(found)))
-        waiting = [tag for _, tag in found]
-    return out
-
-
-def _count(value):
-    value = value.lstrip('-')
-    return int(value) if value.isdigit() else None
-
-
-def _selection(words):
-    """(file words, ranges or None for whole) of one reading command, or None when it is not one."""
-    name, args = words[0], words[1:]
-    if name in ('cat', 'nl', 'less', 'more'):
-        if any(a.startswith('-') and name == 'cat' and set(a[1:]) - set('nAvETbes') for a in args):
-            return None
-        files = [a for a in args if not a.startswith('-')]
-        if name == 'nl':
-            files = [a for i, a in enumerate(args) if not a.startswith('-')
-                     and not (i and args[i - 1] in ('-b', '-w', '-s', '-v', '-i', '-n'))]
-        return files, None
-    if name in ('head', 'tail'):
-        count, files, i = 10, [], 0
-        while i < len(args):
-            a = args[i]
-            if a in ('-n', '--lines') and i + 1 < len(args):
-                count, i = args[i + 1], i + 2
-                continue
-            if a.startswith('--lines='):
-                count = a.split('=', 1)[1]
-            elif a.startswith('-n') and len(a) > 2:
-                count = a[2:]
-            elif re.fullmatch(r'-\d+', a):
-                count = a[1:]
-            elif a.startswith('-'):
-                return None  # -c (bytes), -f and the like: not line reads
-            else:
-                files.append(a)
-            i += 1
-        count = str(count)
-        if name == 'tail' and count.startswith('+') and count[1:].isdigit():
-            return files, [[int(count[1:]), None]]
-        if not count.isdigit():
-            return None
-        return files, [[1, int(count)]] if name == 'head' else [[-int(count), -1]]
-    if name == 'sed':
-        if '-n' not in args or any(a.startswith('-') and a not in ('-n', '-e') for a in args):
-            return None
-        rest = [a for a in args if a not in ('-n', '-e')]
-        if not rest:
-            return None
-        ranges = []
-        for part in rest[0].replace('\n', ';').split(';'):
-            match = SED_RANGE.match(part.strip())
-            if not match:
-                return None
-            a, b = int(match.group(1)), match.group(2)
-            ranges.append([a, None if b == '$' else int(b) if b else a])
-        return rest[1:], ranges
-    return None
-
-
-SEPARATORS = (';', '&&', '||', '&', ';;', '\n')
-REDIRECTS = ('>', '>|', '&>', '>>', '&>>', '<', '<<', '<<-', '<<<', '<&', '>&', '<>')
-
-
-def _words(line):
-    """The shell tokens of one command line (quotes removed, operators apart), or None."""
-    try:
-        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        return list(lex)
-    except ValueError:
-        return None
-
-
-def _split(tokens, separators):
-    parts, current = [], []
-    for token in tokens:
-        if token in separators:
-            parts.append(current)
-            current = []
-        else:
-            current.append(token)
-    return parts + [current]
-
-
-def _command_files(command):
-    """(reads [(path, ranges or None)], authored [path], appended [path], clobbered [path]) of one
-    run_command command: files whose lines it printed, files it wrote from its own text (a heredoc
-    into cat or tee, echo or printf), appends of such text, and files other commands wrote."""
-    relative = not re.search(r'(^|[;&|(\s])(cd|pushd)\s', command)
-    reads, authored, appended, clobbered = [], [], [], []
-    for line, _ in _strip_heredocs(command):
-        tokens = _words(line)
-        if tokens is None:
-            continue
-        substituted = '$(' in line or '`' in line
-        for segment in _split(tokens, SEPARATORS):
-            stages, writes, heredoc = [], [], False
-            for stage in _split(segment, ('|', '|&')):
-                words, i = [], 0
-                while i < len(stage):
-                    token = stage[i]
-                    if token in REDIRECTS:
-                        target = stage[i + 1] if i + 1 < len(stage) else ''
-                        fd = words.pop() if words and words[-1].isdigit() else None
-                        if token in ('<<', '<<-'):
-                            heredoc = True
-                        elif token in ('>', '>|', '&>', '>>', '&>>') and not (token == '>' and target.isdigit()):
-                            writes.append((token, fd, _resolve(target, relative)))
-                        i += 2
-                        continue
-                    words.append(token)
-                    i += 1
-                stages.append(words)
-            first = stages[0] if stages and stages[0] else ['']
-            own = (heredoc and first[0] in ('cat', 'tee')) or (first[0] in ('echo', 'printf') and not substituted)
-            for words in stages:
-                if words and words[0] == 'tee':
-                    for target in (w for w in words[1:] if not w.startswith('-')):
-                        writes.append(('>>' if '-a' in words else '>', None, _resolve(target, relative)))
-                    own = own or (heredoc and first[0] == 'cat')
-            for token, fd, target in writes:
-                if target is None or target == '/dev/null':
-                    continue
-                if fd not in (None, '1'):
-                    clobbered.append(target)
-                elif own:
-                    (authored if token in ('>', '>|', '&>') else appended).append(target)
-                else:
-                    clobbered.append(target)
-            if first[0] in ('cp', 'mv', 'install', 'rsync', 'ln') and len(first) >= 3:
-                if _resolve(first[-1], relative):
-                    clobbered.append(_resolve(first[-1], relative))
-            if first[0] == 'sed' and any(w.startswith('-i') or w == '--in-place' for w in first[1:]):
-                clobbered += [p for p in (_resolve(w, relative) for w in first[1:] if not w.startswith('-')) if p]
-            stdout_write = any(t is not None and t != '/dev/null' and fd in (None, '1') for _, fd, t in writes)
-            if stdout_write or heredoc or len(stages) > 2 or not first[0] in READERS:
-                continue  # Output into a file is not a read.
-            selection = _selection(first)
-            if selection is None:
-                continue
-            files, ranges = selection
-            if len(stages) == 2:
-                # A whole file through one line selector (cat -n f | sed -n 'a,bp', nl f | head).
-                second = stages[1]
-                if ranges is not None or len(files) != 1 or not second or second[0] not in ('head', 'tail', 'sed'):
-                    continue
-                selector = _selection(second)
-                if selector is None or selector[0] or selector[1] is None:
-                    continue
-                ranges = selector[1]
-            for path in files:
-                path = _resolve(path, relative)
-                if path:
-                    reads.append((path, ranges))
-    return reads, authored, appended, clobbered
-
-
-def _merge(ranges):
-    """Sorted, merged [a, b] ranges (b None: to the end; negative: from the end, kept apart)."""
-    plain = sorted([r for r in ranges if r[0] > 0], key=lambda r: r[0])
-    merged = []
-    for a, b in plain:
-        if merged and merged[-1][1] is not None and a <= merged[-1][1] + 1:
-            merged[-1][1] = None if b is None else max(merged[-1][1], b)
-        elif merged and merged[-1][1] is None:
-            continue
-        else:
-            merged.append([a, b])
-    return merged + [r for r in ranges if r[0] < 0]
-
-
-def touched_files(events):
-    """{path: {'whole': bool, 'ranges': [[a, b], ...], 'drop': [a, b] or None, 'last': index}} of the
-    files these events' tool calls read or wrote, in order of last use (most recent last).
-    A file is 'whole' when a command wrote it from its own text (heredoc into cat or tee, echo or
-    printf); otherwise only lines a command printed in full to the model count: a successful
-    cat/nl/head/tail/sed -n read whose output was not truncated (for a single read cut by the
-    observation line limit, without the lines the cut hid), and the numbered lines edit_file
-    showed. A write by any other command forgets what was known of that file."""
-    files = {}
-
-    def forget(path):
-        files.pop(path, None)
-
-    def note(path, index, whole=False, ranges=(), drop=None):
-        entry = files.pop(path, {'whole': False, 'ranges': [], 'drop': None})
-        if whole:
-            entry = {'whole': True, 'ranges': [], 'drop': None}
-        elif not entry['whole']:
-            if drop is not None or entry['drop'] is not None:
-                # Only one cut read is tracked exactly: keep the latest.
-                entry = {'whole': False, 'ranges': list(ranges), 'drop': drop}
-            else:
-                entry['ranges'] = _merge(entry['ranges'] + [list(r) for r in ranges])
-        entry['last'] = index
-        files[path] = entry
-
-    for index, event in enumerate(_calls(events)):
-        action, body = event.get('action') or {}, _body(event)
-        arguments = action.get('arguments') or {}
-        if action.get('name') == 'edit_file':
-            path = _resolve(str(arguments.get('path', '')), True)
-            if path and body.get('exit_code') == 0:
-                shown = sorted({int(n) for n in NUMBERED.findall(str(body.get('output', '')))})
-                note(path, index, ranges=[[n, n] for n in shown])
-            continue
-        if action.get('name') != 'run_command':
-            continue
-        reads, authored, appended, clobbered = _command_files(str(arguments.get('command', '')))
-        for path in clobbered:
-            forget(path)
-        for path in appended:
-            if path in files and files[path]['whole']:
-                note(path, index, whole=True)
-            else:
-                forget(path)
-        for path in authored:
-            note(path, index, whole=True)
-        output = body.get('output')
-        if (not reads or body.get('exit_code') != 0 or body.get('truncated') or body.get('timed_out')
-                or event.get('observation_truncated') or event.get('observation_shortened_tokens')
-                or not isinstance(output, str)):
-            continue
-        cut = CUT_NOTE.search(output)
-        if cut and (len(reads) != 1 or len(reads[0][1] or []) > 1):
-            continue  # Which lines the cut hid is only known for one read of one range.
-        drop = [int(cut.group(1)), int(cut.group(2))] if cut else None
-        for path, ranges in reads:
-            if ranges is None:
-                if drop is None:
-                    note(path, index, whole=True)
-                else:
-                    note(path, index, ranges=[[1, None]], drop=drop)
-            else:
-                note(path, index, ranges=ranges, drop=drop)
-    return files
+def checked_files(events):
+    """{file as the command names it: episode seconds of its last check} of the harness_check.py,
+    run_kernel.py and evaluate calls of these events."""
+    checked = {}
+    for event in events:
+        at = (event.get('costs') or {}).get('elapsed_seconds', 0)
+        for call in _turn_calls(event):
+            action = call.get('action') or {}
+            if action.get('name') in ('evaluate', 'kernel_probe'):
+                checked[KERNEL] = at
+            elif action.get('name') == 'run_command':
+                for arguments in CHECK_COMMAND.findall(str((action.get('arguments') or {}).get('command', ''))):
+                    found = CHECKED_FILE.search(arguments)
+                    if found:
+                        checked[posixpath.normpath(found.group())] = at
+    return checked
 
 
 def prompt_version(config):
@@ -1197,12 +958,15 @@ def _fit_lines(numbered, cap, render, tokenizer):
     return render(size(lo)[0]) if lo else None
 
 
-def _file_block(path, total, numbered, whole):
+def _numbered(text):
+    """[(number, line)] of a file's text."""
+    return list(enumerate(text.removesuffix('\n').split('\n') if text else [], 1))
+
+
+def _file_block(path, total, what):
     """One restored file: a header line, then its lines, with a REATTACH_GAP marker for every run of
-    lines not shown (not printed by the model's reads, or cut to fit)."""
+    lines cut to fit."""
     def render(kept):
-        what = (f'current content, all {total} lines' if whole else
-                f'current content of the lines you printed, of {total} lines')
         out, previous = [REATTACH_FILE.format(path=path, what=what)], 0
         for number, text in kept:
             if number > previous + 1:
@@ -1219,39 +983,33 @@ def _file_block(path, total, numbered, whole):
 
 def reattach_block(mode, material, cap, tokenizer):
     """The restored-files text for the resume message within cap tokens, or None.
-    material: {'kernel': (total, numbered) or None, 'check': text or None, 'files': [(path, total,
-    numbered, whole)] most recent first, 'kernel_only': True to restore kernel.py without the check
-    (state_record v2, whose record has the last evaluate result)}."""
-    kernel_only = mode == 'kernel' and material.get('kernel_only')
-    header = REATTACH_KERNEL_ONLY if kernel_only else REATTACH_KERNEL if mode == 'kernel' else REATTACH_RECENT
-    count = lambda text: len(tokenizer.encode(text, add_special_tokens=False))
-    parts, used = [header], count(header) + 2
-    if mode == 'kernel' and not kernel_only:
-        check = material.get('check') or REATTACH_NO_CHECK
-        if used + count(check) + 2 <= cap:
-            parts.append(check)
-            used += count(check) + 2
-    kernel = material.get('kernel')
-    if kernel is not None:
-        total, numbered = kernel
-        share = cap - used if mode == 'kernel' else max(REATTACH_MIN_FILE_TOKENS, (cap - used) * 2 // 3)
-        block = (_fit_lines(numbered, min(share, cap - used), _file_block(KERNEL, total, numbered, True), tokenizer)
-                 if numbered else _file_block(KERNEL, total, [], True)([]))
-        if block and used + count(block) + 2 <= cap:
-            parts.insert(1, block)
-            used += count(block) + 2
+    material (Checkpoint.reattach_material): {'files': [(path, what, total, numbered, whole)] in the
+    order to show, a whole one only if it fits uncut, 'check': text or None, 'record': True when the
+    controller record has the last evaluate result (state_record v2), which leaves the check out}."""
+    record = material.get('record')
     if mode == 'recent':
-        for path, total, numbered, whole in material.get('files', []):
-            room = cap - used - 2
-            if room < REATTACH_MIN_FILE_TOKENS or not numbered:
-                continue
-            block = _fit_lines(numbered, room, _file_block(path, total, numbered, whole), tokenizer)
-            if block:
-                parts.append(block)
-                used += count(block) + 2
-    if len(parts) == 1:
+        header = REATTACH_RECENT if record else REATTACH_RECENT_CHECK
+    else:
+        header = REATTACH_KERNEL_ONLY if record else REATTACH_KERNEL
+    count = lambda text: len(tokenizer.encode(text, add_special_tokens=False))
+    parts, check, used = [], [], count(header) + 2
+    if not record:
+        text = material.get('check') or REATTACH_NO_CHECK
+        if used + count(text) + 2 <= cap:
+            check = [text]
+            used += count(text) + 2
+    for path, what, total, numbered, whole in material.get('files', []):
+        # "kernel" keeps its room as it was: a cut kernel.py that fills the last 2 tokens is left out.
+        render, room = _file_block(path, total, what), cap - used - (2 if mode == 'recent' else 0)
+        if parts and room < REATTACH_MIN_FILE_TOKENS:
+            break
+        block = render(numbered) if whole or not numbered else _fit_lines(numbered, room, render, tokenizer)
+        if block and used + count(block) + 2 <= cap:
+            parts.append(block)
+            used += count(block) + 2
+    if not parts and not check:
         return None
-    return '\n\n'.join(parts)
+    return '\n\n'.join([header] + parts + check)
 
 
 class Checkpoint:
@@ -1562,35 +1320,60 @@ class Checkpoint:
                 continue
             self.ledger_lines.append((kind, text))
 
-    async def reattach_material(self, metadata, kernel, read_file):
-        """What reattach_block may restore, read now: kernel.py (`kernel`, the source the controller just
-        read), the latest check result ("kernel") or the files the model read or wrote in this window
-        ("recent"), each read from the sandbox through read_file."""
-        material = {'kernel': None, 'check': None, 'files': []}
-        if kernel is not None:
-            lines = kernel.split('\n')
-            if lines and lines[-1] == '':
-                lines.pop()
-            material['kernel'] = (len(lines), list(enumerate(lines, 1)))
-        if self.reattach == 'kernel' and self.state_record == 'v2':
-            material['kernel_only'] = True  # The record has the last evaluate result.
-            return material
-        if self.reattach == 'kernel':
+    async def reattach_material(self, metadata, kernel, workspace=None):
+        """What reattach_block may restore, read now: `kernel` is the kernel.py source the controller just
+        read, or None. "recent" chooses files as the comment at REATTACH_MODES says; `workspace` is
+        core.run_episode's reader of the sandbox: files() returns [(path, episode seconds of its last
+        change, whether it names the entry)], read(path) (line count, [(number, text)]) or None, and
+        entry is the name of the task's kernel."""
+        material = {'files': [], 'check': None, 'record': self.state_record == 'v2'}
+        if not material['record']:
             check = _last_check(metadata, REATTACH_CHECK_CHARS)
             if check is not None:
                 material['check'] = REATTACH_CHECK.format(turn=check[0], kind=check[1], text=check[2])
+        own = _numbered(kernel) if kernel is not None else None
+        if self.reattach == 'kernel':
+            if own is not None:
+                material['files'].append((KERNEL, f'current content, all {len(own)} lines', len(own), own, False))
             return material
-        events = metadata.get('tirx_events', [])[self.window_start:]
-        touched = [(path, entry) for path, entry in reversed(list(touched_files(events).items())) if path != KERNEL]
-        for path, entry in touched:
-            if len(material['files']) >= REATTACH_FILES or read_file is None:
+        from .core import defines_kernel
+        events = metadata.get('tirx_events', [])
+        checked = checked_files(events)
+        recent = []
+        for path, at, named in await workspace.files():
+            times = [t for name, t in checked.items() if path == name or path.endswith('/' + name)]
+            recent.append((max([at] + times), path, named))
+        recent.sort(key=lambda f: -f[0])
+        shown = []
+
+        def show(path, note, total, numbered, whole):
+            shown.append(numbered)
+            material['files'].append((path, f'{note}current content, {total} lines', total, numbered, whole))
+
+        draft = None
+        for _, path, named in recent:
+            if named and workspace.entry:
+                read = (len(own), own) if path == KERNEL and own is not None else await workspace.read(path)
+                if read and defines_kernel('\n'.join(text for _, text in read[1]), workspace.entry):
+                    draft = path
+                    break
+        note = ''
+        if draft not in (None, KERNEL):
+            if read[1] == own:
+                note = REATTACH_SAME.format(path=draft)
+            else:
+                show(draft, REATTACH_DRAFT.format(entry=workspace.entry), *read, False)
+        if own is not None:
+            show(KERNEL, note, len(own), own, False)
+        # The start of the replaced window: the files changed or checked before it are not recent.
+        since = (events[self.window_start].get('costs') or {}).get('elapsed_seconds', 0) if (
+            self.window_start < len(events)) else 0
+        for at, path, _ in recent:
+            if len(material['files']) >= REATTACH_FILES or at < since:
                 break
-            read = await read_file(path, None if entry['whole'] else entry['ranges'], entry['drop'])
-            if read is None:
-                continue
-            total, numbered, _ = read
-            if numbered:
-                material['files'].append((path, total, numbered, entry['whole']))
+            read = await workspace.read(path) if path not in (draft, KERNEL) else None
+            if read and len(read[1]) == read[0] and read[1] not in shown:
+                show(path, REATTACH_CHANGED, *read, True)
         return material
 
     def kept_tail(self, tokenizer=None):
@@ -1622,12 +1405,12 @@ class Checkpoint:
 
     async def after_exchange(self, sample, start, infer, tokenizer, messages, template, context_limit, budget,
                              delivered=None, force=False, *, generated=None, tail_observation=None, state=None,
-                             turns_remaining=None, read_file=None, cut=None):
+                             turns_remaining=None, workspace=None, cut=None):
         """A compaction point after a complete exchange (sample.tokens[start:]: `generated` sampled
         tokens, then the observation). With tail_bound, tail_observation is the observation's full
         token IDs when the window held a shortened copy; state() returns the workspace kernel.py
-        source (or None) for compaction_state; turns_remaining is the turn budget left; read_file(path,
-        ranges, drop) returns reattach_lines of a sandbox file for reattach; cut is the per-turn cap
+        source (or None) for compaction_state; turns_remaining is the turn budget left;
+        workspace reads the sandbox's files for reattach "recent" (reattach_material); cut is the per-turn cap
         when this exchange's turn was cut there with no tool call (keep_cut_notice)."""
         # All IDs are from the model-visible (already capped) exchange. Never
         # reconstruct a tool result from the more verbose internal event log.
@@ -1831,7 +1614,7 @@ class Checkpoint:
                     if problem is None and record['finish_reason'] == 'length':
                         problem = 'it reached the length limit twice'
         kernel = await state() if ((self.state or self.reattach) and state is not None) else None
-        material = await self.reattach_material(sample.metadata, kernel, read_file) if self.reattach else None
+        material = await self.reattach_material(sample.metadata, kernel, workspace) if self.reattach else None
         record_text = record_at = None
         if self.state:
             events = sample.metadata.get('tirx_events', [])
@@ -1938,7 +1721,7 @@ class Checkpoint:
                 **({'tags': tags, 'ledger': [list(e) for e in self.ledger_lines]} if self.ledger else {}),
                 **({'reattach': {'tokens': restored.get('tokens', 0),
                                  'files': re.findall(r'^--- (\S+) \(', restored.get('text', ''), re.M),
-                                 'check': self.reattach == 'kernel' and 'Latest check result' in restored.get('text', '')}}
+                                 'check': 'Latest check result' in restored.get('text', '')}}
                    if self.reattach else {}),
                 'attempt': self.attempts, 'landed': landed, 'summaries': len(records),
                 'fallback': fallback is not None, 'problem': problem, 'note': note,
