@@ -2,7 +2,9 @@
  "source": "rl/baseline_times.py: median time of the Torch reference over all recorded judge requests, or over the calibration requests alone where baseline_from is calibration",
  "derived_at": "2026-12-23",
  "device_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
- "compiler_version": "0.1.1.dev17+g3b42a814f",
+ "compiler_versions": [
+  "0.1.1.dev17+g3b42a814f"
+ ],
  "timer_id": "tirx-harness-0.1.3-time-fn-copies-v2",
  "tasks": {
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": {

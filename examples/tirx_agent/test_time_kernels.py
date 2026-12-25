@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from . import start_kernel, task_registry
-from .performance_reward import DEVICE, HARNESS_CALIBRATION
+from .performance_reward import COMPILER, DEVICE, HARNESS_CALIBRATION
 
 RL = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/rl'
 
@@ -43,7 +43,7 @@ class TimeKernelsTests(unittest.TestCase):
         task_id, worker, reference, files, _ = self.script.judge_files(job)
         digest = self.record.digest
         return {'correct': True, 'latency_ms': latency, 'baseline_ms': .2, 'task_id': task_id, 'sha256': digest(job.source),
-                'timer_id': HARNESS_CALIBRATION['timer_id'], 'reference_sha256': digest(files[reference]),
+                'timer_id': HARNESS_CALIBRATION['timer_id'], 'compiler_version': COMPILER, 'reference_sha256': digest(files[reference]),
                 'trusted_source_hashes': {**{name: digest(text) for name, text in files.items()}, **HARNESS_CALIBRATION['timing_sha256']},
                 'timing_backends': ['cupti'] * 6, 'device_uuid': DEVICE, 'service_instance_id': 'i', 'service_request_id': latency,
                 **changed}

@@ -230,7 +230,8 @@ The guarantee rests on four properties, each checkable:
    CPU gate or the executor files. An evaluation uploads exactly what it uploaded before, runs the
    same entries and decides the same way. Run requests use a separate module, `remote_runner.py`.
    It never uploads or names an evaluation worker, oracle, reference or test input (its trusted
-   files are `run_kernel.py`, `tool_launcher.py`, `gpu_timing.py` and `harness_benchmark_common.py`;
+   files are `run_kernel.py`, `tool_launcher.py`, `gpu_timing.py`, `harness_benchmark_common.py` and
+   `tvm_tirx_patch.py`, the image's TIRx fix, mounted over the GPU machine's TIRx in the run's sandbox;
    the rest of each request is the model's `--send` files).
 2. **No overlap on the GPU.** Every GPU instruction in kcoral holds its exclusive GPU lease, the
    same mechanism that already separates concurrent evaluations (`check_judge`'s docstring). A

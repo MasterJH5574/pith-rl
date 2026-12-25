@@ -579,8 +579,9 @@ class ExpressionTooLarge(RuntimeError):
 @contextlib.contextmanager
 def large_expressions_refused():
     """While a kernel loads, check_expression_size runs before tirx_lite's own check of the finished kernel
-    (@txl.kernel()'s last step), which visits a shared expression again at every use: a kernel that is refused after the
-    load may never get there (top_k_top_p 5486805.3178). bounded_load does not stop that step: an exception in one of its
+    (@txl.kernel()'s last step). Up to tirx-kernels 813beeb that check visited a shared expression again at every use, so a
+    kernel that is refused after the load might never get there (top_k_top_p 5486805.3178); from c4e9c3b on it visits one
+    once, and this only refuses the kernel earlier. bounded_load does not stop that step: an exception in one of its
     callbacks makes tvm_ffi search every path from the root for the failing node, which takes 8 times as long for each
     doubling of the expression (11 s for 1,023 operations). With this limit the step ends by itself."""
     try:

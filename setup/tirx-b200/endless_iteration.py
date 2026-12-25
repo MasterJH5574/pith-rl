@@ -266,8 +266,9 @@ def checking_frame(frame):
 
 def checked_expression(frame):
     """(size, location) of the largest expression of the kernel whose load frame is in, when its body has run and the load is
-    at tirx_lite's check of the finished kernel, which visits an expression again at every use; None below EXPRESSION_SHOWN,
-    elsewhere in the load, and on any trouble. top_k_top_p 5486805.3178: four episodes waited up to 850 s for each such load."""
+    at tirx_lite's check of the finished kernel; None below EXPRESSION_SHOWN, elsewhere in the load, and on any trouble. Up to
+    tirx-kernels 813beeb that check visited an expression again at every use (top_k_top_p 5486805.3178: four episodes waited
+    up to 850 s for each such load); from c4e9c3b on it visits one once."""
     try:
         body, found = checking_frame(frame).f_locals['value'].body, []
         try:

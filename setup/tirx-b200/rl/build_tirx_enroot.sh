@@ -9,7 +9,8 @@
 #                        result (default workspace/runtime/tirx-enroot; use node-local /tmp)
 #   TIRX_BASE_FRESH=1    discard a previous build container in the store and start from Ubuntu
 # TVM TIRx is built from source at release.json tvm_tirx.commit (the judge's commit, which has no
-# published wheel): a clone with its tvm-ffi submodule is mounted read-only at /tvm-tirx-source.
+# published wheel; fetched from tvm_tirx.fork if the repository lacks it): a clone with its tvm-ffi
+# submodule is mounted read-only at /tvm-tirx-source.
 # The result is tirx-base-<sha12>.sqsh in the store with base-build.json beside it. Sandbox
 # additions and the NumSim cache are layered by build_sandbox_image.sh with TIRX_BASE_EXECUTOR
 # pointing at base-image.json; promotion is separate.
@@ -31,6 +32,7 @@ harness_fork=${TIRX_HARNESS_FORK:-$(pin "d.get('harness_fork')")}
 # then whatever setuptools-scm derives, and the image is not release.json's.
 tvm_tirx_commit=${TIRX_TVM_TIRX_COMMIT:-$(pin "d['tvm_tirx']['commit']")}
 tvm_tirx_repository=$(pin "d['tvm_tirx']['repository']")
+tvm_tirx_fork=$(pin "d['tvm_tirx'].get('fork')")
 tvm_tirx_version=$(pin "d['versions']['apache-tvm-tirx']")
 [[ $tvm_tirx_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'release.json tvm_tirx.commit is not a full commit' >&2; exit 1; }
 store=${TIRX_IMAGE_STORE:-$REPO/workspace/runtime/tirx-enroot}
@@ -92,7 +94,8 @@ if [[ ! -d "$tvm_tirx/.git" ]]; then
   git clone --filter=blob:none "$tvm_tirx_repository" "$tvm_tirx"
 fi
 git -C "$tvm_tirx" fetch --tags origin
-git -C "$tvm_tirx" cat-file -e "$tvm_tirx_commit^{commit}" 2>/dev/null || git -C "$tvm_tirx" fetch origin "$tvm_tirx_commit"
+git -C "$tvm_tirx" cat-file -e "$tvm_tirx_commit^{commit}" 2>/dev/null || git -C "$tvm_tirx" fetch origin "$tvm_tirx_commit" \
+  || git -C "$tvm_tirx" fetch "${tvm_tirx_fork:?the pinned tvm-tirx commit is not on origin}" "$tvm_tirx_commit"
 git -C "$tvm_tirx" checkout --force --detach "$tvm_tirx_commit"
 git -C "$tvm_tirx" submodule update --init --recursive --force
 git -C "$tvm_tirx" clean -ffdx
@@ -107,11 +110,13 @@ scm_version="$major.$minor.$((patch + 1)).dev${BASH_REMATCH[2]}+g${BASH_REMATCH[
 [[ -n ${TIRX_TVM_TIRX_COMMIT:-} ]] && tvm_tirx_version=$scm_version
 [[ $scm_version == "$tvm_tirx_version" ]] || { echo "tvm-tirx $described is version $scm_version, not release.json's $tvm_tirx_version" >&2; exit 1; }
 
-# TIRx-kernels at release.json tirx_kernels.commit (no release has it yet). As for TVM TIRx, the
+# TIRx-kernels at release.json tirx_kernels.commit (no release has it yet; fetched from
+# tirx_kernels.fork if the repository lacks it). As for TVM TIRx, the
 # version setuptools-scm derives from the tags must be release.json's; the wheel build gets it as a
 # pretend version (the container's copy has no git metadata).
 tirx_kernels_commit=$(pin "d['tirx_kernels']['commit']")
 tirx_kernels_repository=$(pin "d['tirx_kernels']['repository']")
+tirx_kernels_fork=$(pin "d['tirx_kernels'].get('fork')")
 tirx_kernels_version=$(pin "d['versions']['tirx-kernels']")
 [[ $tirx_kernels_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'release.json tirx_kernels.commit is not a full commit' >&2; exit 1; }
 tirx_kernels="$store/tirx-kernels"
@@ -119,7 +124,8 @@ if [[ ! -d "$tirx_kernels/.git" ]]; then
   git clone --filter=blob:none "$tirx_kernels_repository" "$tirx_kernels"
 fi
 git -C "$tirx_kernels" fetch --tags origin
-git -C "$tirx_kernels" cat-file -e "$tirx_kernels_commit^{commit}" 2>/dev/null || git -C "$tirx_kernels" fetch origin "$tirx_kernels_commit"
+git -C "$tirx_kernels" cat-file -e "$tirx_kernels_commit^{commit}" 2>/dev/null || git -C "$tirx_kernels" fetch origin "$tirx_kernels_commit" \
+  || git -C "$tirx_kernels" fetch "${tirx_kernels_fork:?the pinned tirx-kernels commit is not on origin}" "$tirx_kernels_commit"
 git -C "$tirx_kernels" checkout --force --detach "$tirx_kernels_commit"
 git -C "$tirx_kernels" clean -ffdx
 [[ $(git -C "$tirx_kernels" rev-parse HEAD) == "$tirx_kernels_commit" ]]

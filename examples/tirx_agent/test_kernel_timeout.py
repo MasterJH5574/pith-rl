@@ -376,6 +376,7 @@ class SandboxEnvironmentTests(unittest.TestCase):
         module = types.ModuleType('remote_runner_under_test')
         exec((BASE / 'remote_runner.py').read_text(), module.__dict__)
         trusted = {name: '' for name in module.TRUSTED}
+        module._tirx_files = lambda trusted: ({}, None)
         with tempfile.TemporaryDirectory() as root, self.launch_modules(root), \
                 patch.dict('os.environ', {'NUMPY_MADVISE_HUGEPAGE': '1'}):
             box, cmd, env = module._command(trusted, {}, ['--stage', 'compile'], gpu=False)

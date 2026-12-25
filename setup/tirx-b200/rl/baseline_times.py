@@ -4,7 +4,8 @@ Evaluations do not time the task's Torch reference (remote_executor.TIME_BASELIN
 that a from-scratch episode shows come from this file (performance_reward.baseline_ms). They are information for the
 model; the reward's reference, PyTorch on some tasks, is in harness-calibration.json (record_calibration.py writes both). A task's value (baseline_ms; baseline_from says which it is) is the median over the
 calibration requests alone for the tasks in FROM_CALIBRATION, and for every other over all recorded requests that timed it
-- on the judge's present GPU, with the pinned compiler, timer and timer backend;
+- on the judge's present GPU, with the pinned timer and timer backend, and the pinned compiler or one of
+  EARLIER_COMPILERS (PyTorch's time does not depend on TIRx);
 - with the task's present oracle, or an earlier one with the same Torch code and timed case (EARLIER).
 Each request counts once, whatever files hold it. The spread is kept beside it: PyTorch dispatches from the host's CPU,
 so its time grows with the load of the judge's host, by up to 2x for the linear-attention tasks. calibration_ms is
@@ -35,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from examples.tirx_agent.performance_reward import COMPILER, DEVICE, HARNESS_CALIBRATION  # noqa: E402
 from examples.tirx_agent.task_registry import find_task_id  # noqa: E402
 
+EARLIER_COMPILERS = ('0.1.1.dev17+g3b42a814f',)
 # Oracles (reference_sha256) before cases other than the timed one were added, before more kernels were accepted
 # (mxfp8_quantize), before other cases changed (mla_decode, paged_gqa_decode, rope_kv_append), or before the NumSim case changed (all others):
 # torch_reference is the same, and test_oracle_timed_case.py holds the timed case to the same bytes.
@@ -114,14 +116,14 @@ def accepted(report):
     if found is None or pinned is None:
         return False
     oracle = report.get('reference_sha256') or ''
-    return (report.get('device_uuid') == DEVICE and report.get('compiler_version') == COMPILER
+    return (report.get('device_uuid') == DEVICE and report.get('compiler_version') in (COMPILER, *EARLIER_COMPILERS)
             and report.get('timer_id') == HARNESS_CALIBRATION['timer_id']
             and report.get('timing_backends') == pinned['timing_backends']
             and (oracle == pinned['reference_sha256'] or (task in EARLIER and oracle.startswith(EARLIER[task]))))
 
 
 def read(path):
-    """[(request, task_id, baseline_ms, whether a calibration sent it)] of one file; [] for one that is no JSON."""
+    """[(request, task_id, baseline_ms, whether a calibration sent it, compiler)] of one file; [] for one that is no JSON."""
     try:
         if path.endswith('.tar.gz'):
             with tarfile.open(path) as archive:
@@ -132,14 +134,15 @@ def read(path):
                 content = json.load(handle)
     except (OSError, EOFError, ValueError, StopIteration, tarfile.TarError):
         return []
-    return [((r['service_instance_id'], r['service_request_id']), r['task_id'], r['baseline_ms'], '/harness-timing/' in path)
+    return [((r['service_instance_id'], r['service_request_id']), r['task_id'], r['baseline_ms'], '/harness-timing/' in path,
+             r['compiler_version'])
             for r in reports(content) if accepted(r)]
 
 
 def summarize(rows):
     """{task_id: entry} of read()'s rows, each request counted once."""
     seen, tasks = {}, {}
-    for request, task, ms, calibration in rows:
+    for request, task, ms, calibration, _ in rows:
         seen[request] = task, ms, calibration or seen.get(request, (None, None, False))[2]
     for task, ms, calibration in seen.values():
         tasks.setdefault(task, []).append((ms, calibration))
@@ -155,6 +158,11 @@ def summarize(rows):
                      **{key: rounded(value) for key, value in spread.items()},
                      'calibration_ms': rounded(median(quiet)) if quiet else None, 'calibration_requests': len(quiet)}
     return out
+
+
+def compilers(rows, before=()):
+    """The TIRx versions that rows, and the stored times kept beside them, were measured with."""
+    return sorted({*before, *(compiler for *_, compiler in rows)})
 
 
 def rounded(ms):
@@ -173,7 +181,7 @@ def main():
     args.output.write_text(json.dumps({
         'source': SOURCE,
         'derived_at': datetime.now(timezone.utc).strftime('%Y-%m-%d'), 'device_uuid': DEVICE,
-        'compiler_version': COMPILER, 'timer_id': HARNESS_CALIBRATION['timer_id'], 'tasks': tasks}, indent=1) + '\n')
+        'compiler_versions': compilers(rows), 'timer_id': HARNESS_CALIBRATION['timer_id'], 'tasks': tasks}, indent=1) + '\n')
     for task, entry in tasks.items():
         print(task, json.dumps(entry))
 

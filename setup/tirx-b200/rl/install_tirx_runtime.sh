@@ -113,9 +113,11 @@ if [[ ! -e /opt/harness-installed ]] || ! cmp -s /opt/harness-commit.txt <(git -
   git -C /opt/harness-source rev-parse HEAD > /opt/harness-commit.txt
   touch /opt/harness-installed
 fi
+# TIRx's ld.local/st.local fix (tvm_tirx_patch.py); the GPU machine's runs get the same one.
+python /input/tvm_tirx_patch.py /opt/venv/lib/python3.12/site-packages/tvm_tirx /opt/tvm-tirx-patch.json
 # The frontend's identity string did not change with the NumSim CTA-shapes or checker-gaps patches, so
 # check that the installed one is the wheel's and behaves as the patched source (accepts a 10x10 CTA
-# and a bare-tensor CTA reduction scratch).
+# and a bare-tensor CTA reduction scratch), and that the checkers know what the patched TIRx generates.
 python /input/rl/check_numsim_frontend.py /opt/wheels/tirx_harness-*.whl
 # TIRx-lite fixes not yet upstream (patch_tirx_lite.py: dir() of txl.ptx/txl.cuda, host scratch
 # rejected, constant reinterpret folded), patched before the knowledge base copies the package below.

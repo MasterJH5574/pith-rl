@@ -39,14 +39,21 @@ def verify_extraction(root, image):
             raise RuntimeError(f'Task provenance mismatch in the local extraction: {path}')
 
 
-def check_image(runtime, manifest=HERE.parent / 'runtime.json'):
-    """This checkout's code runs only on the image that runtime.json names. The CPU gate and the checkers in the image change
-    together: the racecheck of the images from December 24 on lists the unordered writes of equal bytes instead of
-    refusing them, and a gate that does not read the list would call such a kernel clean."""
+def check_image(runtime, manifest=HERE.parent / 'runtime.json', release=HERE / 'release.json'):
+    """This checkout's code runs only on the image that runtime.json names, and only when that image has release.json's TIRx.
+    The CPU gate and the checkers in the image change together: the racecheck of the images from December 24 on lists the
+    unordered writes of equal bytes instead of refusing them, and a gate that does not read the list would call such a
+    kernel clean. Evaluations are refused unless the judge has release.json's TIRx, so between a new pin and the promotion
+    of its image no run may start."""
     images = {task['source_image'] for task in runtime['tasks'].values()}
-    want = json.loads(Path(manifest).read_text())['images']['gemm']
+    promoted, pinned = json.loads(Path(manifest).read_text()), json.loads(Path(release).read_text())['compiler']
+    want = promoted['images']['gemm']
     if images != {want}:
         raise RuntimeError(f'The executor runs image {sorted(images)}, this checkout belongs to {want} (setup/tirx-b200/runtime.json)')
+    if promoted['compiler'] != pinned:
+        raise RuntimeError(f"This checkout pins TIRx {pinned} (setup/tirx-b200/rl/release.json), but its image has TIRx "
+                           f"{promoted['compiler']} (setup/tirx-b200/runtime.json): every evaluation would fail. Promote the "
+                           'image with the pinned TIRx first, or use the checkout from before the pin.')
 
 
 def localize(runtime):
