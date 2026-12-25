@@ -936,6 +936,7 @@ class TaskMountTests(unittest.TestCase):
                     (f'exec > >(tee {directory}/tee); echo a; exit 2', 2, 'a\n', '', None),
                     (f'exec 2> >(tee {directory}/tee >&2); echo a >&2; sleep .1', 0, '', 'a\n', None),
                     ("set -T; trap 'echo D >&2' DEBUG; true", 0, '', 'D\n', None), ('exec 1>&-; sleep 60 & true', 0, '', '', 1),
+                    ("trap 'echo E >&2' ERR; set -E; sleep 60 & true", 0, '', '', 1), ('set -v\nsleep 60 & true', 0, '', None, 1),
                     # A script and a shell that the command starts are not its shell.
                     ('bash -c "sleep .3 & echo ${BASH_ENV-unset}"; sleep .6', 0, 'unset\n', '', None),
                     ("python3 -c 'import os; os.kill(os.getpid(), 9)'", 137, '', None, None)):

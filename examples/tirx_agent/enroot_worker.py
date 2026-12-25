@@ -485,6 +485,7 @@ COMMAND_PYTHON = '/workspace/.tirx/python'
 # `wait` during which one arrives returns early. A child that a signal reaches before it has become its program would
 # still run the EXIT trap, hence BASHPID.
 # The shell closes its output before it counts, so that a tee of it ends, and drops the command's other traps.
+# `set -v` prints the EXIT trap's text to the command's output, so that is short.
 COMMAND_END = '/opt/tirx-command-end.sh'
 COMMAND_ENDED = '/run/tirx-command-ended'
 COMMAND_END_SOURCE = r"""unset BASH_ENV
@@ -502,7 +503,9 @@ if [ $$ = 1 ]; then
     if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
     if [ $tirx_count != 0 ]; then echo $tirx_count >| /run/tirx-command-ended; fi
   } 2>/dev/null
-  trap '{ trap - DEBUG RETURN ERR; set +eufx; } 2>/dev/null; if [ $BASHPID = 1 ]; then exec >&- 2>&-; tirx_end; fi' EXIT
+  tirx_quiet() { set +eufxv; }
+  tirx_exit() { if [ $BASHPID = 1 ]; then exec >&- 2>&-; tirx_end; fi; }
+  trap '{ trap - DEBUG RETURN ERR; tirx_quiet; } 2>/dev/null; tirx_exit' EXIT
   trap : HUP INT USR1 USR2 PIPE ALRM TERM XCPU XFSZ VTALRM
 fi
 """
