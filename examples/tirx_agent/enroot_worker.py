@@ -482,7 +482,8 @@ COMMAND_PYTHON = '/workspace/.tirx/python'
 # the sleep. With an EXIT trap bash also handles the signals that end it, and one of them (`pkill -f X`, whose own
 # command line has the X) then ended the shell; without a handler the kernel keeps them from a process 1. So each is
 # trapped with a command that does nothing. The shell's children get these signals as they would without the trap; a
-# `wait` during which one arrives returns early.
+# `wait` during which one arrives returns early. A child that a signal reaches before it has become its program would
+# still run the EXIT trap, hence BASHPID.
 COMMAND_END = '/opt/tirx-command-end.sh'
 COMMAND_ENDED = '/run/tirx-command-ended'
 COMMAND_END_SOURCE = r"""unset BASH_ENV
@@ -500,7 +501,7 @@ if [ $$ = 1 ]; then
     if [ $tirx_count != 0 ]; then /bin/sleep .2; tirx_running; fi
     if [ $tirx_count != 0 ]; then echo $tirx_count >| /run/tirx-command-ended; fi
   } 2>/dev/null
-  trap '{ set +eufx; } 2>/dev/null; tirx_end' EXIT
+  trap '{ set +eufx; } 2>/dev/null; if [ $BASHPID = 1 ]; then tirx_end; fi' EXIT
   trap : HUP INT USR1 USR2 PIPE ALRM TERM XCPU XFSZ VTALRM
 fi
 """

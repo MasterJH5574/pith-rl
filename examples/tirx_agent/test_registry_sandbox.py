@@ -847,9 +847,13 @@ class TaskMountTests(unittest.TestCase):
             self.assertEqual(run(signals, f'BASH_ENV={end}'), run(signals))
             for name, code in (('TERM', 143), ('HUP', 129), ('PIPE', 141)):
                 for child in (f"bash -c 'kill -{name} $$; echo no'", f'(kill -{name} $BASHPID; echo no)',
-                              f'sleep 60 & kill -{name} $!; wait $!'):
+                              f'sleep 60 & sleep .05; kill -{name} $!; wait $!'):
                     with self.subTest(child=child):
                         self.assertEqual(run(child + '; echo $?', f'BASH_ENV={end}')[1], f'{code}\n')
+                        self.assertIsNone(enroot_worker.take_ended(count))
+            for _ in range(5):  # a child signalled before it is `sleep` still has the shell's traps: it writes no count of its own
+                run('sleep 60 & kill $!; sleep .3', f'BASH_ENV={end}')
+                self.assertIn(enroot_worker.take_ended(count), (None, 1))
 
     def test_the_count_of_ended_processes_is_taken_once_and_only_as_a_number(self):
         from . import enroot_worker
