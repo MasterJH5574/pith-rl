@@ -387,6 +387,7 @@ class SecondSandboxTests(unittest.TestCase):
                     raise InterruptedError
                 prepared = runner._Prepared()
                 with mock.patch.object(runner, '_user_files', return_value={'k.py': b'k', 'ref.py': b'r', 'in.npz': b'n'}), \
+                        mock.patch.object(runner, '_tirx_files', return_value=({}, None)), \
                         mock.patch.object(runner, '_launch', return_value=({'exit_code': 0}, mock.Mock())), \
                         mock.patch.object(runner, '_keep_compiled', return_value=Path(directory)), \
                         mock.patch.object(runner, '_Prepared', return_value=prepared), \

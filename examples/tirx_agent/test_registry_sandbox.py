@@ -274,8 +274,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                     self.assertEqual("the numsim case's" in report['inputs'], len(runs) == 2)
 
     def test_a_kernel_its_data_may_steer_needs_both_runs(self):
-        def reduced(*_):
-            raise AssertionError('a reduced launch')
+        full_launch = lambda *_: None  # representative_check gives no report of a reduced launch
         unproven = 'review', [{'kind': 'uninitialized_read', 'status': 'review'}]
         for task in REGISTRY_TASKS:
             oracle = importlib.import_module(task_registry.get_task(task).oracle['module'].removesuffix('.py'))
@@ -297,8 +296,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                       mock.patch.object(oracle, 'numsim_case', lambda: case),
                       mock.patch('public_case.registry_case', lambda task: filled),
                       self.tool(task, self.untouched) as tool):
-                    self.independent, self.representative_check = False, reduced
-                    tool.representative_check = reduced
+                    self.independent = False
+                    tool.representative_check = full_launch
                     kernel = Path(directory) / 'kernel.py'
                     kernel.write_text('kernel source')
                     self.verdicts[:] = verdicts
@@ -317,6 +316,30 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                         self.assertIn(f"the public numsim case's values in {', '.join(data)}", said)
                     if (verdicts[0] == unproven) or (verdicts[-1] == unproven):
                         self.assertEqual(result['report']['verdict'], 'review')
+
+    def test_a_reduced_launch_on_zeros_does_not_replace_the_run_on_data(self):
+        race = 'error', [{'kind': 'data_race', 'status': 'error'}]
+        with tempfile.TemporaryDirectory() as directory, self.tool('gemm', self.untouched) as tool:
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text('kernel source')
+            reduced = []
+
+            def representative(mode, func, inputs, counts):
+                reduced.append(any(array.any() for array in inputs.values()))
+                return {'verdict': 'clean', 'findings': []}
+            for second, kind in (('clean', None), (race, 'checker_findings'), ('incomplete', 'checker_unsupported')):
+                with self.subTest(second=second):
+                    self.independent = False
+                    tool.representative_check = representative
+                    self.verdicts[:] = [second]
+                    self.checked.clear()
+                    reduced.clear()
+                    result = tool.check(kernel, 'racecheck')
+                    self.assertEqual(result['failure_kind'], kind, result)
+                    # The reduced launch ran on zeros only; the one full launch, on every CTA, had the data.
+                    self.assertEqual(reduced, [False])
+                    inputs, = self.checked
+                    self.assertTrue(all(inputs[name].any() for name in ('A', 'B')))
 
     def test_a_check_that_stopped_on_zeros_still_looks_for_a_proven_defect(self):
         stopped = 'error', [{'kind': 'uninitialized_read', 'status': 'error'}]

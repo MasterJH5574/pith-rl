@@ -148,7 +148,7 @@ class SharedRunnerTests(unittest.TestCase):
         # So that an asynchronous fault of the kernel is raised in the kernel's phase, never in ours.
         for name in ('task_worker.py', 'staged_measure.py'):
             lines = [line.strip() for line in (BASE / name).read_text().splitlines()]
-            check, = [i for i, line in enumerate(lines) if line.startswith("phase('trusted_check'")]
+            check, = [i for i, line in enumerate(lines) if line == "phase('trusted_check', f'case {runs[0]}')"]  # after a launch
             before = [line for line in lines[check - 4:check] if not line.startswith('mark(')]
             self.assertTrue(before[-1].endswith('dev.sync()'), (name, before))
 
@@ -220,7 +220,8 @@ class ErrorRuleTests(unittest.TestCase):
             base = {'exit_code': exit_code, 'stderr': '', 'stdout': '', 'isolation': 'test', 'worker_step': 'measure', 'phase': phase}
             if exit_code:
                 return {**base, 'stderr': error}
-            failed = {'failure_kind': 'execution', 'error': error} if error else {'failure_kind': None}
+            failed = {'failure_kind': 'execution', 'error': error} if error else {
+                'failure_kind': None, 'latency_ms': 0.5, 'candidate_samples_ms': [0.5]}
             return {**base, 'stdout': json.dumps({'correct': not error, 'eligible': not error, 'numerically_correct': not error, **failed})}
         other = 'CUDA error 999'
         case = {'ok': False, 'failed_elements': 3, 'case': 'random_1'}
@@ -243,7 +244,8 @@ class ErrorRuleTests(unittest.TestCase):
         # A repeat that passes or finds a wrong result is the result: the model is told nothing of the first run, which
         # is kept for us.
         passed = {**answer(0, 'trusted_timing', None), 'stdout': json.dumps(
-            {'correct': True, 'eligible': True, 'numerically_correct': True, 'failure_kind': None, 'latency_ms': 0.5})}
+            {'correct': True, 'eligible': True, 'numerically_correct': True, 'failure_kind': None, 'latency_ms': 0.5,
+             'candidate_samples_ms': [0.5]})}
         for second, kind, credit in ((passed, None, None), (wrong, 'correctness', -1.)):
             clean = graded(second)[0]
             for first in (answer(70, 'trusted_check case 1', ILLEGAL), answer(0, 'trusted_setup', other)):
