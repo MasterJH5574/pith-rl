@@ -75,11 +75,12 @@ for task in runtime['tasks'].values():
     task['node'] = socket.gethostname()
 runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
 sys.path.insert(0, 'setup/tirx-b200/rl')
-from localize_rootfs import check_image, cpu_model, localize
+from localize_rootfs import check_image, cpu_model, localize, require_prebuilt
 import sandbox_memory
 import sandbox_widths
 check_image(runtime)
 print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
+print('Prebuilt simulator:', json.dumps(require_prebuilt(runtime)), flush=True)
 print('Sandbox CPUs:', sandbox_widths.apply(runtime, os.environ), flush=True)
 nodes = [{'node': socket.gethostname(), 'slots': int(os.environ['TIRX_SANDBOX_SLOTS']),
           'state_directory': runtime['state_directory']}]

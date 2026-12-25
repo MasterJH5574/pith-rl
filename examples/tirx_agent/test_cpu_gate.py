@@ -1088,6 +1088,133 @@ def check_out_of_memory():
     return gate
 
 
+class UnseededSandboxTests(unittest.IsolatedAsyncioTestCase):
+    """A gate sandbox without the prebuilt simulator cache is ours to fix: one new sandbox, then ungraded without the GPU."""
+
+    async def evaluate(self, *seeds, runtime=None):
+        from .checked_evaluator import CheckedEvaluator
+        gates = []
+        for seeded in seeds:
+            gate = killed_gate(clean=True)
+            gate.ready = {'numsim_prebuilt': {'seeded': seeded, **({} if seeded else {'reason': 'manifest hash mismatch'})}}
+            gate.request = AsyncMock(side_effect=gate.request)
+            gates.append(gate)
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime=runtime or {'backend': 'enroot'})
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.0})
+            with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=gates), \
+                    patch('sys.stdout', new=io.StringIO()):
+                report = await evaluator('source', {})
+            files = sorted(p.name for p in Path(directory).glob('*.timing.json'))
+            saved = json.loads((Path(directory) / 'preflight-001.json').read_text())
+        return report, [gate.request.await_count for gate in gates], evaluator.gpu, files, saved
+
+    async def test_a_new_sandbox_gives_the_verdict(self):
+        report, requests, gpu, files, _ = await self.evaluate(False, True)
+        self.assertEqual((report['correct'], report['evaluated_by']), (True, 'gpu'))
+        self.assertEqual(requests, [0, 1])  # no check ran in the unseeded one
+        gpu.assert_awaited_once()
+        self.assertEqual(files, ['preflight-001-unseeded.timing.json', 'preflight-001.timing.json'])
+
+    async def test_a_second_unseeded_sandbox_leaves_the_kernel_ungraded_and_says_the_fault_is_ours(self):
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        report, requests, gpu, _, saved = await self.evaluate(False, False)
+        self.assertEqual((report['failure_kind'], report['evaluated_by'], report['correct']), ('cpu_check_sandbox', 'cpu_gate', False))
+        self.assertEqual(requests, [0, 0])
+        gpu.assert_not_called()  # a GPU failure would be -1 for a kernel that the CPU checks never saw
+        self.assertIsNone(failure_credit(report))
+        self.assertIn('manifest hash mismatch', saved['error'])
+        for version in ('v9', 'v10', 'v11'):
+            shown = tool_result(report, 1, None, messages=version, next_steps='v2')
+            self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'cpu_check'))
+            self.assertEqual(shown['message'], 'The evaluation system could not set up the sandbox of its CPU safety checks, so they '
+                             'did not run. This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
+                             'was not graded.')
+            self.assertEqual(shown['next_step'], 'No verdict was reached. This outcome can differ between evaluations of the same kernel.py.')
+            self.assertNotIn('manifest', json.dumps(shown))
+
+    async def after_first(self, first, gpu_report, *later):
+        """The report of a kernel whose first gate run is `first` and whose larger or repeated run finds no seeded sandbox;
+        with `later`, those of the evaluator, of the same bytes evaluated again with these gates, and the gates started."""
+        from .checked_evaluator import CheckedEvaluator
+        gates = [killed_gate(clean=True), killed_gate(clean=True)]
+        for gate in gates:
+            gate.ready = {'numsim_prebuilt': {'seeded': False, 'reason': 'manifest hash mismatch'}}
+            gate.request = AsyncMock()
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
+            evaluator.gpu = AsyncMock(side_effect=lambda *_, **__: dict(gpu_report))
+            with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=[first, *gates, *later]) as made, \
+                    patch('sys.stdout', new=io.StringIO()):
+                report = await evaluator('source', {})
+                self.assertEqual((made.call_count, evaluator.gpu.await_count), (3, 1))
+                again = await evaluator('source', {}) if later else None
+            limits = [call.kwargs['command_timeout'] for call in made.call_args_list]
+        for gate in gates:
+            gate.request.assert_not_called()
+        return (report, again, limits) if later else report
+
+    async def test_an_overrun_keeps_its_result_when_the_longer_run_gets_no_seeded_sandbox(self):
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        race = 'tirx-gate-timing racecheck_start 1.0\nKilled'
+        text = 'The CPU safety checks did not finish within their 600 s limit. racecheck did not finish. synccheck was not started.'
+        first = await self.after_first(killed_gate(message=race), UnfinishedGateTests.PASS)
+        self.assertEqual((first['failure_kind'], first['correct'], first['budget_seconds'], failure_credit(first)),
+                         ('cpu_check_budget_exceeded', False, 600, None))
+        self.assertIn('manifest hash mismatch', first['escalation_not_started'])
+        shown = tool_result(first, 1, None, messages='v11', next_steps='v2', cpu_time=True)
+        self.assertEqual((shown['status'], shown['message'].endswith('is not scored. ' + text)), ('not_graded', True))
+        failed = await self.after_first(killed_gate(message=race), UnfinishedGateTests.WRONG)
+        self.assertEqual((failed['failure_kind'], failure_credit(failed)), ('correctness', -1.))
+        shown = tool_result(failed, 1, None, messages='v11', next_steps='v2', cpu_time=True)
+        self.assertEqual((shown['details']['cpu_check'], shown['cpu_check_time']), (text, '600 s of 600 s limit'))
+        self.assertNotIn('could not set up', json.dumps(shown))
+
+    async def test_the_same_bytes_then_go_straight_to_the_longer_run(self):
+        from .checked_evaluator import ESCALATION_SECONDS
+        def unseeded():
+            gate = killed_gate(clean=True)
+            gate.ready = {'numsim_prebuilt': {'seeded': False, 'reason': 'manifest hash mismatch'}}
+            return gate
+        first, again, limits = await self.after_first(killed_gate(), UnfinishedGateTests.PASS, killed_gate(clean=True))
+        self.assertEqual((first['correct'], again['correct'], again.get('cpu_checks_reused_from')), (False, True, None))
+        self.assertEqual(limits, [600] + [ESCALATION_SECONDS] * 3)
+        # The longer run overruns too: that is the kernel's own result. No sandbox again: the first run's, once more.
+        _, again, _ = await self.after_first(killed_gate(), UnfinishedGateTests.PASS, killed_gate(checks_seconds=ESCALATION_SECONDS - .2))
+        self.assertEqual((again['failure_kind'], again['budget_seconds'], [run['attempt'] for run in again['cpu_check_timeouts']]),
+                         ('cpu_check_budget_exceeded', ESCALATION_SECONDS, ['preflight-001', 'preflight-002-escalated']))
+        first, again, _ = await self.after_first(killed_gate(), UnfinishedGateTests.PASS, unseeded(), unseeded())
+        for key in ('failure_kind', 'budget_seconds', 'cpu_check_timeouts', 'cpu_gate_time', 'escalation_not_started'):
+            self.assertEqual(again[key], first[key], key)
+
+    def test_a_check_without_its_longer_run_is_not_said_to_end_the_same_again(self):
+        from .core import NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, tool_result
+        for report, ours in (({'failure_kind': 'cpu_check_budget_exceeded', 'budget_seconds': 600}, {'escalation_not_started': 'x'}),
+                             ({'failure_kind': 'cpu_check_crashed'}, {'retry_outcome': 'not_started'})):
+            for extra, text in (({}, NEXT_STEP_NOT_GRADED_SAME), (ours, NEXT_STEP_NOT_GRADED)):
+                shown = tool_result({'evaluated_by': 'cpu_gate', 'stage': 'cpu_analysis', **report, **extra}, 1, None, messages='v11', next_steps='v2')
+                self.assertEqual(shown['next_step'], text)
+
+    async def test_a_crash_keeps_its_result_when_the_repeat_gets_no_seeded_sandbox(self):
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        crash = killed_gate(exit_code=134, checks_seconds=50., message='tirx-gate-timing racecheck_start 1.0\nAborted')
+        report = await self.after_first(crash, UnfinishedGateTests.PASS)
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], report['exit_code'], failure_credit(report)),
+                         ('cpu_check_crashed', 'not_started', 134, None))
+        self.assertEqual(report['cpu_checks_stopped'], {'unfinished': ['racecheck'], 'not_started': ['synccheck']})
+        self.assertIn('manifest hash mismatch', report['retry']['error'])
+        self.assertTrue(tool_result(report, 1, None, messages='v11')['message'].endswith(
+            'is not scored. The CPU safety checker crashed, and the evaluation system could not set up the sandbox to repeat '
+            'it. racecheck did not finish. synccheck was not started.'))
+
+    async def test_a_validation_may_ask_for_cold_sandboxes(self):
+        report, requests, _, _, _ = await self.evaluate(False, runtime={'backend': 'enroot', 'numsim_prebuilt': False})
+        self.assertEqual((report['correct'], requests), (True, [1]))
+
+
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
 

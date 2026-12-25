@@ -424,6 +424,7 @@ UNGRADED = {
     'cpu_check_execution': 'The CPU safety checker stopped before finishing.',
     'cpu_check_output_exceeded': "The CPU safety checker's output exceeded the evaluation system's capture limit, "
                                  'so this kernel could not be checked.',
+    'cpu_check_sandbox': 'The evaluation system could not set up the sandbox of its CPU safety checks, so they did not run.',
     'checker_unsupported': 'The CPU safety checker cannot analyze an operation in this kernel.',
     'checker_execution': 'The CPU safety checks did not finish.',
     'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',
@@ -568,6 +569,8 @@ RETRY_OUTCOMES = {
                                         'not finish within its {budget} limit.',
     ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
                                             'ran out of memory.',
+    ('cpu_check_crashed', 'not_started'): 'The CPU safety checker crashed, and the evaluation system could not set up '
+                                          'the sandbox to repeat it.',
 }
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 # In place of NOT_GRADED after the v10/v11 memory messages and the checker_execution message. Under the
@@ -681,9 +684,9 @@ def checks_clean(report):
     return all(one.get('verdict') == 'clean' and not one.get('findings') for one in reports)
 
 
-def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False):
+def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False, ours=False):
     """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
-    kind and evaluated_by are the report's; clean: its checks_clean."""
+    kind and evaluated_by are the report's; clean: its checks_clean; ours: no sandbox for a longer or repeated CPU check."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if kind == 'gpu_evaluator_error':
@@ -691,7 +694,7 @@ def next_step(shown, kind=None, version=True, evaluated_by=None, clean=False):
     if shown.get('status') == 'not_graded':
         if kind == 'gpu_timeout':
             return NEXT_STEP_TIMEOUT
-        if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
+        if version == 'v2' and kind in DETERMINISTIC_UNGRADED and not ours:
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_SERVICE_FAILED if clean and kind in SERVICE_FAILURES else NEXT_STEP_NOT_GRADED
     stage = shown.get('stage')
@@ -940,7 +943,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds') and MARKER not in report
             and not unchecked):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
-        if gate['limit_seconds'] < ESCALATION_SECONDS:
+        if (gate['limit_seconds'] < ESCALATION_SECONDS
+                and not (report.get('cpu_gate_unfinished') or report).get('escalation_not_started')):
             shown['cpu_check_time'] += CPU_CHECK_RERUN.format(rerun=ESCALATION_SECONDS)
     shown['best'] = None
     if best:
@@ -949,7 +953,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
     failed_before = shown['status'] == 'not_graded' and same_as is not None and feedback.candidate(same_as['report'])['outcome'] == 'failed'
     if next_steps and not unchecked and not failed_before:
-        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), checks_clean(report))
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'), checks_clean(report),
+                         bool(report.get('escalation_not_started')) or report.get('retry_outcome') == 'not_started')
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,
                                               (shown.get('details') or {}).get('full_report'))
