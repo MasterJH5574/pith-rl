@@ -1,14 +1,14 @@
 # B200 top-k and top-p sampling
 
-Write `/workspace/kernel.py` exporting `top_k_top_p(PROBS, TOP_K, TOP_P, U, OUT)` as a native Function
-or TIRx-lite Kernel, including supported native factory construction. PROBS is contiguous FP32
-[64,32000] (row, token), TOP_K int32 [64], TOP_P and U FP32 [64]. Per row: A holds the tokens at or
-above the TOP_K-th largest probability, ties included; with TOP_P below 1, keep the tokens at or above
-the largest value v for which the tokens at or above v hold at least TOP_P of the mass of A; draw the
-first token, in vocabulary order, at which the running sum of the kept probabilities exceeds U times
-their sum. OUT is contiguous int32 [64,2]: the drawn token and the number of kept tokens. Your task
-prompt states the exact semantics and the accepted error. Preserve inputs and write every output
-element. No instruction family or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `top_k_top_p(PROBS, TOP_K, TOP_P, U, OUT)` as a TIRx-lite Kernel,
+written directly or returned by a factory function. PROBS is contiguous FP32 [64,32000] (row, token),
+TOP_K int32 [64], TOP_P and U FP32 [64]. Per row: A holds the tokens at or above the TOP_K-th largest
+probability, ties included; with TOP_P below 1, keep the tokens at or above the largest value v for
+which the tokens at or above v hold at least TOP_P of the mass of A; draw the first token, in vocabulary
+order, at which the running sum of the kept probabilities exceeds U times their sum. OUT is contiguous
+int32 [64,2]: the drawn token and the number of kept tokens. Your task prompt states the exact semantics
+and the accepted error. Preserve inputs and write every output element. No instruction family or
+originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -24,9 +24,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `top_k_top_p(PROBS,TOP_K,TOP_P,U,OUT)` or `top_k_top_p = native_factory(...)`. Supported
 imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the

@@ -1,14 +1,14 @@
 # B200 mixture-of-experts routing with grouped expert choice
 
-Write `/workspace/kernel.py` exporting `moe_routing(LOGITS, BIAS, OUT)` as a native Function or
-TIRx-lite Kernel, including supported native factory construction. LOGITS is contiguous FP32 [32768,256]
-(token, expert) and BIAS is FP32 [256]; experts 32g to 32g+31 form group g. Per token, in FP32: p =
-sigmoid(LOGITS), s = p + BIAS; keep the 4 of 8 groups with the largest sum of their two largest s, then
-choose the 8 experts with the largest s in them; weight = 2.5 p / (sum of the chosen p). Ties go to the
-lower group and the lower expert. OUT is contiguous int32 [32768,2,8]: OUT[t,0] holds the chosen ids in
-decreasing order of s, OUT[t,1] the bits of their FP32 weights. Your task prompt states the exact
-semantics and the accepted error. Preserve inputs and write every output element. No instruction family
-or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `moe_routing(LOGITS, BIAS, OUT)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. LOGITS is contiguous FP32 [32768,256] (token, expert) and
+BIAS is FP32 [256]; experts 32g to 32g+31 form group g. Per token, in FP32: p = sigmoid(LOGITS), s = p +
+BIAS; keep the 4 of 8 groups with the largest sum of their two largest s, then choose the 8 experts with
+the largest s in them; weight = 2.5 p / (sum of the chosen p). Ties go to the lower group and the lower
+expert. OUT is contiguous int32 [32768,2,8]: OUT[t,0] holds the chosen ids in decreasing order of s,
+OUT[t,1] the bits of their FP32 weights. Your task prompt states the exact semantics and the accepted
+error. Preserve inputs and write every output element. No instruction family or originality is required.
+There is no starter or designated example.
 
 ## Submission ABI
 
@@ -24,9 +24,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `moe_routing(LOGITS,BIAS,OUT)` or `moe_routing = native_factory(...)`. Supported imports
 are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented

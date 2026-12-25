@@ -1,14 +1,14 @@
 # B200 MXFP8 grouped GEMM (variable group sizes)
 
-Write `/workspace/kernel.py` exporting `grouped_mxfp8_gemm(A, SFA, B, SFB, M_INDPTR, D)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction.
-A is uint8 [2048,7168] (M,K) and B uint8 [4,2048,7168], one (N,K) weight per group (FP8
-E4M3 codes, K contiguous), with UE8M0 scale codes SFA uint8 [2048,224] and SFB uint8
-[4,2048,224], one per row and 32 K, in plain row-major order (linear, not swizzled).
-M_INDPTR int32 [5] holds the group offsets (0 .. 2048, nondecreasing): rows
-M_INDPTR[g] .. M_INDPTR[g+1]-1 of A belong to group g. D is BF16 [2048,2048],
-D[m] = A[m] @ B[g].T after scaling, accumulated in FP32. Boundaries are arbitrary and
-groups may be empty.
+Write `/workspace/kernel.py` exporting
+`grouped_mxfp8_gemm(A, SFA, B, SFB, M_INDPTR, D)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. A is uint8 [2048,7168] (M,K) and B uint8
+[4,2048,7168], one (N,K) weight per group (FP8 E4M3 codes, K contiguous), with UE8M0
+scale codes SFA uint8 [2048,224] and SFB uint8 [4,2048,224], one per row and 32 K,
+in plain row-major order (linear, not swizzled). M_INDPTR int32 [5] holds the group
+offsets (0 .. 2048, nondecreasing): rows M_INDPTR[g] .. M_INDPTR[g+1]-1 of A belong
+to group g. D is BF16 [2048,2048], D[m] = A[m] @ B[g].T after scaling, accumulated
+in FP32. Boundaries are arbitrary and groups may be empty.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -98,10 +98,8 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`,
 `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
 `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and
 coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names
-`Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The source is at most 100 KB. Native factory submissions use the separate
-ABI below.
+`gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native
+factory submissions use the separate ABI below.
 
 
 ## Submission ABI
@@ -143,10 +141,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

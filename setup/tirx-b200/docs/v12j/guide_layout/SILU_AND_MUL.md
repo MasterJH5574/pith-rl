@@ -1,11 +1,11 @@
 # B200 SiLU-and-multiply
 
-Write `/workspace/kernel.py` exporting `silu_and_mul(X, Y)` as a native Function or TIRx-lite Kernel,
-including supported native factory construction. X is contiguous BF16 [768,16384]: each row holds the
-gate a = X[t,0:8192] followed by the up projection b = X[t,8192:16384]. Write contiguous BF16 [768,8192]
-Y[t,d] = silu(a[t,d]) * b[t,d] with silu(a) = a/(1+exp(-a)), computing in FP32. Your task prompt states
-the exact semantics and the accepted error. Preserve inputs and write every output element. No
-instruction family or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `silu_and_mul(X, Y)` as a TIRx-lite Kernel, written directly or
+returned by a factory function. X is contiguous BF16 [768,16384]: each row holds the gate a =
+X[t,0:8192] followed by the up projection b = X[t,8192:16384]. Write contiguous BF16 [768,8192] Y[t,d] =
+silu(a[t,d]) * b[t,d] with silu(a) = a/(1+exp(-a)), computing in FP32. Your task prompt states the exact
+semantics and the accepted error. Preserve inputs and write every output element. No instruction family
+or originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -21,9 +21,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `silu_and_mul(X,Y)` or `silu_and_mul = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented

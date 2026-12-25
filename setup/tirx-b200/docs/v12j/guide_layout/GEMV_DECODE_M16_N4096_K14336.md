@@ -1,10 +1,10 @@
 # B200 skinny BF16 GEMM (decode GEMV)
 
-Write `/workspace/kernel.py` exporting `gemv_decode(A, B, C)` as a native Function or TIRx-lite Kernel,
-including supported native factory construction. A is BF16 [16,14336] (M,K), B is BF16 [4096,14336]
-(N,K) and C is BF16 [16,4096] (M,N), all contiguous row-major: C = A @ B.T accumulated in FP32. Your
-task prompt states the exact semantics and the accepted error. Preserve inputs and write every output
-element. No instruction family or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `gemv_decode(A, B, C)` as a TIRx-lite Kernel, written directly or
+returned by a factory function. A is BF16 [16,14336] (M,K), B is BF16 [4096,14336] (N,K) and C is BF16
+[16,4096] (M,N), all contiguous row-major: C = A @ B.T accumulated in FP32. Your task prompt states the
+exact semantics and the accepted error. Preserve inputs and write every output element. No instruction
+family or originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -20,9 +20,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `gemv_decode(A,B,C)` or `gemv_decode = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented

@@ -2,16 +2,15 @@
 
 Write `/workspace/kernel.py` exporting
 `rope_kv_append(K_NEW, V_NEW, ROPE, OFFSETS, POS, PAGE_TABLE, KV_CACHE)` as a
-native Function or TIRx-lite Kernel, including supported native factory
-construction. 32 sequences append new tokens to a paged KV cache. K_NEW and
-V_NEW are contiguous BF16 [8192,8,128] (token, head, channel); ROPE is FP32
-[4096,64,2], the cosine and sine of each position and frequency; OFFSETS (int32
-[33]) gives the tokens of each sequence, POS (int32 [32]) its cached length and
-PAGE_TABLE (int32 [32,64]) its pages of 64 positions. KV_CACHE is BF16
-[2,512,64,8,128] (keys then values, page, row, head, channel), updated in place:
-the key of each new token, rotated by its position with channels i and i+64
-paired, and its value unchanged. Every other element of the cache stays
-bit-identical.
+TIRx-lite Kernel, written directly or returned by a factory function. 32 sequences
+append new tokens to a paged KV cache. K_NEW and V_NEW are contiguous BF16
+[8192,8,128] (token, head, channel); ROPE is FP32 [4096,64,2], the cosine and sine
+of each position and frequency; OFFSETS (int32 [33]) gives the tokens of each
+sequence, POS (int32 [32]) its cached length and PAGE_TABLE (int32 [32,64]) its
+pages of 64 positions. KV_CACHE is BF16 [2,512,64,8,128] (keys then values, page,
+row, head, channel), updated in place: the key of each new token, rotated by its
+position with channels i and i+64 paired, and its value unchanged. Every other
+element of the cache stays bit-identical.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -88,13 +87,12 @@ evaluated once first.
 
 Export `rope_kv_append` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(K_NEW, V_NEW, ROPE, OFFSETS, POS, PAGE_TABLE, KV_CACHE)`
 in this order and writes only `KV_CACHE`.
-- Inline form: a module-level `def rope_kv_append(K_NEW, V_NEW, ROPE, OFFSETS, POS, PAGE_TABLE, KV_CACHE)` decorated with `@txl.kernel()` or `@T.function`; its
-  parameters go by position and may have other names. Other functions are helpers that run while it is
-  traced.
+- Inline form: a module-level `def rope_kv_append(K_NEW, V_NEW, ROPE, OFFSETS, POS, PAGE_TABLE, KV_CACHE)` decorated with `@txl.kernel()`; its parameters go by
+  position and may have other names. Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def rope_kv_append`, but one module-level assignment `rope_kv_append = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
-  not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
-  kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
+  not a library function). It runs on import, traces a nested `@txl.kernel()` kernel
+  with the parameters above and returns that Kernel, which the evaluator compiles.
 
 Both forms accept only these module-level imports:
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
@@ -109,11 +107,10 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`, `ev
 `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and `vars` and the exceptions
 `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
 generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`,
-`tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of TMA
-tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor maps on the
+host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may
+assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one mixed case;
@@ -144,10 +141,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

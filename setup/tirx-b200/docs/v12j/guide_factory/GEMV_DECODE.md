@@ -1,9 +1,9 @@
 # B200 skinny BF16 GEMM (decode GEMV)
 
-Write `/workspace/kernel.py` exporting `gemv_decode(A, B, C)` as a native Function or
-TIRx-lite Kernel, including supported native factory construction. A is BF16
-[16,4096] (M,K), B is BF16 [16384,4096] (N,K) and C is BF16 [16,16384] (M,N), all
-contiguous row-major: C = A @ B.T accumulated in FP32.
+Write `/workspace/kernel.py` exporting `gemv_decode(A, B, C)` as a TIRx-lite Kernel,
+written directly or returned by a factory function. A is BF16 [16,4096] (M,K), B is
+BF16 [16384,4096] (N,K) and C is BF16 [16,16384] (M,N), all contiguous row-major: C
+= A @ B.T accumulated in FP32.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -80,13 +80,12 @@ evaluated once first.
 
 Export `gemv_decode` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(A, B, C)`
 in this order and writes only `C`.
-- Inline form: a module-level `def gemv_decode(A, B, C)` decorated with `@txl.kernel()` or `@T.function`; its
-  parameters go by position and may have other names. Other functions are helpers that run while it is
-  traced.
+- Inline form: a module-level `def gemv_decode(A, B, C)` decorated with `@txl.kernel()`; its parameters go by
+  position and may have other names. Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def gemv_decode`, but one module-level assignment `gemv_decode = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
-  not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
-  kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
+  not a library function). It runs on import, traces a nested `@txl.kernel()` kernel
+  with the parameters above and returns that Kernel, which the evaluator compiles.
 
 Both forms accept only these module-level imports:
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
@@ -101,11 +100,10 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`, `ev
 `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and `vars` and the exceptions
 `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
 generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`,
-`tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of TMA
-tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor maps on the
+host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may
+assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one mixed case;
@@ -136,10 +134,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

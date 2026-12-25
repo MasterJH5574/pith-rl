@@ -1,15 +1,15 @@
 # B200 single-token Kimi Delta Attention decode
 
-Write `/workspace/kernel.py` exporting `kda_decode(Q, K, V, A, B, A_LOG, DT_BIAS, S)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction. Q, K, V are BF16
-[32,16,128]; A is BF16 [32,16,128] (one gate input per key channel); B is BF16 [32,16]; A_LOG is FP32
-[16]; DT_BIAS is FP32 [16,128]. S is contiguous FP32 [32,16,128,132], updated in place: S[n,h,v,0:128]
-is state row v (k contiguous), column 128 receives o[v] and columns 129..131 are padding to leave
-untouched. Per (n,h), in FP32: L2-normalize q (times 1/sqrt(128)) and k with eps 1e-6 inside the root,
-g[k] = exp(-exp(A_LOG) * softplus(A[k] + DT_BIAS[k])) per key channel k, beta = sigmoid(B), decay state
-column k by g[k], u = state.k, state += beta * (V - u) outer k, o = state.q. Your task prompt states the
-exact semantics and the accepted error. Preserve inputs and write every output element. No instruction
-family or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `kda_decode(Q, K, V, A, B, A_LOG, DT_BIAS, S)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. Q, K, V are BF16 [32,16,128]; A is BF16
+[32,16,128] (one gate input per key channel); B is BF16 [32,16]; A_LOG is FP32 [16]; DT_BIAS is FP32
+[16,128]. S is contiguous FP32 [32,16,128,132], updated in place: S[n,h,v,0:128] is state row v (k
+contiguous), column 128 receives o[v] and columns 129..131 are padding to leave untouched. Per (n,h), in
+FP32: L2-normalize q (times 1/sqrt(128)) and k with eps 1e-6 inside the root, g[k] = exp(-exp(A_LOG) *
+softplus(A[k] + DT_BIAS[k])) per key channel k, beta = sigmoid(B), decay state column k by g[k], u =
+state.k, state += beta * (V - u) outer k, o = state.q. Your task prompt states the exact semantics and
+the accepted error. Preserve inputs and write every output element. No instruction family or originality
+is required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -25,9 +25,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `kda_decode(Q,K,V,A,B,A_LOG,DT_BIAS,S)` or `kda_decode = native_factory(...)`. Supported
 imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the

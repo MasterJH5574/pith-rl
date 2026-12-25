@@ -1,15 +1,15 @@
 # B200 paged multi-head latent attention (MLA) decode
 
 Write `/workspace/kernel.py` exporting `mla_decode(Q_NOPE, Q_PE, CKV, KPE, PAGE_TABLE, KV_LEN, O)` as a
-native Function or TIRx-lite Kernel, including supported native factory construction. Q_NOPE and O are
-contiguous BF16 [16,128,512] (sequence, head, channel) and Q_PE is BF16 [16,128,64]. The cache, one row
-per position shared by all heads, is contiguous BF16: CKV [576,64,512] (page, row, channel) and KPE
-[576,64,64]. PAGE_TABLE is int32 [16,64] and KV_LEN int32 [16]: position j of sequence b is row j % 64
-of page PAGE_TABLE[b, j // 64], for j < KV_LEN[b]. Scores (Q_NOPE[b,h].CKV[j] + Q_PE[b,h].KPE[j]) /
-sqrt(192), a softmax over the sequence's positions, then the weighted sum of CKV; FP32 accumulation,
-BF16 output. Your task prompt states the exact semantics and the accepted error. Preserve inputs and
-write every output element. No instruction family or originality is required. There is no starter or
-designated example.
+TIRx-lite Kernel, written directly or returned by a factory function. Q_NOPE and O are contiguous BF16
+[16,128,512] (sequence, head, channel) and Q_PE is BF16 [16,128,64]. The cache, one row per position
+shared by all heads, is contiguous BF16: CKV [576,64,512] (page, row, channel) and KPE [576,64,64].
+PAGE_TABLE is int32 [16,64] and KV_LEN int32 [16]: position j of sequence b is row j % 64 of page
+PAGE_TABLE[b, j // 64], for j < KV_LEN[b]. Scores (Q_NOPE[b,h].CKV[j] + Q_PE[b,h].KPE[j]) / sqrt(192), a
+softmax over the sequence's positions, then the weighted sum of CKV; FP32 accumulation, BF16 output.
+Your task prompt states the exact semantics and the accepted error. Preserve inputs and write every
+output element. No instruction family or originality is required. There is no starter or designated
+example.
 
 ## Submission ABI
 
@@ -25,9 +25,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `mla_decode(Q_NOPE,Q_PE,CKV,KPE,PAGE_TABLE,KV_LEN,O)` or
 `mla_decode = native_factory(...)`. Supported imports are `from tvm_tirx.script import tirx as T`,

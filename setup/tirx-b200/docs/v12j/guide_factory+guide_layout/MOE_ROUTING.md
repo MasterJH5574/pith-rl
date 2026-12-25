@@ -1,27 +1,27 @@
 # B200 mixture-of-experts routing with grouped expert choice
 
-Write `/workspace/kernel.py` exporting `moe_routing(LOGITS, BIAS, OUT)` as a native Function or
-TIRx-lite Kernel, including supported native factory construction. LOGITS is contiguous FP32 [32768,256]
-(token, expert) and BIAS is FP32 [256]; experts 32g to 32g+31 form group g. Per token, in FP32: p =
-sigmoid(LOGITS), s = p + BIAS; keep the 4 of 8 groups with the largest sum of their two largest s, then
-choose the 8 experts with the largest s in them; weight = 2.5 p / (sum of the chosen p). Ties go to the
-lower group and the lower expert. OUT is contiguous int32 [32768,2,8]: OUT[t,0] holds the chosen ids in
-decreasing order of s, OUT[t,1] the bits of their FP32 weights. Your task prompt states the exact
-semantics and the accepted error. Preserve inputs and write every output element. No instruction family
-or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `moe_routing(LOGITS, BIAS, OUT)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. LOGITS is contiguous FP32 [32768,256] (token, expert) and
+BIAS is FP32 [256]; experts 32g to 32g+31 form group g. Per token, in FP32: p = sigmoid(LOGITS), s = p +
+BIAS; keep the 4 of 8 groups with the largest sum of their two largest s, then choose the 8 experts with
+the largest s in them; weight = 2.5 p / (sum of the chosen p). Ties go to the lower group and the lower
+expert. OUT is contiguous int32 [32768,2,8]: OUT[t,0] holds the chosen ids in decreasing order of s,
+OUT[t,1] the bits of their FP32 weights. Your task prompt states the exact semantics and the accepted
+error. Preserve inputs and write every output element. No instruction family or originality is required.
+There is no starter or designated example.
 
 ## Submission ABI
 
 Export `moe_routing` from `/workspace/kernel.py` in one of two forms. Its kernel takes
 `(LOGITS, BIAS, OUT)` in this order and writes only `OUT`.
-- Inline form: a module-level `def moe_routing(LOGITS, BIAS, OUT)` decorated with `@txl.kernel()` or
-  `@T.function`; its parameters go by position and may have other names. Other functions are helpers
-  that run while it is traced.
+- Inline form: a module-level `def moe_routing(LOGITS, BIAS, OUT)` decorated with `@txl.kernel()`; its
+  parameters go by position and may have other names. Other functions are helpers that run while it is
+  traced.
 - Factory form: no module-level `def moe_routing`, but one module-level assignment
   `moe_routing = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
-  `@txl.kernel()` or `@T.function` kernel with the parameters above and returns that Kernel or Function,
-  which the evaluator compiles.
+  `@txl.kernel()` kernel with the parameters above and returns that Kernel, which the evaluator
+  compiles.
 
 Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
@@ -34,11 +34,10 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of
-TMA tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor
+maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may assign
+`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 ## Checking tools
 

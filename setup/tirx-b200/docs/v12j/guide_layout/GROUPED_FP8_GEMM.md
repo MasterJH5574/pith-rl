@@ -1,14 +1,14 @@
 # B200 M-grouped FP8 GEMM (contiguous layout)
 
-Write `/workspace/kernel.py` exporting `grouped_fp8_gemm(A, SFA, B, SFB, M_INDICES, D)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction. A is uint8 [16384,1024]
-(FP8 E4M3 codes) with float32 power-of-two scales SFA [16384,8], one per row and 128 K. B is uint8
-[4,512,1024], one E4M3 weight per group, with float32 power-of-two scales SFB [4,4,8], one per 128x128
-block. M_INDICES int32 [16384] gives each row's group (-1 for padding) in DeepGEMM's contiguous layout:
-one group per 128-row block. D is BF16 [16384,512], D[r] = A[r] @ B[M_INDICES[r]].T after scaling,
-accumulated in FP32. Your task prompt states the exact semantics and the accepted error. Preserve inputs
-and write every row of D whose M_INDICES is not -1. No instruction family or originality is required.
-There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `grouped_fp8_gemm(A, SFA, B, SFB, M_INDICES, D)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. A is uint8 [16384,1024] (FP8 E4M3 codes)
+with float32 power-of-two scales SFA [16384,8], one per row and 128 K. B is uint8 [4,512,1024], one E4M3
+weight per group, with float32 power-of-two scales SFB [4,4,8], one per 128x128 block. M_INDICES int32
+[16384] gives each row's group (-1 for padding) in DeepGEMM's contiguous layout: one group per 128-row
+block. D is BF16 [16384,512], D[r] = A[r] @ B[M_INDICES[r]].T after scaling, accumulated in FP32. Your
+task prompt states the exact semantics and the accepted error. Preserve inputs and write every row of D
+whose M_INDICES is not -1. No instruction family or originality is required. There is no starter or
+designated example.
 
 ## Submission ABI
 
@@ -24,9 +24,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `grouped_fp8_gemm(A,SFA,B,SFB,M_INDICES,D)` or `grouped_fp8_gemm = native_factory(...)`.
 Supported imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`,

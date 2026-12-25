@@ -1,14 +1,14 @@
 # B200 variable-length causal grouped-query attention prefill
 
-Write `/workspace/kernel.py` exporting `gqa_varlen_prefill(Q, K, V, CU_SEQLENS, O)` as a native Function
-or TIRx-lite Kernel, including supported native factory construction. Q and O are contiguous BF16
-[2048,32,128] (row, query head, dim); K and V are contiguous BF16 [2048,8,128]; CU_SEQLENS is int32 [8].
-7 sequences share the rows: sequence n holds rows CU_SEQLENS[n] to CU_SEQLENS[n+1]-1, from CU_SEQLENS[0]
-= 0 to CU_SEQLENS[7] = 2048, and may be empty. Query head h uses key/value head h // 4. Row i attends
-the rows j <= i of its own sequence: scores Q[i,h].K[j,h//4] / sqrt(128), a softmax over those rows,
-then the weighted sum of V; FP32 accumulation, BF16 output. Your task prompt states the exact semantics
-and the accepted error. Preserve inputs and write every output element. No instruction family or
-originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `gqa_varlen_prefill(Q, K, V, CU_SEQLENS, O)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. Q and O are contiguous BF16 [2048,32,128]
+(row, query head, dim); K and V are contiguous BF16 [2048,8,128]; CU_SEQLENS is int32 [8]. 7 sequences
+share the rows: sequence n holds rows CU_SEQLENS[n] to CU_SEQLENS[n+1]-1, from CU_SEQLENS[0] = 0 to
+CU_SEQLENS[7] = 2048, and may be empty. Query head h uses key/value head h // 4. Row i attends the rows
+j <= i of its own sequence: scores Q[i,h].K[j,h//4] / sqrt(128), a softmax over those rows, then the
+weighted sum of V; FP32 accumulation, BF16 output. Your task prompt states the exact semantics and the
+accepted error. Preserve inputs and write every output element. No instruction family or originality is
+required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -24,9 +24,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `gqa_varlen_prefill(Q,K,V,CU_SEQLENS,O)` or `gqa_varlen_prefill = native_factory(...)`.
 Supported imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`,

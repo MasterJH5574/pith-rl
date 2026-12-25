@@ -1,13 +1,13 @@
 # B200 M-grouped FP8 GEMM (contiguous layout)
 
-Write `/workspace/kernel.py` exporting `grouped_fp8_gemm(A, SFA, B, SFB, M_INDICES, D)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction.
-A is uint8 [16384,1024] (FP8 E4M3 codes) with float32 power-of-two scales SFA
-[16384,8], one per row and 128 K. B is uint8 [4,512,1024], one E4M3 weight per
-group, with float32 power-of-two scales SFB [4,4,8], one per 128x128 block.
-M_INDICES int32 [16384] gives each row's group (-1 for padding) in DeepGEMM's
-contiguous layout: one group per 128-row block. D is BF16 [16384,512],
-D[r] = A[r] @ B[M_INDICES[r]].T after scaling, accumulated in FP32.
+Write `/workspace/kernel.py` exporting
+`grouped_fp8_gemm(A, SFA, B, SFB, M_INDICES, D)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. A is uint8 [16384,1024] (FP8 E4M3 codes)
+with float32 power-of-two scales SFA [16384,8], one per row and 128 K. B is uint8
+[4,512,1024], one E4M3 weight per group, with float32 power-of-two scales SFB
+[4,4,8], one per 128x128 block. M_INDICES int32 [16384] gives each row's group (-1
+for padding) in DeepGEMM's contiguous layout: one group per 128-row block. D is BF16
+[16384,512], D[r] = A[r] @ B[M_INDICES[r]].T after scaling, accumulated in FP32.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every row of D whose M_INDICES is not -1. No instruction family or
 originality is required. There is no starter or designated example.
@@ -84,13 +84,12 @@ evaluated once first.
 
 Export `grouped_fp8_gemm` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(A, SFA, B, SFB, M_INDICES, D)`
 in this order and writes only `D`.
-- Inline form: a module-level `def grouped_fp8_gemm(A, SFA, B, SFB, M_INDICES, D)` decorated with `@txl.kernel()` or `@T.function`; its
-  parameters go by position and may have other names. Other functions are helpers that run while it is
-  traced.
+- Inline form: a module-level `def grouped_fp8_gemm(A, SFA, B, SFB, M_INDICES, D)` decorated with `@txl.kernel()`; its parameters go by
+  position and may have other names. Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def grouped_fp8_gemm`, but one module-level assignment `grouped_fp8_gemm = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
-  not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
-  kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
+  not a library function). It runs on import, traces a nested `@txl.kernel()` kernel
+  with the parameters above and returns that Kernel, which the evaluator compiles.
 
 Both forms accept only these module-level imports:
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
@@ -105,11 +104,10 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`, `ev
 `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and `vars` and the exceptions
 `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
 generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`,
-`tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of TMA
-tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor maps on the
+host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may
+assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one mixed unequal-groups case;
@@ -140,10 +138,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

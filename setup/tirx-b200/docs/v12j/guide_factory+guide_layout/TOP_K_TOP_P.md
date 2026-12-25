@@ -1,27 +1,27 @@
 # B200 top-k and top-p sampling
 
-Write `/workspace/kernel.py` exporting `top_k_top_p(PROBS, TOP_K, TOP_P, U, OUT)` as a native Function
-or TIRx-lite Kernel, including supported native factory construction. PROBS is contiguous FP32
-[64,32000] (row, token), TOP_K int32 [64], TOP_P and U FP32 [64]. Per row: A holds the tokens at or
-above the TOP_K-th largest probability, ties included; with TOP_P below 1, keep the tokens at or above
-the largest value v for which the tokens at or above v hold at least TOP_P of the mass of A; draw the
-first token, in vocabulary order, at which the running sum of the kept probabilities exceeds U times
-their sum. OUT is contiguous int32 [64,2]: the drawn token and the number of kept tokens. Your task
-prompt states the exact semantics and the accepted error. Preserve inputs and write every output
-element. No instruction family or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `top_k_top_p(PROBS, TOP_K, TOP_P, U, OUT)` as a TIRx-lite Kernel,
+written directly or returned by a factory function. PROBS is contiguous FP32 [64,32000] (row, token),
+TOP_K int32 [64], TOP_P and U FP32 [64]. Per row: A holds the tokens at or above the TOP_K-th largest
+probability, ties included; with TOP_P below 1, keep the tokens at or above the largest value v for
+which the tokens at or above v hold at least TOP_P of the mass of A; draw the first token, in vocabulary
+order, at which the running sum of the kept probabilities exceeds U times their sum. OUT is contiguous
+int32 [64,2]: the drawn token and the number of kept tokens. Your task prompt states the exact semantics
+and the accepted error. Preserve inputs and write every output element. No instruction family or
+originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
 Export `top_k_top_p` from `/workspace/kernel.py` in one of two forms. Its kernel takes
 `(PROBS, TOP_K, TOP_P, U, OUT)` in this order and writes only `OUT`.
 - Inline form: a module-level `def top_k_top_p(PROBS, TOP_K, TOP_P, U, OUT)` decorated with
-  `@txl.kernel()` or `@T.function`; its parameters go by position and may have other names. Other
-  functions are helpers that run while it is traced.
+  `@txl.kernel()`; its parameters go by position and may have other names. Other functions are helpers
+  that run while it is traced.
 - Factory form: no module-level `def top_k_top_p`, but one module-level assignment
   `top_k_top_p = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
-  `@txl.kernel()` or `@T.function` kernel with the parameters above and returns that Kernel or Function,
-  which the evaluator compiles.
+  `@txl.kernel()` kernel with the parameters above and returns that Kernel, which the evaluator
+  compiles.
 
 Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
@@ -34,11 +34,10 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of
-TMA tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor
+maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may assign
+`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 ## Checking tools
 

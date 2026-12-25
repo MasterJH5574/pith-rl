@@ -1,29 +1,29 @@
 # B200 multi-token gated delta net verify
 
-Write `/workspace/kernel.py` exporting `gdn_verify(Q, K, V, A, B, A_LOG, DT_BIAS, S0, S)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction. Q, K, V are BF16
-[16,4,16,128] (sequence, token, head, dim); A, B are BF16 [16,4,16]; A_LOG and DT_BIAS are FP32 [16]. S0
-is the FP32 initial state [16,16,128,128] (row v, k contiguous), read only. S is contiguous FP32
-[16,4,16,128,132]: S[n,t,h,v,0:128] receives state row v after token t, column 128 receives o_t[v] and
-columns 129..131 are padding to leave untouched. Per (n,h), in FP32, starting from S0[n,h] and for t =
-0..3 in order: L2-normalize q_t (times 1/sqrt(128)) and k_t with eps 1e-6 inside the root, g =
-exp(-exp(A_LOG) * softplus(A + DT_BIAS)), beta = sigmoid(B), decay the state by g, u = state.k, state +=
-beta * (V - u) outer k, o_t = state.q. Your task prompt states the exact semantics and the accepted
-error. Preserve inputs and write every output element. No instruction family or originality is required.
-There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `gdn_verify(Q, K, V, A, B, A_LOG, DT_BIAS, S0, S)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. Q, K, V are BF16 [16,4,16,128] (sequence,
+token, head, dim); A, B are BF16 [16,4,16]; A_LOG and DT_BIAS are FP32 [16]. S0 is the FP32 initial
+state [16,16,128,128] (row v, k contiguous), read only. S is contiguous FP32 [16,4,16,128,132]:
+S[n,t,h,v,0:128] receives state row v after token t, column 128 receives o_t[v] and columns 129..131 are
+padding to leave untouched. Per (n,h), in FP32, starting from S0[n,h] and for t = 0..3 in order:
+L2-normalize q_t (times 1/sqrt(128)) and k_t with eps 1e-6 inside the root, g = exp(-exp(A_LOG) *
+softplus(A + DT_BIAS)), beta = sigmoid(B), decay the state by g, u = state.k, state += beta * (V - u)
+outer k, o_t = state.q. Your task prompt states the exact semantics and the accepted error. Preserve
+inputs and write every output element. No instruction family or originality is required. There is no
+starter or designated example.
 
 ## Submission ABI
 
 Export `gdn_verify` from `/workspace/kernel.py` in one of two forms. Its kernel takes
 `(Q, K, V, A, B, A_LOG, DT_BIAS, S0, S)` in this order and writes only `S`.
 - Inline form: a module-level `def gdn_verify(Q, K, V, A, B, A_LOG, DT_BIAS, S0, S)` decorated with
-  `@txl.kernel()` or `@T.function`; its parameters go by position and may have other names. Other
-  functions are helpers that run while it is traced.
+  `@txl.kernel()`; its parameters go by position and may have other names. Other functions are helpers
+  that run while it is traced.
 - Factory form: no module-level `def gdn_verify`, but one module-level assignment
   `gdn_verify = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
-  `@txl.kernel()` or `@T.function` kernel with the parameters above and returns that Kernel or Function,
-  which the evaluator compiles.
+  `@txl.kernel()` kernel with the parameters above and returns that Kernel, which the evaluator
+  compiles.
 
 Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
@@ -36,11 +36,10 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of
-TMA tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor
+maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may assign
+`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 ## Checking tools
 

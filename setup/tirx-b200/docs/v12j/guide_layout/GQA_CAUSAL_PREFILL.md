@@ -1,12 +1,12 @@
 # B200 causal grouped-query attention prefill
 
-Write `/workspace/kernel.py` exporting `gqa_causal_prefill(Q, K, V, O)` as a native Function or
-TIRx-lite Kernel, including supported native factory construction. Q and O are contiguous BF16
-[1024,32,128] (position, query head, dim); K and V are contiguous BF16 [1024,8,128]. Query head h uses
-key/value head h // 4. Row i attends positions j <= i: scores Q[i,h].K[j,h//4] / sqrt(128), a softmax
-over those positions, then the weighted sum of V; FP32 accumulation, BF16 output. Your task prompt
-states the exact semantics and the accepted error. Preserve inputs and write every output element. No
-instruction family or originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting `gqa_causal_prefill(Q, K, V, O)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. Q and O are contiguous BF16 [1024,32,128] (position, query
+head, dim); K and V are contiguous BF16 [1024,8,128]. Query head h uses key/value head h // 4. Row i
+attends positions j <= i: scores Q[i,h].K[j,h//4] / sqrt(128), a softmax over those positions, then the
+weighted sum of V; FP32 accumulation, BF16 output. Your task prompt states the exact semantics and the
+accepted error. Preserve inputs and write every output element. No instruction family or originality is
+required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -22,9 +22,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `gqa_causal_prefill(Q,K,V,O)` or `gqa_causal_prefill = native_factory(...)`. Supported
 imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the

@@ -1,17 +1,16 @@
 # B200 variable-length gated delta net prefill
 
 Write `/workspace/kernel.py` exporting
-`gdn_prefill(Q, K, V, A, B, A_LOG, DT_BIAS, CU_SEQLENS, S0, OUT)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction.
-Three sequences of 1000, 2048 and 1048 tokens are packed into 4096 tokens
-(CU_SEQLENS int32 [4] = [0, 1000, 3048, 4096]). Q, K, V are BF16 [4096,16,128]
-(token, head, dim), not normalized; A, B are BF16 [4096,16]; A_LOG and DT_BIAS
-are FP32 [16]; S0 is FP32 [3,16,128,128], each sequence's initial state (row v,
-k contiguous). OUT is uint8 [19922944]: BF16 outputs O [4096,16,128], then the
-FP32 final states [3,16,128,128]. Per sequence and head, in FP32, from S0 and
-token by token: g = exp(-exp(A_LOG) * softplus(A + DT_BIAS)), beta = sigmoid(B),
-decay the state by g, u = state.k, state += beta * (V - u) outer k,
-O = bf16(state.q / sqrt(128)).
+`gdn_prefill(Q, K, V, A, B, A_LOG, DT_BIAS, CU_SEQLENS, S0, OUT)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. Three sequences of 1000,
+2048 and 1048 tokens are packed into 4096 tokens (CU_SEQLENS int32 [4] = [0, 1000,
+3048, 4096]). Q, K, V are BF16 [4096,16,128] (token, head, dim), not normalized; A,
+B are BF16 [4096,16]; A_LOG and DT_BIAS are FP32 [16]; S0 is FP32 [3,16,128,128],
+each sequence's initial state (row v, k contiguous). OUT is uint8 [19922944]: BF16
+outputs O [4096,16,128], then the FP32 final states [3,16,128,128]. Per sequence and
+head, in FP32, from S0 and token by token: g = exp(-exp(A_LOG) * softplus(A +
+DT_BIAS)), beta = sigmoid(B), decay the state by g, u = state.k, state += beta * (V
+- u) outer k, O = bf16(state.q / sqrt(128)).
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -101,10 +100,8 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`,
 `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
 `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and
 coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names
-`Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The source is at most 100 KB. Native factory submissions use the separate
-ABI below.
+`gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native
+factory submissions use the separate ABI below.
 
 
 ## Submission ABI
@@ -146,10 +143,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

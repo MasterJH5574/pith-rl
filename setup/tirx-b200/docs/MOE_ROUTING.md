@@ -1,14 +1,14 @@
 # B200 mixture-of-experts routing with grouped expert choice
 
 Write `/workspace/kernel.py` exporting `moe_routing(LOGITS, BIAS, OUT)` as a
-native Function or TIRx-lite Kernel, including supported native factory
-construction. LOGITS is contiguous FP32 [32768,256] (token, expert) and BIAS is
-FP32 [256]; experts 32g to 32g+31 form group g. Per token, in FP32: p =
-sigmoid(LOGITS), s = p + BIAS; keep the 4 of 8 groups with the largest sum of
-their two largest s, then choose the 8 experts with the largest s in them;
-weight = 2.5 p / (sum of the chosen p). Ties go to the lower group and the lower
-expert. OUT is contiguous int32 [32768,2,8]: OUT[t,0] holds the chosen ids in
-decreasing order of s, OUT[t,1] the bits of their FP32 weights.
+TIRx-lite Kernel, written directly or returned by a factory function. LOGITS is
+contiguous FP32 [32768,256] (token, expert) and BIAS is FP32 [256]; experts 32g to
+32g+31 form group g. Per token, in FP32: p = sigmoid(LOGITS), s = p + BIAS; keep the
+4 of 8 groups with the largest sum of their two largest s, then choose the 8 experts
+with the largest s in them; weight = 2.5 p / (sum of the chosen p). Ties go to the
+lower group and the lower expert. OUT is contiguous int32 [32768,2,8]: OUT[t,0]
+holds the chosen ids in decreasing order of s, OUT[t,1] the bits of their FP32
+weights.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -98,10 +98,8 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`,
 `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
 `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and
 coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names
-`Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The source is at most 100 KB. Native factory submissions use the separate
-ABI below.
+`gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native
+factory submissions use the separate ABI below.
 
 
 ## Submission ABI
@@ -142,10 +140,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

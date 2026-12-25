@@ -1,12 +1,11 @@
 # B200 NVFP4 quantization
 
-Write `/workspace/kernel.py` exporting `nvfp4_quantize(X, G, Q)` as a native Function or TIRx-lite
-Kernel, including supported native factory construction. X is contiguous BF16 [512,14336] and G a
-float32 [1] global scale. Q is one contiguous uint8 buffer: packed FP4 E2M1 codes (X[t,2j] in the low
-nibble), then the FP8 E4M3 scales in row-major [512,896] order (linear, not swizzled), one per block of
-16 values of a row. Your task prompt states the exact semantics and the accepted error. Preserve inputs
-and write every output element. No instruction family or originality is required. There is no starter or
-designated example.
+Write `/workspace/kernel.py` exporting `nvfp4_quantize(X, G, Q)` as a TIRx-lite Kernel, written directly
+or returned by a factory function. X is contiguous BF16 [512,14336] and G a float32 [1] global scale. Q
+is one contiguous uint8 buffer: packed FP4 E2M1 codes (X[t,2j] in the low nibble), then the FP8 E4M3
+scales in row-major [512,896] order (linear, not swizzled), one per block of 16 values of a row. Your
+task prompt states the exact semantics and the accepted error. Preserve inputs and write every output
+element. No instruction family or originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
@@ -22,9 +21,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `nvfp4_quantize(X,G,Q)` or `nvfp4_quantize = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented

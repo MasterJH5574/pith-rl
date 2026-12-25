@@ -1,14 +1,14 @@
 # B200 variable-length causal grouped-query attention prefill
 
-Write `/workspace/kernel.py` exporting `gqa_varlen_prefill(Q, K, V, CU_SEQLENS, O)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction.
-Q and O are contiguous BF16 [2048,32,128] (row, query head, dim); K and V are
-contiguous BF16 [2048,8,128]; CU_SEQLENS is int32 [8]. 7 sequences share the
-rows: sequence n holds rows CU_SEQLENS[n] to CU_SEQLENS[n+1]-1, from
-CU_SEQLENS[0] = 0 to CU_SEQLENS[7] = 2048, and may be empty. Query head h uses
-key/value head h // 4. Row i attends the rows j <= i of its own sequence:
-scores Q[i,h].K[j,h//4] / sqrt(128), a softmax over those rows, then the
-weighted sum of V; FP32 accumulation, BF16 output.
+Write `/workspace/kernel.py` exporting `gqa_varlen_prefill(Q, K, V, CU_SEQLENS, O)`
+as a TIRx-lite Kernel, written directly or returned by a factory function. Q and O
+are contiguous BF16 [2048,32,128] (row, query head, dim); K and V are contiguous
+BF16 [2048,8,128]; CU_SEQLENS is int32 [8]. 7 sequences share the rows: sequence n
+holds rows CU_SEQLENS[n] to CU_SEQLENS[n+1]-1, from CU_SEQLENS[0] = 0 to
+CU_SEQLENS[7] = 2048, and may be empty. Query head h uses key/value head h // 4. Row
+i attends the rows j <= i of its own sequence: scores Q[i,h].K[j,h//4] / sqrt(128),
+a softmax over those rows, then the weighted sum of V; FP32 accumulation, BF16
+output.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -85,13 +85,12 @@ evaluated once first.
 
 Export `gqa_varlen_prefill` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(Q, K, V, CU_SEQLENS, O)`
 in this order and writes only `O`.
-- Inline form: a module-level `def gqa_varlen_prefill(Q, K, V, CU_SEQLENS, O)` decorated with `@txl.kernel()` or `@T.function`; its
-  parameters go by position and may have other names. Other functions are helpers that run while it is
-  traced.
+- Inline form: a module-level `def gqa_varlen_prefill(Q, K, V, CU_SEQLENS, O)` decorated with `@txl.kernel()`; its parameters go by
+  position and may have other names. Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def gqa_varlen_prefill`, but one module-level assignment `gqa_varlen_prefill = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
-  not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
-  kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
+  not a library function). It runs on import, traces a nested `@txl.kernel()` kernel
+  with the parameters above and returns that Kernel, which the evaluator compiles.
 
 Both forms accept only these module-level imports:
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
@@ -106,11 +105,10 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`, `ev
 `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and `vars` and the exceptions
 `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
 generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`,
-`tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of TMA
-tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor maps on the
+host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may
+assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one mixed case;
@@ -141,10 +139,8 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 

@@ -62,6 +62,14 @@ class TaskGuideTests(unittest.TestCase):
             docs = task_registry.get_task(task).sandbox['docs']
             self.assertEqual(guides.build(parts, ()), (BASE / 'docs' / docs).read_text())
 
+    def test_guides_and_notes_offer_the_txl_kernel_only(self):
+        # The contract also accepts @T.function; the model writes its kernels with TIRx-lite.
+        for path in {*guides.outputs(), *(BASE / 'docs').glob('*.md')}:
+            text = ' '.join(path.read_text().split())
+            self.assertNotRegex(text, r'@T\.function|native Function|Kernel or Function', path)
+            self.assertIn('Export `@txl.kernel()` with `txl.Tensor`' if path.name == guides.NOTES_NAME else
+                          'as a TIRx-lite Kernel, written directly or returned by a factory function.', text, path)
+
     def test_layout_guides_are_read_whole_with_the_interface_first(self):
         for task in REGISTRY_TASKS:
             parts = guides.parse(task)

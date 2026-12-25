@@ -1,16 +1,16 @@
 # B200 rotary embedding and KV cache append
 
 Write `/workspace/kernel.py` exporting
-`rope_kv_append(K_NEW, V_NEW, ROPE, OFFSETS, POS, PAGE_TABLE, KV_CACHE)` as a native Function or
-TIRx-lite Kernel, including supported native factory construction. 32 sequences append new tokens to a
-paged KV cache. K_NEW and V_NEW are contiguous BF16 [8192,8,128] (token, head, channel); ROPE is FP32
-[4096,64,2], the cosine and sine of each position and frequency; OFFSETS (int32 [33]) gives the tokens
-of each sequence, POS (int32 [32]) its cached length and PAGE_TABLE (int32 [32,64]) its pages of 64
-positions. KV_CACHE is BF16 [2,512,64,8,128] (keys then values, page, row, head, channel), updated in
-place: the key of each new token, rotated by its position with channels i and i+64 paired, and its value
-unchanged. Every other element of the cache stays bit-identical. Your task prompt states the exact
-semantics and the accepted error. Preserve inputs and write every output element. No instruction family
-or originality is required. There is no starter or designated example.
+`rope_kv_append(K_NEW, V_NEW, ROPE, OFFSETS, POS, PAGE_TABLE, KV_CACHE)` as a TIRx-lite Kernel, written
+directly or returned by a factory function. 32 sequences append new tokens to a paged KV cache. K_NEW
+and V_NEW are contiguous BF16 [8192,8,128] (token, head, channel); ROPE is FP32 [4096,64,2], the cosine
+and sine of each position and frequency; OFFSETS (int32 [33]) gives the tokens of each sequence, POS
+(int32 [32]) its cached length and PAGE_TABLE (int32 [32,64]) its pages of 64 positions. KV_CACHE is
+BF16 [2,512,64,8,128] (keys then values, page, row, head, channel), updated in place: the key of each
+new token, rotated by its position with channels i and i+64 paired, and its value unchanged. Every other
+element of the cache stays bit-identical. Your task prompt states the exact semantics and the accepted
+error. Preserve inputs and write every output element. No instruction family or originality is required.
+There is no starter or designated example.
 
 ## Submission ABI
 
@@ -26,9 +26,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `rope_kv_append(K_NEW,V_NEW,ROPE,OFFSETS,POS,PAGE_TABLE,KV_CACHE)` or
 `rope_kv_append = native_factory(...)`. Supported imports are `from tvm_tirx.script import tirx as T`,

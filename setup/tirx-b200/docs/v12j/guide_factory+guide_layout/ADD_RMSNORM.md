@@ -1,25 +1,24 @@
 # B200 fused residual add and RMSNorm
 
-Write `/workspace/kernel.py` exporting `add_rmsnorm(W, XR)` as a native Function or TIRx-lite Kernel,
-including supported native factory construction. W is BF16 [4096]; XR is contiguous BF16 [2,1536,4160]
-holding x = XR[0,:,0:4096] and residual = XR[1,:,0:4096]; columns 4096..4159 are padding to leave
-untouched. Per row, in FP32: z = x + residual, residual = bf16(z), x = bf16(z * rsqrt(mean(z*z) + 1e-6)
-* (1 + W)), both in place in XR. Your task prompt states the exact semantics and the accepted error.
-Preserve inputs and write every output element. No instruction family or originality is required. There
-is no starter or designated example.
+Write `/workspace/kernel.py` exporting `add_rmsnorm(W, XR)` as a TIRx-lite Kernel, written directly or
+returned by a factory function. W is BF16 [4096]; XR is contiguous BF16 [2,1536,4160] holding x =
+XR[0,:,0:4096] and residual = XR[1,:,0:4096]; columns 4096..4159 are padding to leave untouched. Per
+row, in FP32: z = x + residual, residual = bf16(z), x = bf16(z * rsqrt(mean(z*z) + 1e-6) * (1 + W)),
+both in place in XR. Your task prompt states the exact semantics and the accepted error. Preserve inputs
+and write every output element. No instruction family or originality is required. There is no starter or
+designated example.
 
 ## Submission ABI
 
 Export `add_rmsnorm` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(W, XR)` in this
 order and writes only `XR`.
-- Inline form: a module-level `def add_rmsnorm(W, XR)` decorated with `@txl.kernel()` or `@T.function`;
-  its parameters go by position and may have other names. Other functions are helpers that run while it
-  is traced.
+- Inline form: a module-level `def add_rmsnorm(W, XR)` decorated with `@txl.kernel()`; its parameters go
+  by position and may have other names. Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def add_rmsnorm`, but one module-level assignment
   `add_rmsnorm = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
-  `@txl.kernel()` or `@T.function` kernel with the parameters above and returns that Kernel or Function,
-  which the evaluator compiles.
+  `@txl.kernel()` kernel with the parameters above and returns that Kernel, which the evaluator
+  compiles.
 
 Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
@@ -32,11 +31,10 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of
-TMA tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. A kernel may encode any number of TMA tensor
+maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the factory form
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That form may assign
+`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 ## Checking tools
 

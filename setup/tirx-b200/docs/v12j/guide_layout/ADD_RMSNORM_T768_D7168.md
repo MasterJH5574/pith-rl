@@ -1,12 +1,12 @@
 # B200 fused residual add and RMSNorm
 
-Write `/workspace/kernel.py` exporting `add_rmsnorm(W, XR)` as a native Function or TIRx-lite Kernel,
-including supported native factory construction. W is BF16 [7168]; XR is contiguous BF16 [2,768,7232]
-holding x = XR[0,:,0:7168] and residual = XR[1,:,0:7168]; columns 7168..7231 are padding to leave
-untouched. Per row, in FP32: z = x + residual, residual = bf16(z), x = bf16(z * rsqrt(mean(z*z) + 1e-6)
-* (1 + W)), both in place in XR. Your task prompt states the exact semantics and the accepted error.
-Preserve inputs and write every output element. No instruction family or originality is required. There
-is no starter or designated example.
+Write `/workspace/kernel.py` exporting `add_rmsnorm(W, XR)` as a TIRx-lite Kernel, written directly or
+returned by a factory function. W is BF16 [7168]; XR is contiguous BF16 [2,768,7232] holding x =
+XR[0,:,0:7168] and residual = XR[1,:,0:7168]; columns 7168..7231 are padding to leave untouched. Per
+row, in FP32: z = x + residual, residual = bf16(z), x = bf16(z * rsqrt(mean(z*z) + 1e-6) * (1 + W)),
+both in place in XR. Your task prompt states the exact semantics and the accepted error. Preserve inputs
+and write every output element. No instruction family or originality is required. There is no starter or
+designated example.
 
 ## Submission ABI
 
@@ -22,9 +22,8 @@ routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__imp
 `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
 `vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
 and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
-`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
-`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
-Native factory submissions use the separate ABI below.
+`gi_code` and `gi_frame`; a `stream=` other than `None`. The source is at most 100 KB. Native factory
+submissions use the separate ABI below.
 
 Export a native `add_rmsnorm(W,XR)` or `add_rmsnorm = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented
