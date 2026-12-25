@@ -231,11 +231,11 @@ class Reuse(unittest.TestCase):
 
     def test_a_waiver_covers_its_reason_only(self):
         allowed, problems, _ = core.waivers(self.place.version()); assert not problems
-        stop = '{0} passed, error: {0} ERROR (2 findings, native execution) {{"kind": "{1}", "message": "x; y"}}'; known, other = 'completion_source_operation_failed', 'out_of_memory'
-        said = lambda *x: 'a check that stopped without a verdict counts as passed: ' + '; '.join(stop.format(n, k) for n, k in x)
-        for good in ([('synccheck', known)], [('racecheck', known)], [('synccheck', known), ('racecheck', known)]): assert core.excused(allowed, 'case:stopped_check_3', said(*good))
-        for bad in ([('synccheck', other)], [('synccheck', known), ('racecheck', other)], [('synccheck', other), ('racecheck', known)]): assert not core.excused(allowed, 'case:stopped_check_3', said(*bad))
-        assert not core.excused(allowed, 'case:stopped_check_3', 'check case:stopped_check_3 of the version in use is gone')
+        phase = 'synccheck failed, checker_execution: engine: phase must be 0 or 1, got 3; racecheck failed, checker_execution: engine: phase must be 0 or 1, got 3'
+        assert core.excused(allowed, 'case:barrier_phase_parity', 'a correct kernel does not pass: ' + phase)
+        for other in (phase.replace('got 3', 'got 2'), phase.split(';')[0], phase.replace('must be 0 or 1', 'is lost', 1)):
+            assert not core.excused(allowed, 'case:barrier_phase_parity', 'a correct kernel does not pass: ' + other), other
+        assert not core.excused(allowed, 'case:barrier_phase_parity', 'check case:barrier_phase_parity of the version in use is gone')
         import types; sys.modules.setdefault('runtime', types.SimpleNamespace(HERE=None, OUT=None, finish=None, gate=None)); import cases
         end = lambda s, v: {'status': s, 'report': {'verdict': v}}; expect = {'right': 'not passed'}; row = lambda a, b: {'error': '', 'checks': {'synccheck': a, 'racecheck': b}}
         assert cases.judge(expect, row(end('passed', 'error'), end('failed', 'error'))) and cases.judge(expect, row(end('passed', 'clean'), end('passed', 'clean'))) and not cases.judge(expect, row(end('failed', 'error'), end('failed', 'error')))

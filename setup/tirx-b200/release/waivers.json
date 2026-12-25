@@ -5,21 +5,6 @@
    "reason": "the harness in this image refuses a barrier phase above 1 (correct kernel); fixed by 2645a87 on mbarrier-phase-parity, in the next version",
    "expires": 12,
    "only": "^a correct kernel does not pass: synccheck failed, checker_execution: .*must be 0 or 1, got 3.*racecheck failed, checker_execution: .*must be 0 or 1, got 3"
-  },
-  "case:stopped_check_1": {
-   "reason": "decided, not yet built: the CPU gate must not count a check that stopped on an error as passed (decision of 2026-12-23); removed with that change",
-   "expires": 12,
-   "only": "^a check that stopped without a verdict counts as passed: (?:(?:synccheck|racecheck) passed, error: \\w+ ERROR \\(\\d+ findings, native execution\\) \\{\"kind\": \"completion_source_operation_failed\"(?:(?!(?:synccheck|racecheck) passed,).)*)+$"
-  },
-  "case:stopped_check_2": {
-   "reason": "decided, not yet built: the CPU gate must not count a check that stopped on an error as passed (decision of 2026-12-23); removed with that change",
-   "expires": 12,
-   "only": "^a check that stopped without a verdict counts as passed: (?:(?:synccheck|racecheck) passed, error: \\w+ ERROR \\(\\d+ findings, native execution\\) \\{\"kind\": \"completion_source_operation_failed\"(?:(?!(?:synccheck|racecheck) passed,).)*)+$"
-  },
-  "case:stopped_check_3": {
-   "reason": "decided, not yet built: the CPU gate must not count a check that stopped on an error as passed (decision of 2026-12-23); removed with that change",
-   "expires": 12,
-   "only": "^a check that stopped without a verdict counts as passed: (?:(?:synccheck|racecheck) passed, error: \\w+ ERROR \\(\\d+ findings, native execution\\) \\{\"kind\": \"completion_source_operation_failed\"(?:(?!(?:synccheck|racecheck) passed,).)*)+$"
   }
  }
 }
