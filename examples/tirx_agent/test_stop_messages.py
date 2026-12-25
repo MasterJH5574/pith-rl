@@ -99,10 +99,10 @@ class ErrorStopTests(Checks):
         reports = {'dump': {'ok': True}, 'synccheck': self.REPORT, 'racecheck': clean, 'numsim': {'ok': True}}
         code, printed, lines = self.run_main('probe', reports, sites={82088: [INIT]})
         self.assertEqual((code, printed['status'], printed['failure_kind'], list(printed['report']['steps']), printed['report']['ok']),
-                         (1, 'no verdict', 'checker_execution', ['dump', 'synccheck', 'racecheck', 'numsim'], False))
-        self.assertEqual([step['status'] for step in printed['report']['steps'].values()], ['passed', 'no verdict', 'passed', 'passed'])
+                         (1, 'no verdict', 'checker_execution', ['dump', 'racecheck', 'synccheck', 'numsim'], False))
+        self.assertEqual([step['status'] for step in printed['report']['steps'].values()], ['passed', 'passed', 'no verdict', 'passed'])
         self.assertTrue(printed['reason'].startswith('synccheck: no verdict: The checker counted'))
-        self.assertIn('probe: synccheck gave no verdict; running racecheck (3 of 4)', lines)
+        self.assertIn('probe: synccheck gave no verdict; running numsim (4 of 4)', lines)
         self.assertRegex(lines[-1], '^probe finished: no verdict from synccheck;')
         self.assertFalse([line for line in lines if 'synccheck passed' in line])
         # A later step that fails gives the probe's result, as when the earlier one had passed.
@@ -129,11 +129,11 @@ class ErrorStopTests(Checks):
     def test_the_probes_next_step_is_about_the_step_its_reason_names(self):
         late = {'verdict': 'error', 'findings': [error('completion_source_not_quiescent', 'some new text')]}
         clean = {'verdict': 'clean', 'findings': []}
-        for racecheck, numsim, step, says in (
+        for synccheck, numsim, step, says in (
                 (clean, RuntimeError(DEADLOCK), 'numsim', None), (late, RuntimeError(DEADLOCK), 'numsim', None),
-                (late, {'ok': True}, 'racecheck', 'racecheck gives no verdict: '), (clean, {'ok': True}, 'synccheck',
-                                                                                    'synccheck gives no verdict: ')):
-            _, printed, lines = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': self.REPORT, 'racecheck': racecheck,
+                (late, {'ok': True}, 'synccheck', 'synccheck gives no verdict: '), (clean, {'ok': True}, 'racecheck',
+                                                                                    'racecheck gives no verdict: ')):
+            _, printed, lines = self.run_main('probe', {'dump': {'ok': True}, 'racecheck': self.REPORT, 'synccheck': synccheck,
                                                         'numsim': numsim}, sites={82088: [INIT]})
             with self.subTest(step=step, says=says), self.tool() as tool:
                 self.assertEqual(printed['reason'].split(':')[0], step)
@@ -165,8 +165,8 @@ class ErrorStopTests(Checks):
     def test_a_proven_defect_or_an_unfinished_finding_still_ends_the_probe(self):
         for kind, failure in (('data_race', 'checker_findings'), ('deadlock', 'checker_execution')):
             report = {'verdict': 'error', 'findings': [*self.REPORT['findings'], error(kind, 'x')]}
-            printed = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': report})[1]
-            self.assertEqual((printed['failure_kind'], list(printed['report']['steps'])), (failure, ['dump', 'synccheck']))
+            printed = self.run_main('probe', {'dump': {'ok': True}, 'racecheck': {'verdict': 'clean', 'findings': []}, 'synccheck': report})[1]
+            self.assertEqual((printed['failure_kind'], list(printed['report']['steps'])), (failure, ['dump', 'racecheck', 'synccheck']))
 
     def test_open_equal_writes_are_no_unfinished_analysis(self):
         from .test_cpu_gate import EQUAL_WRITES

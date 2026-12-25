@@ -1,4 +1,5 @@
 """The trusted CPU gate and the model's checker tool bound their output; verdicts are unchanged."""
+import ast
 import asyncio
 import contextlib
 import hashlib
@@ -7,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,6 +89,11 @@ class GateOrderTests(unittest.TestCase):
             return {**result, **((race if mode == 'racecheck' else sync) or {})}
         gate = load_gate(check)
         return gate.checks_and_diagnosis('kernel.py'), calls
+
+    def test_the_probe_of_the_model_runs_the_checks_in_the_same_order(self):
+        source = (Path(__file__).parents[2] / 'setup/tirx-b200/harness_check.py').read_text()
+        steps = ast.literal_eval(re.search(r'^PROBE_STEPS = (.+)$', source, re.M).group(1))
+        self.assertEqual([step for step in steps if step in ('racecheck', 'synccheck')], self.gate({})[1])
 
     def test_a_definite_racecheck_fault_skips_synccheck(self):
         for race in ({'status': 'failed', 'failure_kind': 'checker_findings', 'report': {'verdict': 'error'}},

@@ -2941,11 +2941,16 @@ def closing_outcome(result):
     return outcome(result) + (f'{" from" if outcome(result) == "no verdict" else " at"} {at}' if at else '')
 
 
+# The steps of a probe. racecheck comes before synccheck, as in the CPU gate (cpu_gate.checks_and_diagnosis): most
+# rejected kernels fail it, and a probe that ran synccheck first lost 10 minutes on a race that the gate found in 12 s.
+PROBE_STEPS = ('dump', 'racecheck', 'synccheck', 'numsim')
+
+
 def check(path, mode, entry=None):
     """entry: a test kernel to check instead of the task's (main's --entry); the CPU gate never passes it."""
     if mode == 'probe':
         steps = {}
-        names = ('dump', 'synccheck', 'racecheck', *(() if entry else ('numsim',)))
+        names = PROBE_STEPS[:-1] if entry else PROBE_STEPS
         for name in names:
             if PROGRESS:
                 PROGRESS.step(name, names, steps)

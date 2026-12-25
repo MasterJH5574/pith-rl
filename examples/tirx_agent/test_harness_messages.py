@@ -382,7 +382,7 @@ class MessageTests(HarnessTool):
                         self.assertEqual(next(iter(result)), 'not_the_submission')
                         self.assertIn('not a check of the submission', result['not_the_submission'])
                     if mode == 'probe':
-                        self.assertEqual(list(printed['report']['steps']), ['dump', 'synccheck', 'racecheck'])
+                        self.assertEqual(list(printed['report']['steps']), ['dump', 'racecheck', 'synccheck'])
                         self.assertIn('no numerical check', printed['report']['scope'])
         self.assertNotIn('not_the_submission', self.main(GOOD, 'dump')[1])
 
