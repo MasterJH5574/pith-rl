@@ -2174,6 +2174,12 @@ def write_site(write):
             operations[0]['global_warp_id'] == operations[1]['global_warp_id'])
 
 
+def without_note(report):
+    """The report without racecheck's `note`, which says that its verdict leaves its same-value writes open: for a verdict
+    that covers them (settle)."""
+    return {key: value for key, value in report.items() if key != 'note'}
+
+
 def without_verdict(report, writes, first, why):
     """The report as incomplete, with these same-value writes: races unless their values are always equal, which is open."""
     races = [{'status': 'incomplete', 'kind': 'data_race', 'message': f"{write['message']} on zeros", 'details': {
@@ -2300,7 +2306,7 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         if second is None or not any(proven_defect(f) for f in second.get('findings') or []):
             return {**report, 'inputs': checked(run) + SECOND_RUN[why].format(data=data, names=names)}
         given = GIVEN.format(values=run[1]) if run[1] else ''
-        return {**second, 'inputs': DATA_RUN.format(data=data, names=names, given=given, rest=zeroed)
+        return {**without_note(second), 'inputs': DATA_RUN.format(data=data, names=names, given=given, rest=zeroed)
                 + ZEROS_STOPPED.format(names=names)}
     if writes and not values:
         return without_verdict(report, writes, checked(run), NO_TELLING_DATA)
@@ -2327,7 +2333,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     said = said(settled)
     # A second run that stopped shows neither that the writes of the first are always equal nor that they differ: no verdict.
     if not passes(second):
-        return {**second, 'inputs': said}
+        found = any(proven_defect(finding) for finding in second.get('findings') or [])
+        return {**(without_note(second) if found else second), 'inputs': said}
     if rest:  # an input left at zeros says nothing of its values
         left = writes
     elif independent:  # it ran the same accesses; a reduced launch's report has no ids to compare
@@ -2342,8 +2349,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
         native = {key: value for key, value in (report.get('native') or {}).items() if key != 'same_value_writes'}
         if 'same_value_writes' in (second.get('native') or {}):
             native['same_value_writes'] = second['native']['same_value_writes']
-        return {**report, 'native': native, 'inputs': said}
-    return {**second, 'inputs': said}
+        return {**without_note(report), 'native': native, 'inputs': said}
+    return {**without_note(second), 'inputs': said}
 
 
 def with_checked_inputs(result, exc):
