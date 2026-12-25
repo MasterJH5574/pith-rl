@@ -309,15 +309,25 @@ def registry_case(entry):
     return Case(name, buffers, {names[buffer]: array for buffer, array in state.items()}, assess)
 
 
+# A last short input of synccheck, for a task whose CHECK_INPUTS end long before its buffers do (harness_check.at_buffer_end).
+# On 384 of 4,096 tokens a row read past the last token's is still inside its buffer: three GDN prefill kernels read past K
+# or Q and passed. The last 24 tokens are the last partial chunk of the third sequence (1,048 tokens) for a chunk of any
+# power of two up to 1,024; its start equals CU's modulo 128 and the other two sequences are empty. Kept here and not in the
+# oracles, whose digests the calibrations and the start kernels' records name.
+# Not seen: an access past the end that needs a whole chunk before the last one.
+END_INPUTS = {task: {'CU_SEQLENS': (4072, 4072, 4072, 4096)} for task in ('gdn_prefill', 'kda_prefill')}
+
+
 def control_inputs(entry, dtypes, short=False):
     """[(position, buffer, array)] of a registry task's control inputs, every input of one of these dtypes, as its
     public case holds them: what synccheck and racecheck run a kernel on, beside zeros in every other buffer.
-    short: the smaller values its oracle sets for those checks (CHECK_INPUTS) instead, [] for a task without."""
+    short: the smaller values its oracle sets for those checks (CHECK_INPUTS) instead, or with 'end' those of END_INPUTS; []
+    for a task without."""
     oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
     control = [(i, name, dtype) for i, (name, _, dtype, role) in enumerate(oracle.BUFFERS)
                if role != 'output' and dtype in dtypes]
     if short:
-        inputs = getattr(oracle, 'CHECK_INPUTS', None)
+        inputs = END_INPUTS.get(entry.get('entry')) if short == 'end' else getattr(oracle, 'CHECK_INPUTS', None)
         if inputs is None:
             return []
     elif control:

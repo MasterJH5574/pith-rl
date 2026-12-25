@@ -766,7 +766,7 @@ def unfinished_reason(report, messages, message=None):
     stopped = report.get('cpu_checks_stopped') or {'unfinished': [
         name for name, check in (report.get('cpu_checks') or {}).items()
         if isinstance(check, dict) and check.get('failure_kind') in ('checker_execution', 'checker_unsupported')
-        and not feedback.equal_writes(check)]}
+        and not feedback.open_findings(check)]}
     if stopped['unfinished'] and message == UNGRADED['checker_execution']:
         message = ''  # which one says it
     return (message + ''.join(text.format(names=' and '.join(stopped[key])) for key, text in (
@@ -774,9 +774,9 @@ def unfinished_reason(report, messages, message=None):
 
 
 def _no_verdict_stop(checks, source, messages, engine=True):
-    """feedback.no_verdict_stop; after open equal writes, also which other check did not finish."""
+    """feedback.no_verdict_stop; after open_findings, also which other check did not finish."""
     stop = feedback.no_verdict_stop(checks, source, engine)
-    writes = {tool: check for tool, check in (checks or {}).items() if feedback.equal_writes(check)}
+    writes = {tool: check for tool, check in (checks or {}).items() if feedback.open_findings(check)}
     if writes and stop == feedback.no_verdict_stop(writes, source):
         stop = f"{stop} {unfinished_reason({'cpu_checks': checks}, messages, '')}".strip()
     return stop
@@ -846,8 +846,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             kill = report.get('cpu_limit_kill') or {}
             if kind == 'cpu_check_execution' and kill.get('limit_seconds'):
                 shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
-            # A check that ran to its end and left unordered equal writes open analyzed every operation.
-            writes = feedback.equal_writes(check) if kind == 'checker_unsupported' else []
+            # A check that only left something open (open_findings) analyzed every operation.
+            writes = feedback.open_findings(check) if kind == 'checker_unsupported' else []
             unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
                            and not writes else None)
             if writes:

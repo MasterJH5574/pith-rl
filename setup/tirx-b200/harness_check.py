@@ -2070,18 +2070,26 @@ def control_input_runs(func, spec, zeros):
     task = registry_task() if any(str(param.dtype) in CONTROL_DTYPES for param in func.params) else None
     if task is None:
         return [(zeros, None)]
+    runs = [task_inputs(task, func, spec, zeros, short) for short in (True, False)]
+    return [run for run in runs if run] or [(zeros, None)]
+
+
+def task_inputs(task, func, spec, zeros, short):
+    """(inputs, their values) of one of a task's control inputs (public_case.control_inputs), None without any."""
     from public_case import control_inputs
-    runs = []
-    for short in (True, False):
-        inputs, given = dict(zeros), []
-        for position, buffer, array in control_inputs(task, CONTROL_DTYPES, short):
-            for name in takers(func, spec, zeros, position, buffer, array):
-                inputs[name] = array.reshape(zeros[name].shape).copy()
-                given.append(f'{name} = {array.tolist()}' if short else name)
-        if given:
-            values = ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
-            runs.append((inputs, values))
-    return runs or [(zeros, None)]
+    inputs, given = dict(zeros), []
+    for position, buffer, array in control_inputs(task, CONTROL_DTYPES, short):
+        for name in takers(func, spec, zeros, position, buffer, array):
+            inputs[name] = array.reshape(zeros[name].shape).copy()
+            given.append(f'{name} = {array.tolist()}' if short else name)
+    if not given:
+        return None
+    return inputs, ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
+
+
+def finished_without_error(report):
+    return report.get('verdict') in ('clean', 'review') and not any(
+        finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings') or [])
 
 
 def checked_on(runs, check, accepted=False):
@@ -2097,8 +2105,7 @@ def checked_on(runs, check, accepted=False):
             report = check(run[0])
         except Exception:
             continue
-        if report.get('verdict') in ('clean', 'review') and not any(
-                finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings', [])):
+        if finished_without_error(report):
             return report, run
         if accepted and any(proven_defect(f) for f in report.get('findings', [])):
             return report, run
@@ -2221,6 +2228,8 @@ def _forked(run, seconds):
             try:
                 import ctypes
                 ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+                with contextlib.suppress(OSError):  # at the memory limit the kernel ends this process, not the check
+                    Path('/proc/self/oom_score_adj').write_text('1000')
                 if os.getppid() == parent:
                     answer.write(json.dumps(run(), default=str).encode())
                     answer.flush()
@@ -2243,7 +2252,7 @@ def _forked(run, seconds):
         return json.loads(answer.read()), None
 
 
-def settle(mode, func, spec, normalized, zeros, normalization):
+def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
     """The report of synccheck or racecheck on a kernel, with the inputs it speaks for in `inputs`.
 
     The checks run a kernel on zeros and the task's integer inputs (control_input_runs). That settles a kernel in
@@ -2261,7 +2270,10 @@ def settle(mode, func, spec, normalized, zeros, normalization):
 
     The second run proves a same-value write only if it passes, holds data in every input, and made the same pair of
     writes, as it does when no data steers the kernel. A write that is not proven, or that no data could tell, leaves the
-    kernel without a verdict: it is a race by the rules only if the values can differ, which nothing shows then."""
+    kernel without a verdict: it is a race by the rules only if the values can differ, which nothing shows then.
+
+    reached: a list that takes, for each set of runs, whether the one that settled it was the last, with the public case's
+    values (at_buffer_end)."""
     import tirx_harness
 
     def full(inputs):  # on copies: the simulator writes into the arrays it is given
@@ -2283,6 +2295,8 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     given = [name for name in zeros if runs[-1][0][name] is not zeros[name]]
     independent, _ = data_independent(normalized, given)
     report, run = checked_on(runs, first)
+    reached = [] if reached is None else reached
+    reached.append(run is runs[-1])
     writes = unproven_writes(mode, report)
     stopped = stopped_on_unproven(report)
     if independent and not (writes and (passes(report) or stopped)):
@@ -2325,6 +2339,7 @@ def settle(mode, func, spec, normalized, zeros, normalization):
     except Exception as exc:  # from the last run: checked_on goes on after any other
         exc.checked_inputs = said(runs[-1])
         raise
+    reached.append(settled is runs[-1])
     if writes and settled is not run:  # the second run left the short values, where the writes were
         report, run = first(settled[0]), settled
         writes = unproven_writes(mode, report)
@@ -2351,6 +2366,111 @@ def settle(mode, func, spec, normalized, zeros, normalization):
             native['same_value_writes'] = second['native']['same_value_writes']
         return {**without_note(report), 'native': native, 'inputs': said}
     return {**without_note(second), 'inputs': said}
+
+
+# The checks at the buffers' end come after a verdict that would stand without them. That verdict is lost only to an error seen
+# there, never to a run there that is late, fails or finds nothing, so that run is in a process of its own and ends END_RUN_LEFT
+# seconds before the limit of the CPU gate. The check that decides about an error may use the first gate run up: a gate
+# that reaches its limit is run again with GATE_LONG_LIMIT (task_registry.ESCALATION_SECONDS). There it ends before the limit
+# too, and its margin END_RUN_LEFT_LONG also holds the compile that follows a check without a verdict.
+# In a command, whose limit is not the gate's, each run takes at most half of the time left, which the later steps of a probe need too.
+GATE_LONG_LIMIT = 1800
+END_RUN_LEFT, END_RUN_LEFT_LONG = 60, 120
+END_RUN_LAST = 540  # where nobody told a limit: seconds after this process began
+
+
+def gate_limit():
+    """(the limit of this CPU gate run in seconds, when it ends), as enroot_worker.gate_limit tells it; None elsewhere. Read
+    before a kernel's file runs."""
+    try:
+        limit, end = os.environ.get('TIRX_GATE_LIMIT', '').split()
+        return float(limit), float(end)
+    except ValueError:
+        return None
+
+
+GATE_LIMIT = gate_limit()
+END_CLEAN = ' With {values} the check found no defect either.'
+END_SETTLED = (' With {values}, a sequence that ends where the buffers end, it stopped: {message}. That proves no defect, because a '
+               'kernel need not accept these values; a check with {own}, which decides, found none.')
+END_UNSETTLED = (' With {values}, a sequence that ends where the buffers end, it stopped: {message}. That proves no defect, because a '
+                 'kernel need not accept these values; {why}.')
+END_NO_VERDICT = ' With {values} it stopped on an error (see next_step), and {why}. So this check has no verdict.'
+END_NOT_RUN = {'late': ' A check with {values} was stopped at its time limit.', 'failed': ' A check with {values} ended without a result.',
+               'no time': ' There was no time left for a check with {values}.'}
+
+
+def end_run_seconds(decides=False):
+    """The time that a check at the buffers' end, or the one that decides about its error, may still take."""
+    if GATE_LIMIT:
+        limit, end = GATE_LIMIT
+        if limit >= GATE_LONG_LIMIT:
+            return end - time.time() - END_RUN_LEFT_LONG
+        return float('inf') if decides else end - time.time() - END_RUN_LEFT
+    halves = [left / 2 for _, left in timeouts()]
+    try:
+        halves.append((float(os.environ.get('TIRX_COMMAND_LIMIT', '').split()[1]) - time.time()) / 2)
+    except (ValueError, IndexError):  # an older worker
+        pass
+    return min(halves, default=END_RUN_LAST - (time.monotonic() - BEGAN))
+
+
+def at_buffer_end(mode, func, spec, normalized, zeros, report, reached):
+    """settle's report, or the error that the kernel makes where its buffers end (public_case.END_INPUTS).
+
+    Only for synccheck, and only for a submission that passed on its task's short inputs: they end long before the buffers,
+    so an access past a buffer's end was not seen. reached: whether a run that settled it had the public case's values, which
+    reach the end themselves. A test kernel (--entry) is left out: its buffers may be smaller than the task's.
+    A kernel need not accept these inputs either, so an error on them proves nothing, and the kernel is checked on the public
+    case's values: an error there is the report, and a check there that ends without one keeps settle's. When that check does
+    not finish, the error is undecided and the kernel gets no verdict (undecided_end). The data are zeros in both runs, also
+    for a kernel that data can steer."""
+    if mode != 'synccheck' or not spec['parameters'] or reached or not finished_without_error(report) or diagnostic(
+            {'tool': mode, 'report': report})['failure_kind']:
+        return report
+    task = registry_task() if any(str(param.dtype) in CONTROL_DTYPES for param in func.params) else None
+    end = task and task_inputs(task, func, spec, zeros, 'end')
+    if not end:
+        return report
+    import tirx_harness
+
+    def on(inputs, decides=False):
+        return in_time(lambda: getattr(tirx_harness, mode)(normalized, {n: a.copy() for n, a in inputs.items()}).to_dict(),
+                       end_run_seconds(decides))
+
+    def said(text, **values):
+        return {**report, 'inputs': report.get('inputs', '') + text.format(values=end[1], **values)}
+    last, why = on(end[0])
+    if last is None:
+        return said(END_NOT_RUN[why])
+    if finished_without_error(last):
+        return said(END_CLEAN)
+    own = task_inputs(task, func, spec, zeros, False)
+    # Only an error is worth the gate's longer run: without one, a check that does not finish leaves the pass.
+    decides, why = on(own[0], decides=last.get('verdict') == 'error')
+    if decides and (decides.get('verdict') == 'error' or any(proven_defect(f) for f in decides.get('findings') or [])):
+        return {**decides, 'inputs': INPUTS_CHECKED.format(values=own[1])}  # no verdict when nothing there is a proven defect
+    message = next((str(f['message']) for f in last.get('findings') or [] if f.get('message')), 'without a finding').rstrip('.')[:300]
+    if decides and finished_without_error(decides):
+        return said(END_SETTLED, message=message, own=own[1])
+    open_ = check_record.END_WHY[why].format(own=own[1])
+    if last.get('verdict') != 'error':  # as at an operation the checker cannot model: it says nothing of the kernel
+        return said(END_UNSETTLED, message=message, why=open_)
+    return undecided_end(mode, said(END_NO_VERDICT, why=open_), last, {'values': end[1], 'own': own[1], 'why': why})
+
+
+def undecided_end(mode, report, last, end_run):
+    """The report as incomplete, with the findings of the run at the buffers' end, whose error nothing decided. The first has
+    end_run: the values of that run, those of the one that decides and why that has no result (check_record.END_WHY)."""
+    findings = [f for f in last.get('findings') or [] if isinstance(f, dict)] or [
+        {'kind': 'checker_error', 'message': 'an error without a finding'}]
+    findings = [{**f, 'status': 'incomplete'} for f in findings]
+    findings[0]['end_run'] = end_run
+    counts, total = {}, len(findings) + len(report.get('findings') or [])
+    if isinstance(report.get('findings_total'), int):
+        counts['findings_total'] = total = report['findings_total'] + len(findings)
+    return {**report, 'verdict': 'incomplete', 'findings': [*findings, *(report.get('findings') or [])], **counts,
+            'summary': f'{mode} INCOMPLETE ({total} findings, native execution)'}
 
 
 def with_checked_inputs(result, exc):
@@ -2451,7 +2571,9 @@ def check_registry_task(path, mode, spec):
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report = settle(mode, func, spec, normalized, inputs, normalization)
+            reached = []
+            report = settle(mode, func, spec, normalized, inputs, normalization, reached)
+            report = at_buffer_end(mode, func, spec, normalized, inputs, report, any(reached))
             report['analysis_normalization'] = normalization
             note_tensor_maps(report, func, path, source)
         elif mode == 'numsim':
