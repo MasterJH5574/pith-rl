@@ -139,6 +139,19 @@ class SameValueWriteTests(unittest.TestCase):
                 self.assertEqual((result['status'], result['report']['verdict']), ('passed', verdict), result)
                 self.assert_refused(self.check(source(**{**same, 'SOURCE': 'X.ptr_to([0, tid])'})), 'store different values')
 
+    def test_a_kernel_that_data_steers_is_reduced_on_zeros_unless_it_has_such_writes(self):
+        # Its writes are compared with the second run's by ids, which a reduced launch does not have.
+        params = ', '.join(f'{name}: txl.Tensor((4, 32), "float32")' for name in ('X', 'OUT', 'TAIL'))
+        steered = ('with txl.if_(word > txl.float32(0)), txl.then_():\n'
+                   '        txl.ptx.st.global_.f32(TAIL.ptr_to([cta, tid]), word)')
+        for column, ctas in (('tid', 1), ('0', None)):
+            with self.subTest(column):
+                result = self.check(source(PARAMS=params, GRID='4', SOURCE='X.ptr_to([0, 0])', LAST=steered,
+                                           TARGET=f'OUT.ptr_to([cta, {column}])'))
+                self.assertEqual((result['status'], result['report']['verdict']), ('passed', 'clean'), result)
+                self.assertIn('Checked with random values in ', result['report']['inputs'])
+                self.assertEqual(result['report']['analysis_normalization'].get('checked_ctas'), ctas)
+
     def test_a_literal_needs_no_second_run(self):
         with mock.patch.object(harness_check, 'data_inputs', side_effect=AssertionError):
             result = self.check(source(VALUE='txl.float32(0)'))
