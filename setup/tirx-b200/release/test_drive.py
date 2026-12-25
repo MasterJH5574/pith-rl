@@ -78,6 +78,13 @@ class Drive(unittest.TestCase):
         self.rows({'name': 'real'}, {'name': 'beside'}, {'name': 'last', 'tier': 2}); (self.root / 'act').write_text('[[ $1 != real ]] || { echo "1-$SLURM_STEP_ID cut" >> $W; exit 1; }; sleep 2\n')
         code, log = self.drive(); assert code == 1 and 'FAILED 1 real' in log and 'start  last' not in log and self.there() == ['beside', 'later'], log
 
+    def test_the_drivers_log_says_why_a_check_failed(self):
+        self.rows({'name': 'bad'}, {'name': 'crash'})
+        (self.root / 'act').write_text("""tail='FAILED: short\\n== x exit 1 after 1 s\\ndeleted /tmp/x\\nsrun: error: task 0: Exited with exit code 1\\n'
+echo "1-$SLURM_STEP_ID cut" >> $W; [[ $1 == bad ]] && printf "FAILED synccheck: exit 1\\nNumSimBuildError: cache root\\n$tail" || printf "Traceback\\nOSError: [Errno 28] No space left\\nmore\\n${tail#*short??}"; exit 1\n""")
+        code, log = self.drive(); assert code == 1, log
+        assert 'FAILED synccheck: exit 1 / NumSimBuildError: cache root (all of it: ' in log and 's OSError: [Errno 28] No space left (all of it: ' in log, log
+
     def test_a_deadline_ends_what_runs_and_keeps_what_was_done(self):
         self.rows({'name': 'quick'}, {'name': 'long', 'resumes': True, 'minutes': 60}, {'name': 'no-time', 'minutes': 90}); (self.root / 'act').write_text('[[ $1 == quick ]] || sleep 300\n')
         until = datetime.now(timezone.utc) + timedelta(minutes=11); until += timedelta(minutes=until.second > 45)

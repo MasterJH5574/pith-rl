@@ -50,9 +50,10 @@ async def main():
             p = await asyncio.create_subprocess_exec(sys.executable, '-m', 'unittest', '-v', name, cwd=folder, env=ENV, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             text = (await p.communicate())[0].decode(errors='replace'); (OUT / f"{label.replace('/', '-')}.{n}.txt").write_text(text)
             failed = [l[:170] for l in text.splitlines() if l.startswith(('ERROR: ', 'FAIL: '))]
+            raised = sorted({l[:300] for l in text.splitlines() if re.match(r'[\w.]*(Error|Exception)\b', l)})
             print(label, 'try', n, 'exit', p.returncode, *failed[:4], flush=True)
             if p.returncode == 0: break
-        if p.returncode: bad.append(f"{label}: {failed[:3] or text[-300:]}")
+        if p.returncode: bad.append(f"{label}: {len(failed)} tests: {'; '.join(raised[:3]) or text[-300:]} | {failed[:3]}")
         elif n == 2: again.append(label)
         count[0] += int((re.search(r'^Ran (\d+)', text, re.M) or [0, 0])[1])
         for test, where, why in re.findall(r'^(\w+) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. skipped (.*)$', text, re.M):

@@ -5,7 +5,7 @@ tier come first, and a failure there ends the run before the longer ones start, 
 --until (UTC): no check starts that is not expected to end in time, but for those that go on where they stopped; what still runs then is ended, and the results are copied. Removing FOLDER/go does the same at once: a full disk refuses a new file, but not that.
 A stopped run is started again with the same command: what has passed stays. A check that failed is not repeated by itself: --retry NAME runs it once more, and the verdict says so.
 Judge checks run only with --phase judge. The shared disk may refuse writes: the log is kept here too, and results stay on their node until collect.py has copied them."""
-import argparse, json, os, re, shlex, signal, subprocess, sys, tempfile, time, traceback
+import argparse, itertools, json, os, re, shlex, signal, subprocess, sys, tempfile, time, traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -70,6 +70,15 @@ def order(r):
 def log_of(r): return re.sub('[^A-Za-z0-9_.-]', '_', r['name']) + '.log'
 
 
+def cause(text):
+    """Why a check failed, from its log: what runtime.finish said last, else the last line that names an error, else the last lines but part.sh's and srun's own."""
+    lines = [l for l in text.splitlines() if l.strip()]; own = re.compile(r'== |deleted |LEFT |srun: |FAILED: ')
+    said = max((n for n, l in enumerate(lines) if l.startswith('FAILED ')), default=None)
+    if said is not None: return ' / '.join([lines[said], *itertools.takewhile(lambda l: not own.match(l), lines[said + 1:])][:12])
+    lines = [l for l in lines if not re.match(r'== |deleted |srun: ', l)]
+    return next((l for l in reversed(lines) if re.search(r'\b\w*(Error|Exception|error|Killed|killed)\b', l)), ' / '.join(lines[-3:]))
+
+
 def finish_steps(steps):
     """[(node, srun, log)]. part.sh ends its sandboxes at SIGTERM. srun does not pass that on, it kills: so scancel sends it to exactly this step, whose number part.sh
     writes first. A step without a number yet, or still there after END seconds, is ended by force; layer.sh ends what those leave."""
@@ -116,8 +125,7 @@ def run(nodes, running):
             r, node, step, began = item
             if step.poll() is None: continue
             running.remove(item); node.cpus += need(r)[0]; node.gb += need(r)[1]; ok = step.returncode in (0, 5)
-            last = (here / log_of(r)).read_text(errors='replace').splitlines()[-3:]
-            say('ok    ' if step.returncode == 0 else 'waived' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else ' / '.join(last)[:700])
+            say('ok    ' if step.returncode == 0 else 'waived' if ok else f'FAILED {step.returncode}', r['name'], f'{time.time() - began:.0f} s', '' if ok else f"{cause((here / log_of(r)).read_text(errors='replace'))[:1200]} (all of it: {os.uname().nodename}:{here / log_of(r)})")
             if not ok:
                 failed.append(r['name'])
                 halt = halt or not a.keep_going  # what runs may end, nothing new starts
