@@ -28,8 +28,9 @@ SLOW_MEDIAN = {'gqa_varlen_prefill', 'gemm_mlp', 'gqa_prefill_d256', 'gqa_window
 WITH_BEST = {'gqa_prefill_d256', 'gqa_window_attention', 'gdn_verify'}
 # Tasks with one start too, less far from the reference (LOW_PRECISION's are over 5x): the least start / reference time.
 ONE_START = {'top_k_top_p': ('top_k_top_p__start_slow_22103e2e', 2.5),
-             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5),
-             'gdn_prefill': ('gdn_prefill__start_slow_f7006360', 1.15)}
+             'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5)}
+# Tasks whose starts are successive versions of one design, slowest first: each is at least 1.2x faster than the one before.
+SUCCESSIVE = {'gdn_prefill': ['gdn_prefill__start_slow_f7006360', 'gdn_prefill__start_median_72030209']}
 # The exact model-facing prompt of one variant at the v12q long-context budget.
 FP8_MEDIAN_PROMPT = """\
 Implement a dense FP8 GEMM with blockwise scales (DeepGEMM style) on B200 (sm_100a),
@@ -57,7 +58,7 @@ Budget: 180 turns, 131072 context tokens.
 
 class VariantRegistrationTests(unittest.TestCase):
     def test_probe_set_is_three_rungs_of_four_tasks_and_one_control(self):
-        others = {*SLOW_MEDIAN, *ONE_START}
+        others = {*SLOW_MEDIAN, *ONE_START, *SUCCESSIVE}
         variants = {k: v for k, v in start_kernel.variants().items() if v.task not in others}
         self.assertEqual(len(variants), 13)
         self.assertEqual({v.task for v in variants.values()}, PROBE)
@@ -72,6 +73,14 @@ class VariantRegistrationTests(unittest.TestCase):
                 self.assertEqual(set(latency), {'slow', 'median'} | ({'best'} if task in WITH_BEST else set()))
                 self.assertGreater(latency['slow'], 1.5 * latency['median'])
                 self.assertGreater(latency['median'], latency.get('best', 0))
+
+    def test_successive_starts_get_faster(self):
+        for task, ids in SUCCESSIVE.items():
+            starts = [v for v in start_kernel.variants().values() if v.task == task]
+            self.assertEqual({v.id for v in starts}, set(ids))
+            times = [start_kernel.variants()[i].latency_ms for i in ids]
+            for slower, faster in zip(times, times[1:]):
+                self.assertGreater(slower, 1.2 * faster)
 
     def test_low_precision_tasks_have_a_slow_start_from_a_rollout(self):
         variants = start_kernel.variants()
