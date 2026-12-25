@@ -14,14 +14,15 @@ class UngradedEpisode(RuntimeError):
 
 def failure_cause(candidate, stage=None):
     """The record of one candidate that left its episode ungraded: its kind, stage, exit code and
-    the tail of its own error message."""
+    the tail of its own error message; gpu_passed when the CPU checks did not finish and the kernel passed the GPU tests."""
     report = candidate['report']
     errors = ([report.get('error')] + [item.get('error') for item in (report.get('cpu_checks') or {}).values()
                                        if isinstance(item, dict)] + [report.get('checker_error')])
     return {'candidate_id': candidate.get('id'), 'sha256': candidate.get('sha256') or report.get('sha256'),
             'failure_kind': report.get('failure_kind'), 'stage': stage or report.get('stage'),
             'exit_code': report.get('exit_code'),
-            'error': next((str(error)[-500:] for error in errors if error), None)}
+            'error': next((str(error)[-500:] for error in errors if error), None),
+            **({'gpu_passed': True} if report.get('gpu_unchecked_pass') else {})}
 
 # A group trains when at most this many of its twenty siblings are excluded, and normalizes over
 # the graded ones. With more, the whole group is withheld: every sibling leaves the loss

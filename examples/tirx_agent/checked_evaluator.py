@@ -453,7 +453,7 @@ class CheckedEvaluator:
                       **({'cpu_gate_escalated': escalation} if escalation else {}),
                       **self._gate_time(result), **_stopped_checks(result),
                       'error': f'CPU safety analysis exceeded its {ESCALATION_SECONDS} s limit '
-                               'on these exact bytes; GPU numerical evaluation was not run.'}
+                               'on these exact bytes.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
@@ -468,8 +468,7 @@ class CheckedEvaluator:
                       'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': result.returncode, 'sha256': source_hash, 'memory_limit': CPU_GATE_MEMORY,
                       **_memory(result), **_oom_kills(result), **self._gate_time(result), **_stopped_checks(result),
-                      'error': 'CPU safety analysis ran out of its memory on these exact bytes; '
-                               'GPU numerical evaluation was not run.'}
+                      'error': 'CPU safety analysis ran out of its memory on these exact bytes.'}
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
         if first := _checker_crash(result):
@@ -499,7 +498,7 @@ class CheckedEvaluator:
                           **_stopped_checks(result, repeat=True),
                           **({'oom_kills': kills} if kills != [None, None] else {}),
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
-                                   f'({first}, then {second}); GPU numerical evaluation was not run.'}
+                                   f'({first}, then {second}).'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode in SANDBOX_START_EXITS:
@@ -615,8 +614,7 @@ class CheckedEvaluator:
                   **({'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds}
                      if outcome == 'timed_out' else {}),
                   **self._gate_time(result), **_stopped_checks(result, repeat=started),
-                  'error': f'CPU safety analysis crashed on these exact bytes and its repeat {then}; '
-                           'GPU numerical evaluation was not run.'}
+                  'error': f'CPU safety analysis crashed on these exact bytes and its repeat {then}.'}
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 

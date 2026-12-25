@@ -904,6 +904,7 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
         from .core import tool_result
         from .deferred_remeasure import deferrable
         from .performance_reward import failure_credit
+        from .training import failure_cause
         self.assertEqual(CPU_UNFINISHED, {'cpu_check_budget_exceeded', 'cpu_check_memory_exceeded',
                                           'cpu_check_execution', 'cpu_check_crashed', 'cpu_check_output_exceeded',
                                           'checker_execution', 'checker_unsupported'})
@@ -916,6 +917,8 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((calls, report['correct'], report['failure_kind'], failure_credit(report)),
                                  (1, False, kind, None))
                 self.assertEqual(report['gpu_unchecked_pass']['latency_ms'], 1.0)
+                self.assertIs(failure_cause({'id': 3, 'report': report})['gpu_passed'], True)
+                self.assertNotIn('gpu_passed', failure_cause({'id': 3, 'report': self.cpu(kind)}))
                 self.assertFalse(deferrable(report))
                 shown = tool_result(report, 3, None, next_steps='v2', cpu_time=True)
                 self.assertRegex(shown.pop('message'), '^The kernel passed the GPU tests, but the CPU checks reached no '
