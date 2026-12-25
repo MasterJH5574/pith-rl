@@ -312,6 +312,14 @@
       "latency_ms": 0.08944,
       "latency_source": "v12r-g10c12-lc128 5498018.800 group-0-episode-17: the one judge run of 4a753e66, the same kernel with its comments",
       "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
+    },
+    "gdn_prefill__start_best_fe931422": {
+      "task": "gdn_prefill",
+      "rung": "best",
+      "sha256": "fe93142252c5d343055c1c819f5599c63bd554081a9ee893a917286c5582a8cf",
+      "latency_ms": 1.862753,
+      "latency_source": "5498018.3878: median of 3 judge requests of this file, from v12u-g11c12s-lc128 5501454.841 group-0-episode-1, timer tirx-harness-0.1.3-time-fn-copies-v2",
+      "latency_timer": "tirx-harness-0.1.3-time-fn-copies-v2"
     }
   }
 }
