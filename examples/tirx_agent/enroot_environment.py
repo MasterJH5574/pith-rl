@@ -70,7 +70,7 @@ def step_minutes(seconds):
 class EnrootEnvironment:
     def __init__(self, image, *, task, runtime, log_dir=None, memory='16g',
                  workspace_size='4g', command_timeout=600, shape=None, step_seconds=None,
-                 start_kernel=None):
+                 start_kernel=None, check_reuse=False):
         if not runtime.get('validated') or not runtime.get('runtime_id'):
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
         if task not in runtime['tasks']:
@@ -84,6 +84,7 @@ class EnrootEnvironment:
         if shape is not None and not runtime.get('shape_files', {}).get(task, {}).get(shape):
             raise SandboxInfrastructureError(f'The Enroot task runtime does not pin the files of shape {shape} of '
                                              f'task {task}; re-validate and re-promote it')
+        self.check_reuse = check_reuse  # an episode's tool sandbox only (harness_check.CHECK_REUSE)
         self.start_kernel = start_kernel  # the start kernel's sha256 in a start-kernel episode's tool sandbox
         prepared = runtime['tasks'][task]
         if prepared['source_image'] != image:
@@ -147,6 +148,8 @@ class EnrootEnvironment:
             cmd += ['--shape', self.shape]
         if self.start_kernel:
             cmd += ['--start-kernel', self.start_kernel]
+        if self.check_reuse:
+            cmd.append('--check-reuse')
         # The worker seeds every workspace with the image's prebuilt NumSim cache; a validation
         # runtime may set numsim_prebuilt: false to compare against cold builds.
         if self.runtime.get('numsim_prebuilt', True) is False:

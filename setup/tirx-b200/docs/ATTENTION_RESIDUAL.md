@@ -1,18 +1,19 @@
 # B200 attention-residual mixing
 
-Write `/workspace/kernel.py` exporting `attention_residual(PREFIX, DELTA, BLOCKS,
-NORM_W, QK_W, OUT_W, OUT)` as a TIRx-lite Kernel, written directly or returned by a
-factory function. PREFIX and DELTA are contiguous BF16 [1024,7168] (token, channel),
-the running residual and its increment; BLOCKS is BF16 [1024,8,7168], the outputs of
-8 earlier blocks for each token; NORM_W, QK_W and OUT_W are BF16 [7168]. OUT is
-contiguous BF16 [2,1024,7168]: OUT[0] is the new residual, PREFIX + DELTA rounded to
-BF16. OUT[1] is the mix of nine candidates, the 8 blocks and that rounded residual:
-each scores the sum of candidate x NORM_W x QK_W over its root mean square, the
-softmax of the nine scores weights them, and the weighted sum is divided by its own
-root mean square and multiplied by OUT_W. Both root mean squares have an epsilon of
-1e-5 under the root. Your task prompt states the exact semantics and the accepted
-error. Preserve inputs and write every output element. No instruction family or
-originality is required. There is no starter or designated example.
+Write `/workspace/kernel.py` exporting
+`attention_residual(PREFIX, DELTA, BLOCKS, NORM_W, QK_W, OUT_W, OUT)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. PREFIX and DELTA are
+contiguous BF16 [1024,7168] (token, channel), the running residual and its
+increment; BLOCKS is BF16 [1024,8,7168], the outputs of 8 earlier blocks for each
+token; NORM_W, QK_W and OUT_W are BF16 [7168]. OUT is contiguous BF16 [2,1024,7168]:
+OUT[0] is the new residual, PREFIX + DELTA rounded to BF16. OUT[1] is the mix of
+nine candidates, the 8 blocks and that rounded residual: each scores the sum of
+candidate x NORM_W x QK_W over its root mean square, the softmax of the nine scores
+weights them, and the weighted sum is divided by its own root mean square and
+multiplied by OUT_W. Both root mean squares have an epsilon of 1e-5 under the root.
+Your task prompt states the exact semantics and the accepted error. Preserve inputs
+and write every output element. No instruction family or originality is required.
+There is no starter or designated example.
 
 ## Knowledge base
 

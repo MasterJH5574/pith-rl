@@ -335,6 +335,10 @@ def start_copy(sha256, workspace, specs, root=SPEC_ROOT):
     return f'{Path(specs) / name} {START_COPY} none bind,ro,nosuid,nodev 0 -1\n'
 
 
+# The read-only file with which harness_check.py answers a finished check of the same bytes from its result ("check_reuse").
+CHECK_REUSE = '/opt/check_reuse'
+
+
 def start_guide(files, guide):
     """The verified sandbox files with the task guide worded for a start-kernel episode; raises unless
     the guide has the from-scratch sentence exactly once."""
@@ -1330,6 +1334,8 @@ def main():
     parser.add_argument('--shape', help="a non-default shape of the registry task (select_shape)")
     parser.add_argument('--start-kernel', metavar='SHA256',
                         help='a start-kernel episode: its guide (start_guide) and its read-only start kernel (start_copy)')
+    parser.add_argument('--check-reuse', action='store_true',
+                        help='harness_check.py answers a finished check of the same bytes from its result (CHECK_REUSE)')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -1352,6 +1358,8 @@ def main():
     if args.start_kernel:
         spec_files = start_guide(spec_files, guide)
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
+    if args.check_reuse:
+        spec_files[CHECK_REUSE] = b'on\n'
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
