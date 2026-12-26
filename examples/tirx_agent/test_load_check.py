@@ -21,7 +21,7 @@ from pathlib import Path
 def bound_result(item, budget): return item
 def compile_check(path): raise AssertionError('not reached')
 def refuse_uncompilable(func, path, source): pass
-def failure(identity, stage, exc, message=None):
+def failure(identity, stage, exc, message=None, source=''):
     return {**identity, 'status': 'failed', 'stage': stage, 'failure_kind': stage, 'error': message or str(exc)}
 def check(path, mode):
     source = Path(path).read_text()
@@ -36,7 +36,7 @@ def check(path, mode):
         stage = 'checker_execution'
         raise RuntimeError('the checks ran')
     except Exception as error:
-        return failure(identity, stage, error, f'{path}: {error}')
+        return failure(identity, stage, error, f'{path}: {error}', source)
 '''
 
 
@@ -79,6 +79,7 @@ class ScriptTests(unittest.TestCase):
                                                'bounded_load(', 'check_expression_size(func)', 'refuse_uncompilable(func, path, source)',
                                                'settle(mode, func', 'except Exception as exc:', 'failure(identity, stage, exc')]
         self.assertEqual(steps, sorted(steps))
+        self.assertIn("\ndef failure(identity, stage, exc, message=None, source=''):\n", text)  # HARNESS calls it like this
 
 
 class EvaluatorTests(unittest.IsolatedAsyncioTestCase):

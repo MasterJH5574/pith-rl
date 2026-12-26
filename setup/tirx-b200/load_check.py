@@ -24,10 +24,10 @@ def load(path):
     import harness_check
     failure = harness_check.failure
 
-    def failed(identity, stage, exc, message=None):
+    def failed(identity, stage, exc, *said, **more):  # its text arguments pass through unchanged
         if stage not in LOAD_FAILURES or isinstance(exc, (MemoryError, OSError)):
             raise Undecided
-        return failure(identity, stage, exc, message)
+        return failure(identity, stage, exc, *said, **more)
 
     def loaded(*_):
         raise Undecided
