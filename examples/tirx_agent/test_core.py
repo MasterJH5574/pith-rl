@@ -1082,45 +1082,53 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for text in (NEXT_STEP_PASSED, NEXT_STEP_NOT_GRADED, *NEXT_STEPS.values()):
             self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    REGISTER = 'The CPU simulation read a register that nothing had set, at kernel.py:2 `b = a[0]`; it used 0.'
+    OUTPUT = 'The check ran to its end, and no thread wrote to output Y.'
+
     def register_read(self, space='register', tool='racecheck'):
         """The CPU checks of a kernel that passed them, one with an uninitialized_read in `space`."""
         clean = {'failure_kind': None, 'report': {'verdict': 'clean', 'findings': []}}
+        source = {'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 2}}
         return {'synccheck': clean, 'racecheck': clean, tool: {'failure_kind': None, 'report': {
-            'verdict': 'review', 'findings': [{'kind': 'uninitialized_read', 'status': 'review', 'details': {'space': space}}]}}}
+            'verdict': 'review', 'findings': [{'kind': 'uninitialized_read', 'status': 'review', 'details': {'space': space, 'source': source}}]}}}
 
-    def test_an_unwritten_register_is_noted_beside_a_wrong_gpu_result_only(self):
-        from .core import REGISTER_READ, STAGES, UNGRADED
-        wrong = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
-                 'correctness_cases': [{'case': 'random', 'ok': False}]}
-
-        self.assertEqual(REGISTER_READ, 'Note: this kernel reads a register before writing it (uninitialized_read). The CPU '
-                         'checks used 0 for it; on a GPU its value is undefined. This may or may not be related to the wrong result.')
+    def test_observations_stand_beside_a_wrong_result_a_crash_and_a_hang_only(self):
+        from .core import OBSERVED_BESIDE, STAGES, UNGRADED
 
         def shown(report, **options):
-            return tool_result(report, 1, None, messages='v11', next_steps='v2', **options)
-        for checks in (self.register_read(), self.register_read(tool='synccheck')):
-            for result in (shown({**wrong, 'cpu_checks': checks}),
-                           shown({**wrong, 'cpu_gate_unfinished': {'cpu_checks': checks}})):
-                self.assertEqual(result['details'].pop('note'), REGISTER_READ)
-                self.assertEqual(result, shown(wrong))  # it adds the note and changes nothing else
+            return tool_result(report, 1, None, messages='v11', next_steps='v2', source='a = r\nb = a[0]\n', **options)
+
+        def ended(kind, by='gpu'):
+            return {'correct': False, 'eligible': False, 'failure_kind': kind, 'evaluated_by': by, 'error': 'e',
+                    'correctness_cases': [{'case': 'random', 'ok': kind != 'correctness'}]}
+        unwritten = {'racecheck': {'failure_kind': None, 'report': {'verdict': 'clean', 'findings': [], 'output_never_written': self.OUTPUT}}}
+        both = self.register_read(tool='synccheck') | unwritten
+        for kind in OBSERVED_BESIDE:
+            plain = shown(ended(kind))
+            for checks, said in ((self.register_read(), self.REGISTER), (self.register_read(tool='synccheck'), self.REGISTER),
+                                 (unwritten, self.OUTPUT), (both, f'{self.REGISTER} {self.OUTPUT}')):
+                with self.subTest(kind=kind, said=said):
+                    result = shown({**ended(kind), 'cpu_checks': checks})
+                    self.assertEqual(result['details'].pop('note'), said)
+                    self.assertEqual(result | {'details': {}}, plain | {'details': {}})  # it changes nothing else
+                    self.assertEqual(result['details'], plain.get('details', {}))
+        stopped = shown({**ended('correctness'), 'cpu_gate_unfinished': {'cpu_checks': self.register_read()}})
+        self.assertEqual(stopped['details']['note'], self.REGISTER)
         # No such finding: no check, clean checks, or a read in other memory.
         for checks in (None, {}, {'racecheck': None}, self.register_read('shared'), self.register_read('tmem')):
-            self.assertNotIn('note', shown({**wrong, 'cpu_checks': checks})['details'])
-        # Every other result of a kernel with the finding: correct, or ended in any other way.
+            self.assertNotIn('note', shown({**ended('correctness'), 'cpu_checks': checks})['details'])
+        # A pass, and an evaluation that the kernel's GPU run did not end.
         passed = {'correct': True, 'eligible': True, 'latency_ms': 1., 'baseline_ms': 2., 'evaluated_by': 'gpu'}
-        kinds = (set(STAGES) | set(UNGRADED) | {'checker_findings'}) - {'correctness'}
-        self.assertTrue({'compile_error', 'gpu_timeout', 'kernel_timeout', 'kernel_deadline', 'runtime_crash',
-                         'gpu_worker_killed', 'cpu_check_budget_exceeded'} <= kinds)
-        others = [passed, *({'correct': False, 'eligible': False, 'failure_kind': kind, 'evaluated_by': by, 'error': 'e',
-                             'correctness_cases': [{'case': 'random', 'ok': True}]}
-                            for kind in kinds for by in ('gpu', 'cpu_gate'))]
-        for report in others:
+        kinds = (set(STAGES) | set(UNGRADED) | {'checker_findings'}) - set(OBSERVED_BESIDE)
+        self.assertTrue({'compile_error', 'gpu_environment_error', 'gpu_worker_killed', 'cpu_check_budget_exceeded'} <= kinds)
+        for report in (passed, *(ended(kind, by) for kind in kinds for by in ('gpu', 'cpu_gate'))):
             with self.subTest(kind=report.get('failure_kind'), by=report['evaluated_by']):
-                text = json.dumps(shown({**report, 'cpu_checks': self.register_read()}))
-                self.assertNotIn(REGISTER_READ[:40], text)
+                text = json.dumps(shown({**report, 'cpu_checks': both}))
+                self.assertNotIn('that nothing had set', text)
+                self.assertNotIn(self.OUTPUT, text)
 
     async def test_the_unwritten_register_note_of_a_reused_check(self):
-        from .core import REGISTER_READ
+        said = 'The CPU simulation read a register that nothing had set, at kernel.py:2'
         # The CPU result of the same bytes, taken over by the gate, or the whole evaluation (evaluate_reuse).
         report = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu', 'cpu_checks': self.register_read(),
                   'cpu_checks_reused_from': {'candidate': 1}, 'correctness_cases': [{'case': 'random', 'ok': False}]}
@@ -1132,8 +1140,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                                                  max_turns=3, report=given, evaluate_reuse=True, evaluate_messages='v11')
             first, second = [e['observation'] for e in result.metadata['tirx_events'][-2:]]
             self.assertIn('reused', second)
-            self.assertEqual([o['details'].get('note') for o in (first, second)],
-                             [REGISTER_READ if given is report else None] * 2)
+            self.assertEqual([(o['details'].get('note') or '')[:len(said)] for o in (first, second)], [said if given is report else ''] * 2)
             rewards.append((result.reward, first['status'], second['status']))
         self.assertEqual(rewards[0], rewards[1])
 

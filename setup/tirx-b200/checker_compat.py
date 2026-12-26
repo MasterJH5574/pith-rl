@@ -334,9 +334,13 @@ def representative_check(mode, func, inputs, normalization):
         return None
     try:
         if report.get('verdict') != 'clean':
+            # Every CTA's accesses are its representative's, moved: a buffer that none of these wrote, none of the launch does.
+            unwritten = (report.get('native') or {}).get('never_written_buffers')
             report = carried_report(report, plan)
             if report is None:
                 return None
+            if unwritten:
+                report['native'] = {'never_written_buffers': unwritten}
         if writes:  # not findings, but settle (harness_check) decides on them
             report = {**report, 'native': {**(report.get('native') or {}),
                                            'same_value_writes': [_carry_write(write, plan) for write in writes]}}

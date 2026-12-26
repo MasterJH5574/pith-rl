@@ -162,6 +162,30 @@ class RecordTests(unittest.TestCase):
             'For example, some threads of warp 3 wait for the other threads of their warp at what the checker calls cta_sync, which all '
             'threads of a warp execute together.'), said('cta_sync'))
 
+    def test_a_register_that_nothing_had_set_is_told_with_its_lines(self):
+        def read(op, space='register', **more):
+            return {'status': 'review', 'kind': 'uninitialized_read', 'message': 'm', 'space': space, 'kernel_index': 0,
+                    'source_op_id': op, 'global_warp_id': 1, **more}
+
+        class Entry:
+            def __init__(self, op_id):
+                self.op_id = op_id
+
+            def site(self):
+                return {'source_op_id': self.op_id, 'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': self.op_id}}
+        kernel = type('Kernel', (), {'source_map': [Entry(n) for n in range(1, 6)]})
+        module = type('Module', (), {'spec': type('Spec', (), {'kernels': [kernel]})})
+        said = lambda *items: cr.register_never_set(  # noqa: E731
+            cr.register_reads(type('Result', (), {'diagnostics': items}), module), cr.Kernel('a\nb\nc\nd\ne'))
+        self.assertIsNone(said())
+        self.assertIsNone(said(read(1, 'tmem'), read(2, 'shared')))
+        self.assertEqual(said(read(2), read(2, global_warp_id=9), read(1, 'tmem')),
+                         'The CPU simulation read a register that nothing had set, at kernel.py:2 `b`; it used 0.')
+        self.assertIn('at kernel.py:4 `d` / kernel.py:1 `a` / kernel.py:2 `b` / other lines; it', said(read(4), read(1), read(2), read(3)))
+        self.assertIn(f'at {cr.NO_LINE}; it', said(read(9)))
+        self.assertIn(f'at {cr.NO_LINE}; it', said({'kind': 'uninitialized_read', 'space': 'register'}))
+        self.assertEqual(cr.register_reads(object(), None), [])
+
     def test_one_is_singular(self):
         def blocked(warps):
             message = f'executor deadlock after 2 polls; blocked warps: {warps}; no more'

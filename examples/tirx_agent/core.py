@@ -459,17 +459,10 @@ def _clip(text, limit=MESSAGE_CHARS):
     return text if len(text) <= limit else text[:limit - 30].rstrip() + f' [... {len(text) - limit + 30} chars cut]'
 
 
-# Beside a wrong result on the GPU, and nowhere else (the user, 2026-12-24): a model whose kernel works must not start to
-# doubt it, and 6 of the 32 graded kernels with the finding are correct.
-REGISTER_READ = ('Note: this kernel reads a register before writing it (uninitialized_read). The CPU checks used 0 for it; on '
-                 'a GPU its value is undefined. This may or may not be related to the wrong result.')
-
-
-def _reads_unwritten_register(checks):
-    """Whether a CPU check of these ({tool: result}) lists an uninitialized_read of a register."""
-    return any(finding.get('kind') == 'uninitialized_read' and (finding.get('details') or {}).get('space') == 'register'
-               for check in (checks or {}).values() if isinstance(check, dict)
-               for finding in (check.get('report') or {}).get('findings') or [] if isinstance(finding, dict))
+# The GPU outcomes beside which feedback.observations stands: a wrong result, a crash and a hang. Not beside a pass, and not
+# where the service or its machine failed. (The user, 2026-12-26; until then beside a wrong result only.)
+OBSERVED_BESIDE = ('correctness', 'gpu_runtime_error', 'gpu_execution_error', 'gpu_execution_unconfirmed', 'runtime_crash',
+                   'kernel_timeout', 'kernel_deadline', 'gpu_timeout')
 
 
 def _failed_where(parts):
@@ -938,8 +931,6 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 if failed.get('where'):
                     details['failed_where'] = _failed_where(failed['where'])
                 details['cases_passed_before'] = sum(1 for case in cases if case.get('ok'))
-                if _reads_unwritten_register(unfinished or report.get('cpu_checks')):
-                    details['note'] = REGISTER_READ
             elif STAGES.get(kind) == 'gpu_run':
                 shown['message'] = _cuda_error(error)
             else:
@@ -956,6 +947,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             stop = _no_verdict_stop(unfinished, source, messages)
             if stop or gate_stop.get('failure_kind'):
                 details['cpu_check'] = stop or unfinished_reason(gate_stop, messages)
+        seen = feedback.observations(unfinished or report.get('cpu_checks'), source) if kind in OBSERVED_BESIDE and not unchecked else None
+        if seen:
+            details['note'] = seen
         if details:
             shown['details'] = details
     reused = (report.get('evaluation_reused_from') or {}).get('candidate')

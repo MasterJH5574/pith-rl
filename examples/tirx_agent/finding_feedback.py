@@ -130,6 +130,15 @@ def records(check, findings, source=None):
     return [check_record.finding_record(finding, kernel, operations, known) for finding in findings]
 
 
+def observations(checks, source=None):
+    """What the CPU checks of a kernel ({tool: result}) saw that decides nothing, for a result of its GPU run: a register
+    read that nothing had set, an output that no thread wrote (check_record). None without any."""
+    reports = [check.get('report') or {} for check in (checks or {}).values() if isinstance(check, dict)]
+    registers = (check_record.register_never_set(report.get('findings'), Kernel(source)) for report in reports)
+    said = [next(filter(None, registers), None), next(filter(None, (r.get('output_never_written') for r in reports)), None)]
+    return ' '.join(filter(None, said)) or None
+
+
 # ---------------------------------------------------------------------------------------------
 # Plain messages: the checker's message without its internal ids.
 
