@@ -2516,8 +2516,11 @@ class ShapeOracleCopyTests(unittest.TestCase):
               ('causal_conv_silu', 'n2048_t4096_c5376_w4'): (
                   'causal_conv_silu_reference', {'N': 2048, 'T': 4096, 'C': 5376, 'WIDTH': 4}),
               ('attention_residual', 'm2048_k2_h7168'): (
-                  'attention_residual_reference', {'M': 2048, 'K': 2, 'H': 7168})}
+                  'attention_residual_reference', {'M': 2048, 'K': 2, 'H': 7168}),
+              ('block_sparse_attention', 't16380_h4_d128'): (
+                  'block_sparse_attention_reference', {'T': 16380, 'H': 4, 'D': 128})}
     OWN = {'gqa_window_attention': {'PERIOD'}, 'causal_conv_silu': {'SHORT', 'MOST', 'TIMED', 'MIXED'},
+           'block_sparse_attention': {'CAP', '_timed_lists'},
            'paged_gqa_decode': {'MAXP', 'P', 'MIN_LEN', 'MAX_LEN', 'TOKENS', 'TIMED_LENGTHS', '_lengths'}}
     NAMED = {'TASK_ID', 'ENTRY', 'TOLERANCE'}
 

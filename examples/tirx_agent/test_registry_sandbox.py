@@ -243,7 +243,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                                    'rope_kv_append': ['OFFSETS', 'POS', 'PAGE_TABLE'],
                                    'causal_conv_silu': ['OFFSETS'],
                                    'video_qkv_projection': ['POSITIONS'],
-                                   'top_k_varlen': ['SEQ_LEN']})
+                                   'top_k_varlen': ['SEQ_LEN'],
+                                   'block_sparse_attention': ['BLOCK_OFFSETS', 'BLOCK_INDICES']})
 
     def test_a_short_run_settles_only_a_kernel_without_an_error(self):
         for task in ('gdn_prefill', 'kda_prefill'):

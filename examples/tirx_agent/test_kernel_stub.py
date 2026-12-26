@@ -22,7 +22,7 @@ ARM_TASKS = {'add_rmsnorm', 'silu_and_mul', 'mxfp8_quantize', 'nvfp4_quantize', 
              'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode', 'mxfp8_gemm',
              'nvfp4_gemm', 'gqa_varlen_prefill', 'mla_decode', 'moe_routing', 'top_k_top_p',
              'grouped_mxfp8_gemm', 'rope_kv_append', 'causal_conv_silu', 'attention_residual', 'video_qkv_projection',
-             'gemm_bf16_nvfp4', 'gemm_bf16_fp8', 'top_k_varlen', 'paged_gqa_decode_fp8kv'}
+             'gemm_bf16_nvfp4', 'gemm_bf16_fp8', 'top_k_varlen', 'paged_gqa_decode_fp8kv', 'block_sparse_attention'}
 PROMPT_DTYPES = {'bfloat16': ('BF16',), 'float32': ('FP32', 'float32'), 'int32': ('INT32', 'int32'),
                  'uint8': ('uint8',)}
 

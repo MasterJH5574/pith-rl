@@ -128,11 +128,23 @@ def row_lengths(inputs):
     return values
 
 
+def listed_blocks(inputs):
+    """block_sparse_attention: BLOCK_OFFSETS, 64 lists in BLOCK_INDICES[1024]; the key blocks of a list, distinct and
+    ascending in [0, 128), and -1 after the last list."""
+    ends, blocks = np.asarray(inputs['BLOCK_OFFSETS']), np.asarray(inputs['BLOCK_INDICES'])
+    lengths = offsets(ends, 64, ends[-1])
+    assert ends[-1] <= 1024 and blocks.dtype == np.int32 and blocks.shape == (1024,)
+    assert (blocks[ends[-1]:] == -1).all()
+    for a, b in zip(ends, ends[1:]):
+        assert ((blocks[a:b] >= 0) & (blocks[a:b] < 128)).all() and (np.diff(blocks[a:b]) > 0).all()
+    return lengths
+
+
 RULES = {'grouped_gemm': segment_groups, 'grouped_fp8_gemm': block_groups, 'grouped_mxfp8_gemm': mxfp8_segment_groups,
          'paged_gqa_decode': pages, 'mla_decode': pages, 'gdn_prefill': sequences, 'kda_prefill': sequences,
          'gqa_varlen_prefill': varlen_sequences, 'rope_kv_append': appended_tokens, 'top_k_top_p': kept_tokens,
          'causal_conv_silu': convolved_tokens, 'video_qkv_projection': rotation_rows,
-         'top_k_varlen': row_lengths, 'paged_gqa_decode_fp8kv': pages}
+         'top_k_varlen': row_lengths, 'paged_gqa_decode_fp8kv': pages, 'block_sparse_attention': listed_blocks}
 # Smaller data dimensions for the generated cases: only their integers are read here. The tasks' own fixed case
 # (numsim_case, which the checks use) is read whole.
 SMALL = {'grouped_gemm': {'N': 2, 'K': 2}, 'paged_gqa_decode': {'D': 2}, 'rope_kv_append': {'D': 2, 'HALF': 1},
@@ -225,6 +237,12 @@ class IntegerInputTests(unittest.TestCase):
         self.assertEqual(set(found['short_sequences'].tolist()), set(range(6)))
         self.assertEqual([found['empty_sequences'][i] for i in (0, 31)], [0, 0])
         self.assertEqual(found['one_sequence'].max(), 16384)
+
+    def test_block_lists_include_the_awkward_ones(self):
+        found = dict(self.cases('block_sparse_attention'))
+        self.assertLessEqual({0, 1, 2, 3, 128}, set(found['list_extremes'].tolist()))
+        self.assertEqual([found['list_extremes'][i] for i in (0, 3, 63)], [0, 128, 0])  # the first and the last list are empty
+        self.assertEqual(found['random_peaked'].sum(), 1024)  # BLOCK_INDICES is full
 
     def test_top_k_includes_its_bounds(self):
         found = dict(self.cases('top_k_top_p'))

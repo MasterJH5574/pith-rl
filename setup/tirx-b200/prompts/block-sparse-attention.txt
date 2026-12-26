@@ -1,0 +1,31 @@
+Implement block-sparse attention, as in video diffusion models, on B200 (sm_100a).
+Q, K, V and output O are contiguous BF16 [8160,8,128] (token, head, dim). Queries
+come in blocks of 128 tokens: query block m holds rows 128m to 128m+127, and the
+last one, m = 63, only rows 8064 to 8159. Keys and values come in blocks of 64
+tokens: key block b holds rows 64b to 64b+63, and the last one, b = 127, only rows
+8128 to 8159. Each query block attends only to the key blocks on its list, which
+every head shares: BLOCK_OFFSETS is int32 [65] and BLOCK_INDICES is int32 [1024],
+and the list of query block m is BLOCK_INDICES[BLOCK_OFFSETS[m]] to
+BLOCK_INDICES[BLOCK_OFFSETS[m+1]-1]. BLOCK_OFFSETS[0] is 0, the offsets never
+decrease, and the last one is at most 1024; entries of BLOCK_INDICES from the last
+offset on are -1. The blocks of a list are distinct and in ascending order. The
+lists change from call to call; a list may be empty or hold all 128 key blocks.
+Row i and head h attend to the tokens j of the key blocks listed for query block
+i // 128, in either direction, with scores s_j = dot(Q[i,h],K[j,h]) / sqrt(128), a
+softmax over those j, and O[i,h] = sum_j softmax(s)_j * V[j,h]. With an empty list,
+O[i,h] is 0. Accumulate in FP32 and store BF16.
+Preserve the inputs and write every output element.
+The independent evaluator compares O with a float64 reference, allowing
+|O - ref| <= 0.5 BF16 ULP(|ref|+E) + E, where E = 2 [sum_j p_j eta_j (|V_j|+|ref|)
++ 2 gamma_n sum_j p_j |V_j|] / sum_j p_j + 2^-126 n max|V| over the n listed tokens,
+p_j = exp(s_j - max s), eta_j = (1+2^-8) expm1(e_j) + 2^-8,
+e_j = 2 gamma_128 sum_d|Q_d K_jd|/sqrt(128) + 4u(|s_j|+|max s|) + 2^-11,
+gamma_n = n u/(1-n u), u = 2^-24. FP32 scores,
+weights rounded to BF16 before multiplying V, and approximate exp2 pass;
+rounding the scores or Q*scale to BF16 does not. Choose instructions freely.
+
+Write /workspace/kernel.py exporting block_sparse_attention(Q,K,V,BLOCK_OFFSETS,BLOCK_INDICES,O) in one of the accepted forms described in
+/opt/tirx-docs/BLOCK_SPARSE_ATTENTION.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

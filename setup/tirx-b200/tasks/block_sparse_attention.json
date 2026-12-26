@@ -1,0 +1,51 @@
+{
+  "name": "block_sparse_attention",
+  "status": "active",
+  "summary": "Block-sparse attention as in video diffusion models: BF16 Q, K, V [8160, 8, 128]; each block of 128 queries attends the 64-token key blocks on its list (offsets [65] into indices [1024], shared by the heads, possibly empty), BF16 O.",
+  "entry": "block_sparse_attention",
+  "parameters": ["Q", "K", "V", "BLOCK_OFFSETS", "BLOCK_INDICES", "O"],
+  "prompt": "block-sparse-attention.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "block_sparse_attention", "docs": "BLOCK_SPARSE_ATTENTION.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "block_sparse_attention_reference.numsim_case (mixed), assessed by block_sparse_attention_reference.assess"
+  },
+  "oracle": {
+    "module": "block_sparse_attention_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "list_extremes", "list_edge_peaks", "unlisted_spikes", "uniform_mean", "head_scales", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "block_sparse_attention_reference.py", "block_sparse_attention_t16380_h4_d128_reference.py"],
+  "default_shape": "t8160_h8_d128",
+  "shapes": {
+    "t8160_h8_d128": {
+      "task_id": "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1",
+      "prompt_fields": {},
+      "worker": "block_sparse_attention_worker.py",
+      "reference": "block_sparse_attention_reference.py",
+      "generated_files": {"block_sparse_attention_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('block_sparse_attention_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "t16380_h4_d128": {
+      "task_id": "block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1",
+      "prompt_fields": {},
+      "worker": "block_sparse_attention_t16380_h4_d128_worker.py",
+      "reference": "block_sparse_attention_t16380_h4_d128_reference.py",
+      "generated_files": {"block_sparse_attention_t16380_h4_d128_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('block_sparse_attention_t16380_h4_d128_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"],
+      "summary": "Block-sparse attention with lists of very different lengths: BF16 Q, K, V [16380, 4, 128]; each block of 128 queries attends the 64-token key blocks on its list (offsets [129] into indices [2048], shared by the heads, possibly empty), BF16 O.",
+      "prompt": "block-sparse-attention-t16380-h4-d128.txt",
+      "docs": "BLOCK_SPARSE_ATTENTION_T16380_H4_D128.md",
+      "oracle": {
+        "module": "block_sparse_attention_t16380_h4_d128_reference.py",
+        "cases": ["random", "random_peaked", "random_large", "list_extremes", "list_edge_peaks", "unlisted_spikes", "uniform_mean", "head_scales", "negative_scores"],
+        "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+      },
+      "cpu_gate": {
+        "checks": ["synccheck", "racecheck"],
+        "numsim": "block_sparse_attention_t16380_h4_d128_reference.numsim_case (mixed), assessed by block_sparse_attention_t16380_h4_d128_reference.assess"
+      }
+    }
+  },
+  "banned_paths": []
+}

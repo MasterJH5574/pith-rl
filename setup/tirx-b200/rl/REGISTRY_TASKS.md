@@ -557,6 +557,44 @@ December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does n
   CTA has a whole sequence, so the longest one bounds its time: 3604 positions of 512 bytes, about 34 us at one SM's share
   of 8 TB/s (all 31744 positions of the timed case: 8 us).
 
+Block-sparse attention (`block_sparse_attention`, `block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1`,
+active December 24): the attention of video diffusion models. 8160 BF16 tokens, 8 heads of dimension 128, no causal mask; each
+block of 128 queries attends the 64-token key blocks on its list, the same for every head. The lists are offsets [65]
+into indices [1024], ascending, 0 to 128 blocks long. It is meant for training and held back (`training_hold`)
+until synccheck and racecheck run on its lists and its first 20 rollouts are in.
+- 8160 is a multiple of neither block: the last query block has 96 rows, the last key block 32 tokens. An empty list
+  makes O zero, which is also what all-zero inputs mean; so on zeros a check would see no attention at all. This
+  checkout's gate with image v12u runs the checks on the public case's lists (public_case.control_inputs): it refuses a
+  kernel whose race only lists of one block cause. One gap is left: a write past the last row that only a separate branch
+  for empty lists makes is seen by no check, since the last query block of the public case has a full list.
+- The timed case (`negative_scores`, last) has the same lists for every seed: 749 blocks, 7 to 13 a query block, 9% of
+  all pairs: 5 blocks around the query block's place in its frame, 3 in each frame beside it, 1 two frames away.
+- The oracle is `attention_oracle.attend` over the listed tokens, with its tolerance unchanged (n = listed tokens).
+  FP32 in PyTorch uses 10 to 22% of the bound, the control 15 to 32%. Seed 0's nine references take 24 s with 2 threads.
+- The control is `gqa_varlen_prefill`'s (TMA, BF16 tcgen05) over lists: one CTA per query block and head, two listed
+  blocks per 128-key step; the next step's scores and the last step's P.V run while the softmax works. It passes NumSim
+  on every case; nine changes of its first version (neighbouring block, last odd block skipped or read twice, missing
+  tokens unmasked, contiguous blocks, next list, fixed length, next head, maximum from 0) fail the visible case. The
+  production gate took 233 s of its 600 with 4 CPUs, 200 s for the second shape.
+- FlashInfer's 64-token kernel up to v0.7.7 writes zeros for a list of one block when its scores are below about -90
+  (fixed in v0.7.8), which the second shape's timed case shows. FlashInfer v0.6.18 has the operation as
+  `bsa_attn_sm100_blk128_fwd` (key blocks of 128, a padded table per head) and `bsa_attn_sm100_blk64` (query blocks of
+  64). The kernel library's three block-sparse kernels follow the same shapes: the closest (vsa, blk64) has this layout
+  and 64-token key blocks, but 64-row query blocks and one length for all lists. None has 128 rows by 64 tokens with
+  offsets, a partial last block and empty lists; a port has to change these.
+- Calibration: PENDING. One request each gave 61.2 us and, for the second shape, 75.0 us. The matrix products of the
+  timed lists are 25.0 GFLOP, 11 us at the 2243 TFLOP/s of `tcgen05` in BF16; reading Q, K and V and writing O takes
+  about 29 us.
+- The PyTorch form is FlexAttention with the lists as its block mask, compiled as a whole: three kernels and no wait for
+  the GPU. It took 0.14 ms on the judge, and 0.17 ms for the second shape; the best form that is not compiled as a whole
+  took 1.9 ms, most of it between kernels. Compiling takes 14 to 24 s, so only a request that times PyTorch does it,
+  from its second call on. A cross-check loops over the query blocks in FP32.
+- The second shape, `t16380_h4_d128` (`block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1`), is for evaluation: no
+  training row names a second shape. 16380 tokens, 4 heads, and timed lists of very different lengths: 8 of 64 blocks,
+  24 of 16 to 32 and 96 of 1 to 4, at random places (1317 blocks, 4% of all pairs). 8 of the 128 query blocks hold 39%
+  of the work, so how the lists are spread over the GPU can set the time. 22.1 GFLOP, 10 us at that rate, 26 us of
+  memory traffic, and 18 us for a list of 64 blocks on one SM.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker
