@@ -815,13 +815,14 @@ class TaskMountTests(unittest.TestCase):
         # members as module-level constants, one method list for both forms; and the deny rules for the known
         # escape routes (exploration_contract.deny_violations) and the compiled-library checks
         # (factory_contract.module_violations, library_violations); and annotations set one entry at a time,
-        # other parameter names, and the check for replaced library code (replaced_code). A contract change
-        # must update these digests deliberately.
+        # other parameter names, and the check for replaced library code (replaced_code); and each refusal as
+        # data with its texts in one table (exploration_contract.RULES), which refuses the same source as before.
+        # A contract change must update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         'df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392')
+                         '78cdc6a8bbde79b93f508c752dde6564950adaf9c28f6679fd5e688ed2f845b2')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         'e4b1ab95af34d6c8922098d0698de27f39a56faf4856d5a4e0ae702089692e1b')
+                         '0d2818136a4732e8eaf42e30a8512fbff74d37917e6566852865a3126e1076b9')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()
