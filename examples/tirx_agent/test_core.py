@@ -1082,7 +1082,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for text in (NEXT_STEP_PASSED, NEXT_STEP_NOT_GRADED, *NEXT_STEPS.values()):
             self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
-    REGISTER = 'The CPU simulation read a register that nothing had set, at kernel.py:2 `b = a[0]`; it used 0.'
+    REGISTER = 'The CPU simulation read a register that nothing had set, at kernel.py:2 `b = a[0]`.'
     OUTPUT = 'The check ran to its end, and no thread wrote to output Y.'
 
     def register_read(self, space='register', tool='racecheck'):

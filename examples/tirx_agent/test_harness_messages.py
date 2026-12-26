@@ -2422,7 +2422,7 @@ class PlainObservationTests(HarnessTool):
                     printed.append((code, json.loads(out.getvalue())))
                 (code, said), plain = printed
                 self.assertRegex(said['report'].pop('register_never_set'),
-                                 r'^The CPU simulation read a register that nothing had set, at kernel\.py:1 `.*`; it used 0\.$')
+                                 r'^The CPU simulation read a register that nothing had set, at kernel\.py:1 `.*`\.$')
                 self.assertEqual((code, said), plain)
 
 

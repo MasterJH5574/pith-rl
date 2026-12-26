@@ -204,7 +204,7 @@ def _where(record):
 
 # ---- What a simulated run saw, whatever its verdict -------------------------------------------------
 # One sentence each, the same beside a pass, a wrong result, and a crash or hang on the GPU: what happened and where.
-REGISTER_NEVER_SET = 'The CPU simulation read a register that nothing had set, at {where}; it used 0.'
+REGISTER_NEVER_SET = 'The CPU simulation read a register that nothing had set, at {where}.'
 OUTPUT_NEVER_WRITTEN = 'The check ran to its end, and no thread wrote to output {names}.'
 
 
