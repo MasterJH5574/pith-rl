@@ -130,6 +130,19 @@ class RecordTests(unittest.TestCase):
                       '(recorded: the last completed phase has value 0, with 1 of 1 arrivals and 64 of 64 transaction bytes; no arrive '
                       'since then for the next phase, which has value 1).', said(blocked_group_count=1, blocked_groups=[done]))
 
+    def test_part_of_a_warp_that_waits_for_the_rest(self):
+        # The engine's run of the two sides of a waiting branch in turns: the text of numsim's error (BlockedOperation's Display).
+        def said(awaited):
+            message = (f'executor deadlock after 5 polls; blocked warps: [3]; warp 3 awaits {awaited} key engine.lane_group[op=1]@warp[3]'
+                       '#path=[]; arrived=[], missing=[], expected=[], arrival_count=0/1')
+            return cr.say(cr.finding_record({'kind': 'deadlock', 'message': message}, cr.Kernel()), 'deadlock')
+        self.assertTrue(said('simulation.join').endswith(
+            'For example, the simulation holds back some threads of warp 3 until the other threads of their warp arrive; on the GPU '
+            'nothing here makes them wait.'), said('simulation.join'))
+        self.assertTrue(said('cta_sync').endswith(
+            'For example, some threads of warp 3 wait for the other threads of their warp at what the checker calls cta_sync, which all '
+            'threads of a warp execute together.'), said('cta_sync'))
+
     def test_one_is_singular(self):
         def blocked(warps):
             message = f'executor deadlock after 2 polls; blocked warps: {warps}; no more'

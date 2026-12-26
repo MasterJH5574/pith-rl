@@ -290,6 +290,13 @@ CLUSTER_AWAITED = re.compile(r'key barrier\.cluster\[op=\d+\]@cluster\[(\d+)\]\S
 CLUSTER_HAS = ' at a barrier of {owner} ({recorded}: {arrived} of {expected} warps arrived)'
 AWAITED = re.compile(r'\bawaits (\S+) key ')
 OTHER_AWAITED = ' for what the checker calls {awaited}'
+# A run that takes the two sides of a waiting branch in turns (engine-rs completion.rs, AwaitedOperation::LaneGroup*): part of a
+# warp waits for the rest of it, at a statement that all its threads run together, or only because the simulation joins them.
+LANE_GROUP, LANES_JOIN = 'key engine.lane_group[', 'simulation.join'
+LANES_HELD = ('the simulation holds back some threads of {who} until the other threads of their warp arrive; on the GPU nothing here '
+              'makes them wait')
+LANES_WAIT = ('some threads of {who} wait for the other threads of their warp at what the checker calls {awaited}, which all threads '
+              'of a warp execute together')
 # A warp in a loop that makes no progress waits for no barrier itself: the checker stops it until something changes.
 # NVFP4 episode 16 read only of the warps at a barrier behind such a loop, and searched for the fault there.
 LOOP = 'engine.semantic_progress'
@@ -745,7 +752,7 @@ def _wait(item, warp, barrier):
     else:
         name = item.get('awaited_operation') or (awaited[1] if awaited else None)
         numbers = (name,)
-        wait.update(awaited=name)
+        wait.update(awaited=name, **({'part': True} if LANE_GROUP in described else {}))
     return {**wait, 'key': (operation.get('source_op_id'), *numbers)}
 
 
@@ -878,6 +885,8 @@ def _blocked(one, named):
     group = None if count in (None, 1) else one['warp']
     who = _warp(one) if group is None else GROUP_WARPS.format(count=count, warp=one['warp']) + (
         f' at {statement(one["place"])}' if one['place'] else '')
+    if 'part' in one:
+        return (LANES_HELD if one['awaited'] == LANES_JOIN else LANES_WAIT).format(who=who, awaited=one['awaited'])
     verb, be = (' waits', ' is') if group is None else (' each wait', ' are each')
     if 'tests' in one:
         return who + be + LOOP_POLLS.format(tests=' and'.join(
