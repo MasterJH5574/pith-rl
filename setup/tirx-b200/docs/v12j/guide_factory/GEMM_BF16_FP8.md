@@ -1,10 +1,10 @@
 # B200 GEMM with FP8 weights
 
-Write `/workspace/kernel.py` exporting `gemm_bf16_fp8(A, B, SB, D)` as a native
-Function or TIRx-lite Kernel, including supported native factory construction. A is
-BF16 [512,3584]. The weights W [N,K] are FP8: B uint8 [3584,3584] holds their E4M3
-codes (K = 3584 contiguous) and SB float32 [1] one scale for the whole matrix, which
-multiplies. D is BF16 [512,3584], D = A @ W.T, accumulated in FP32.
+Write `/workspace/kernel.py` exporting `gemm_bf16_fp8(A, B, SB, D)` as a TIRx-lite
+Kernel, written directly or returned by a factory function. A is BF16 [512,3584].
+The weights W [N,K] are FP8: B uint8 [3584,3584] holds their E4M3 codes (K = 3584
+contiguous) and SB float32 [1] one scale for the whole matrix, which multiplies. D
+is BF16 [512,3584], D = A @ W.T, accumulated in FP32.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
@@ -70,31 +70,31 @@ python /opt/harness_check.py numsim /workspace/kernel.py
 Each command prints its result. `incomplete` is not `clean`.
 When NumSim's outputs differ from the expected ones, `report.mismatches` gives, for
 each output, the failed elements per axis and a sample of them.
-Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
-sections with rg/sed. These commands have no GPU access. `evaluate` separately
-runs trusted CPU checks and then the isolated kcoral GPU
-correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and evaluator checks are logged
-separately. Submit ends the episode; a kernel changed since its last evaluation is
+Dump and probe write `kernel.cuda` and `kernel.ptx`, named after the checked file, to
+`/workspace`; inspect narrow sections with rg/sed. These commands have no GPU access.
+`evaluate` separately runs trusted CPU checks and then the isolated kcoral GPU
+correctness/timing worker; a defect that a CPU check proves fails the kernel.
+Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a kernel changed since its last evaluation is
 evaluated once first.
 
 ## Submission ABI
 
 Export `gemm_bf16_fp8` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(A, B, SB, D)`
 in this order and writes only `D`.
-- Inline form: a module-level `def gemm_bf16_fp8(A, B, SB, D)` decorated with `@txl.kernel()` or `@T.function`; its
-  parameters go by position and may have other names. Other functions are helpers that run while it is
-  traced.
+- Inline form: a module-level `def gemm_bf16_fp8(A, B, SB, D)` decorated with `@txl.kernel()`; its parameters go by
+  position and may have other names. Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def gemm_bf16_fp8`, but one module-level assignment `gemm_bf16_fp8 = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
-  not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
-  kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
+  not a library function). It runs on import, traces a nested `@txl.kernel()` kernel
+  with the parameters above and returns that Kernel, which the evaluator compiles.
 
 Both forms accept only these module-level imports:
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.script import tirx as T`, `import math` and `import tirx_kernels.tirx_lite as txl`.
 Any other Python is accepted but the routes /opt/exploration_contract.py denies: other imports, and
-imports inside functions; names starting with `__` and attributes starting with `_`; assigning into
+imports inside functions; names starting with `__`, and attributes starting with `_` except
+`self._x` in a method of a class of the file (unless in its PRIVATE_ROUTES); assigning into
 `SMEMPool`, `T`, `math`, `mma_shared_layout` and `txl` or replacing library code in any other way,
 and writing an input; class patterns in a `match`; the host-call, channel and parse-later names in
 its DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host routes the libraries hold in its
@@ -102,11 +102,13 @@ HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`, `ev
 `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and `vars` and the exceptions
 `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
 generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
-`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`,
-`tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of TMA
-tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
-factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
-form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+`gi_frame`; the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` inside a function
+decorated with `T.function`, `T.inline`, `T.macro` or `txl.macro`, unless the file binds them; a
+`stream=` other than `None`, and `**` in a `LaunchConfig` call. A kernel may encode any number of
+TMA tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in
+the factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function).
+That form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is
+accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one mixed case;
@@ -119,12 +121,12 @@ one your task prompt states, against an independent float64 CPU reference.
 ## Diagnostic probe and failure feedback
 
 `python /opt/harness_check.py probe /workspace/kernel.py` runs `dump` (compilation),
-`synccheck`, `racecheck`, then one `numsim` case, stopping at the first failure.
+`racecheck`, `synccheck`, then one `numsim` case, stopping at the first failure.
 It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`, `stage`,
 `failure_kind` and the result of each step that ran under `report.steps`.
-A synccheck or racecheck that stops on an error proving no defect does not end the
-probe. Each result has `report`, and `reason`: why it did not pass. While it runs, stderr
-names the running step and the file holds the finished ones.
+A step that ends without a verdict does not end the probe. Each result has `report`, and
+`reason`: why it did not pass. While it runs, stderr names the running step and the file
+holds the finished ones.
 For an API or layout question in a small kernel, `--entry NAME` makes
 dump, synccheck, racecheck or probe (then without NumSim) check the file's
 kernel NAME, whatever its parameters, not the submission. A passing probe is
@@ -135,12 +137,10 @@ The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 `txl.tanh`, `txl.pow`, `txl.erf`, `txl.sigmoid`, `txl.fabs`, `txl.max`,
 `txl.min`, `txl.Select` and `txl.if_then_else`, and the PTX math instructions
 (`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
-Unsupported CPU analysis does not establish a numerical failure. Full reports
-remain on disk.
-Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
-then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
-For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
-`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+Unsupported CPU analysis does not establish a numerical failure. Reports
+are saved on disk, with long lists and texts cut.
+Use the installed rc0 APIs. Export `@txl.kernel()` with `txl.Tensor` parameters
+and an explicit `txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
 `txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
 Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
 
@@ -157,10 +157,11 @@ GPU alignment faults return feedback. Other infrastructure errors remain distinc
 from an incorrect kernel. An alignment fault is an access whose address is not a
 multiple of its width.
 
-A synccheck or racecheck result has a `status` (`passed`, `failed` or `no verdict`) and
-the checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
+A synccheck or racecheck result has a `status` (`passed`, `failed`, `no verdict`, or
+`unfinished` for a check that was stopped) and the checker's own `report.verdict`: `clean`,
+`review`, `error` or `incomplete`, or null for a check that was stopped.
 `review` findings are possible defects that the checker does not count as proof,
 such as a read of bytes nothing wrote before it (`uninitialized_read`): by
 themselves they fail neither the check nor evaluate, whose GPU tests decide.
 Such an access can be intended, for example padding that is read and then
-discarded. `incomplete` means the analysis did not finish; it is not `clean`.
+discarded. `incomplete` means the check reached no verdict; it is not `clean`.

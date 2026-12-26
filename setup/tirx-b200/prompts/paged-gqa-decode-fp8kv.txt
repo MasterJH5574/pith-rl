@@ -23,6 +23,6 @@ rounding the scores, the scaled keys or Q*K_SCALE to BF16 does not. Choose instr
 
 Write /workspace/kernel.py exporting paged_gqa_decode_fp8kv(Q,K_CACHE,V_CACHE,K_SCALE,V_SCALE,PAGE_TABLE,KV_LEN,O) in one of the accepted forms described in
 /opt/tirx-docs/PAGED_GQA_DECODE_FP8KV.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

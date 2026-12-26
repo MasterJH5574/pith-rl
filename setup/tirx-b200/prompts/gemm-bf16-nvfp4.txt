@@ -18,6 +18,6 @@ inputs and write every element of D. Choose instructions freely.
 
 Write /workspace/kernel.py exporting gemm_bf16_nvfp4(A,B,SFB,GB,D) in one of the accepted forms described in
 /opt/tirx-docs/GEMM_BF16_NVFP4.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.
