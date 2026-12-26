@@ -241,6 +241,8 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         'zeros_kept_by_top_p': ({'zeros': True}, ['k_above_the_support']),
         'bf16_ranking': ({'rounding': 'bfloat16'}, ['last_bit_differences']),
         'fp16_ranking': ({'rounding': 'float16'}, ['last_bit_differences']),
+        'last_bit_ignored': ({'rounding': lambda p: (p.view('int32') & ~1).view(F32)}, ['last_bit_differences']),
+        'low_4_bits_ignored': ({'rounding': lambda p: (p.view('int32') & ~15).view(F32)}, ['last_bit_differences']),
         'draw_not_renormalized': ({'draw': 'row'}, ['random', 'top_p_of_the_rest']),
         'draw_in_ranked_order': ({'draw': 'ranked'}, ['random', 'ends_of_the_vocabulary']),
         'draw_at_least_u': ({'draw': 'at_least'}, ['top_p_of_the_rest']),
@@ -256,7 +258,7 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
         def sample(p, k, q, u):
             if tokens is not None:
                 p = np.append(p[:tokens], F32(0))
-            rank = p if rounding is None else p.astype(BF16 if rounding == 'bfloat16' else rounding).astype(F32)
+            rank = p if rounding is None else rounding(p) if callable(rounding) else p.astype(BF16 if rounding == 'bfloat16' else rounding).astype(F32)
             order = np.argsort(-rank, kind='stable')
             ranked, size = rank[order], k if top_k else len(p)
             if ties:
@@ -282,6 +284,39 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
             rows = zip(state['PROBS'], state['TOP_K'], state['TOP_P'], state['U'])
             return {**state, 'OUT': np.array([sample(*row) for row in rows], dtype='int32')}
         return run
+
+    def test_the_visible_case_rejects_searches_that_stop_early(self):
+        """Kernels that find each bound by halving the range [0, 2^30) of the bits of a probability. Five of a run
+        (5498018.2247) took too few steps and passed the visible case of that time."""
+        def kernel(top_k_steps=30, top_p_steps=30):
+            def search(holds, low, steps):
+                high = 1 << 30
+                for _ in range(steps):
+                    middle = (low + high) // 2
+                    low, high = (middle, high) if holds(middle) else (low, middle)
+                return low
+
+            def sample(p, k, q, u):
+                bits, p = p.view('int32'), p.astype('float64')
+                ranked = np.sort(bits)
+                mass = np.append(np.cumsum(np.sort(p)[::-1])[::-1], 0)
+                at = lambda value: np.searchsorted(ranked, value)
+                bound = search(lambda value: len(p) - at(value) >= k, 0, top_k_steps)
+                if q < 1:
+                    needed = float(q) * mass[at(bound)]
+                    bound = search(lambda value: mass[at(value)] >= needed, bound, top_p_steps)
+                running = np.cumsum(np.where(bits >= bound, p, 0))
+                return np.searchsorted(running, float(u) * running[-1], side='right'), (bits >= bound).sum()
+
+            def run(state):
+                rows = zip(state['PROBS'], state['TOP_K'], state['TOP_P'], state['U'])
+                return {**state, 'OUT': np.array([sample(*row) for row in rows], dtype='int32')}
+            return run
+        self.assertTrue(self.numsim_check(kernel())['ok'])
+        for steps in (29, 28, 26, 24, 19):
+            for options in ({'top_k_steps': steps}, {'top_p_steps': steps}):
+                with self.subTest(**options):
+                    self.assertFalse(self.numsim_check(kernel(**options))['ok'])
 
     def test_reference_matches_a_plain_loop(self):
         """The rule written out with exact fractions for a few rows of every case."""
@@ -366,6 +401,111 @@ class TopKTopPTests(SelectionContract, unittest.TestCase):
             change(inputs)
             with self.subTest(contract=change.__name__), self.assertRaises(ValueError):
                 o.reference(inputs)
+
+
+class TopKVarlenTests(SelectionContract, unittest.TestCase):
+    TASK = 'top_k_varlen'
+    ACTIVE = True
+    REJECTED = {
+        'length_ignored': ({'length': lambda n: np.full_like(n, 65536)}, ['random_lengths', 'boundary_lengths', 'timed_lengths']),
+        'one_score_past_the_length': ({'length': lambda n: np.minimum(n + 1, 65536)}, ['random_lengths', 'boundary_lengths']),
+        'last_score_ignored': ({'length': lambda n: np.maximum(n - 1, 0)}, ['last_positions', 'boundary_lengths']),
+        'last_64_dropped_unless_full': ({'length': lambda n: n // 64 * 64}, ['last_positions', 'boundary_lengths']),
+        'length_of_the_next_row': ({'length': lambda n: np.roll(n, -1)}, ['random_lengths', 'timed_lengths']),
+        'ordered_by_score': ({'order': 'score'}, ['random_lengths', 'last_positions', 'timed_lengths']),
+        # The chosen positions of one of 16 chunks after those of another.
+        'ordered_inside_chunks': ({'order': 'chunks'}, ['random_lengths', 'timed_lengths']),
+        'ties_to_the_higher_position': ({'ties': 'higher'}, ['ties_at_the_cut', 'all_equal', 'first_positions']),
+        'ties_inside_chunks': ({'ties': 'chunks'}, ['ties_at_the_cut', 'all_equal']),
+        'ties_all_kept': ({'ties': 'all'}, ['ties_at_the_cut']),
+        'ties_dropped': ({'ties': 'none'}, ['ties_at_the_cut', 'all_equal']),
+        'bf16_ranking': ({'rank': lambda x: x.astype(BF16)}, ['last_bit_differences', 'random_lengths']),
+        'fp16_ranking': ({'rank': lambda x: x.astype('float16')}, ['last_bit_differences', 'random_lengths']),
+        'low_10_bits_ignored': ({'rank': lambda x: (x.view('int32') & ~1023).view(F32)}, ['last_bit_differences']),
+        'last_bit_ignored': ({'rank': lambda x: (x.view('int32') & ~1).view(F32)}, ['last_bit_differences']),
+        'magnitudes_ranked': ({'rank': np.abs}, ['random_lengths', 'all_negative', 'wide_magnitudes']),
+        # The bits compared as signed integers: negative scores in the reverse order.
+        'bits_ranked': ({'rank': lambda x: x.view('int32')}, ['all_negative', 'first_positions']),
+        'negative_scores_never_chosen': ({'rank': lambda x: np.maximum(x, 0)}, ['all_negative']),
+        'one_less_chosen': ({'k': 2047}, ['random_lengths', 'timed_lengths']),
+        'short_rows_filled_with_0': ({'fill': 0}, ['random_lengths', 'boundary_lengths']),
+        'short_rows_filled_with_the_length': ({'fill': 65536}, ['random_lengths', 'boundary_lengths']),
+        'short_rows_not_filled': ({'fill': None}, ['random_lengths', 'boundary_lengths']),
+        'row_of_2048_as_empty': ({'length': lambda n: np.where(n == 2048, 0, n)}, ['boundary_lengths'])}
+
+    def kernel(self, *, length=None, rank=None, order='position', ties='lower', k=None, fill=-1):
+        o = self.oracle
+        chunk = o.S // 16
+
+        def choose(x):
+            place = np.arange(len(x))
+            most = min(k or o.K, len(x))
+            first = {'lower': place, 'higher': -place, 'chunks': place % chunk}.get(ties, place)
+            ranked = np.lexsort((place, first, -x.astype('float64')))
+            chosen = ranked[:most]
+            if ties in ('all', 'none') and most < len(x):
+                tied = x[ranked] == x[ranked[most]]
+                chosen = ranked[(np.arange(len(x)) < most) & ~tied] if ties == 'none' else \
+                    ranked[(np.arange(len(x)) < most) | tied]
+            if order == 'position':
+                chosen = np.sort(chosen)
+            elif order == 'chunks':
+                chosen = chosen[np.lexsort((chosen, -(chosen // chunk)))]
+            return chosen[:o.K]
+
+        def run(state):
+            lengths = state['SEQ_LEN'] if length is None else length(state['SEQ_LEN'])
+            out = state['OUT'].copy()
+            for b, n in enumerate(lengths):
+                x = state['SCORES'][b, :n]
+                chosen = choose(x if rank is None else rank(x))
+                out[b, :len(chosen)] = chosen
+                if fill is not None:
+                    out[b, len(chosen):] = fill
+            return {**state, 'OUT': out}
+        return run
+
+    def test_reference_matches_sorted_pairs(self):
+        """The rule written out: (score, position) pairs sorted by falling score, then rising position."""
+        for name, (state, expected) in self.prepared.items():
+            for b in (0, 1, 2, 3, 17):
+                n = int(state['SEQ_LEN'][b])
+                pairs = sorted((-float(x), i) for i, x in enumerate(state['SCORES'][b, :n]))[:2048]
+                want = sorted(i for _, i in pairs)
+                with self.subTest(case=name, row=b):
+                    self.assertEqual(expected['OUT'][b].tolist(), want + [-1] * (2048 - len(want)))
+
+    def test_cases_hold_what_they_are_made_for(self):
+        o, state = self.oracle, {name: state for name, (state, _) in self.prepared.items()}
+        out = {name: expected['OUT'] for name, (_, expected) in self.prepared.items()}
+        for name, inputs in [*state.items(), o.numsim_case()]:
+            for x, n in zip(inputs['SCORES'], inputs['SEQ_LEN']):  # what follows a row is larger than its scores
+                if name != 'wide_magnitudes' and name != 'mixed' and n < o.S:
+                    self.assertGreater(x[n], x[:n].max(initial=-np.inf))
+        lengths = state['random_lengths']['SEQ_LEN']
+        self.assertGreaterEqual((lengths > o.K).sum(), 48)
+        self.assertGreaterEqual((lengths <= o.K).sum(), 16)
+        self.assertEqual(set(state['boundary_lengths']['SEQ_LEN'].tolist()), set(o.EDGES))
+        self.assertEqual(set(state['timed_lengths']['SEQ_LEN'].tolist()), set(o.TIMED_LENGTHS))
+        self.assertEqual((min(o.TIMED_LENGTHS), max(o.TIMED_LENGTHS)), (2048, 65536))
+        for b, n in enumerate(state['ties_at_the_cut']['SEQ_LEN']):
+            if n > 4096:  # the last chosen score has equal ones that are not chosen
+                x = state['ties_at_the_cut']['SCORES'][b, :n]
+                self.assertGreater((x >= x[out['ties_at_the_cut'][b]].min()).sum(), o.K)
+        for b, n in enumerate(state['last_positions']['SEQ_LEN']):
+            self.assertEqual(out['last_positions'][b].max(), n - 1)
+        x, n = state['last_bit_differences']['SCORES'][0], state['last_bit_differences']['SEQ_LEN'][0]
+        self.assertEqual(len(np.unique(x[:n])), n)
+
+    def test_scores_and_lengths_outside_the_contract_are_refused(self):
+        good, _ = self.prepared['random_lengths']
+        for name, (buffer, at, value) in {'negative_zero': ('SCORES', (0, 0), -0.0), 'subnormal': ('SCORES', (3, 5), 1e-40),
+                                          'subnormal_past_the_length': ('SCORES', (3, 65535), 1e-40),
+                                          'negative_length': ('SEQ_LEN', 7, -1), 'long_row': ('SEQ_LEN', 7, 65537)}.items():
+            inputs = {k: v.copy() for k, v in good.items()}
+            inputs[buffer][at] = value
+            with self.subTest(contract=name), self.assertRaises(ValueError):
+                self.oracle.reference(inputs)
 
 
 class RopeKvAppendTests(SelectionContract, unittest.TestCase):

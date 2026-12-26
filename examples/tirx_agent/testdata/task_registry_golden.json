@@ -478,7 +478,13 @@
    0.041952,
    "top_k_top_p_worker.py",
    "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
-   "8a0f8226ae937e0426caf8a0551d6ac1fdfb4432324cc94f5c6146c4639f1972"
+   "bb46b60ad52f4d6de29c8f3a0897eb33330c3eb5ab8e96920ba595f0227ed97c"
+  ],
+  "top_k_varlen_fp32_b200_64_65536_k2048_v1": [
+   0.038528,
+   "top_k_varlen_worker.py",
+   "a55a34535e8e134abb204520b9ff894d08cc7c0b95ba567257685bbcde8ca17f",
+   "6ff3f9c1d120ce32bba3286adf707e8a6b87bdb87ed94a0536338a7cfa580005"
   ]
  },
  "committed_jsonl_sha256": {
@@ -512,7 +518,8 @@
   "tasks": "de98f6077ceca22b80ef1dfa93d6c9fa50dd555d078bdc478794ad0ca8454526",
   "top_k_top_p": "dac239b5c7f50508f472d12d219617cad178cc2a433fc8357b09d5a22f2a21a0",
   "causal_conv_silu": "16674e04cee6b8b6a7388abd031a015dd8fcf6985f91b8174ffc96131d0d92a9",
-  "attention_residual": "35f4da8c1bf05bbcd3381b1f564e060128fb9426f61b4f243a3447996133fdbb"
+  "attention_residual": "35f4da8c1bf05bbcd3381b1f564e060128fb9426f61b4f243a3447996133fdbb",
+  "top_k_varlen": "52a35a68f546245f4b8f7817e5e70d38ccb3aec5471d6eebb6c294ab25250203"
  },
  "default_image": {
   "gemm": "sha256:c3eccc8b0b5b5da5f32e679c1ff7adc9e777a35b88c5781d025e073ba41f451c"
@@ -550,7 +557,8 @@
   "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4",
   "top_k_top_p": "top_k_top_p_fp32_b200_64_32000_v1",
   "causal_conv_silu": "causal_conv_silu_bf16_b200_32_16384_4096_w4_v1",
-  "attention_residual": "attention_residual_bf16_b200_1024_8_7168_v1"
+  "attention_residual": "attention_residual_bf16_b200_1024_8_7168_v1",
+  "top_k_varlen": "top_k_varlen_fp32_b200_64_65536_k2048_v1"
  },
  "harness_calibration_tasks": [
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
@@ -624,7 +632,8 @@
   "silu_and_mul_bf16_b200_512_14336_v1",
   "silu_and_mul_bf16_b200_768_8192_v3",
   "silu_and_mul_bf16_b200_768_8192_v4",
-  "top_k_top_p_fp32_b200_64_32000_v1"
+  "top_k_top_p_fp32_b200_64_32000_v1",
+  "top_k_varlen_fp32_b200_64_65536_k2048_v1"
  ],
  "kcoral_evaluator": {
   "gemm/1024": {
@@ -777,7 +786,8 @@
   "a72f9233e612ff994f87156401e31e14e06b61c29fa8aa82d9df9e954cd20ab0",
   "bffaf58295301ce130a6e847d4446e61daf4a86fe907e1b22677c6500fda4906",
   "16674e04cee6b8b6a7388abd031a015dd8fcf6985f91b8174ffc96131d0d92a9",
-  "35f4da8c1bf05bbcd3381b1f564e060128fb9426f61b4f243a3447996133fdbb"
+  "35f4da8c1bf05bbcd3381b1f564e060128fb9426f61b4f243a3447996133fdbb",
+  "52a35a68f546245f4b8f7817e5e70d38ccb3aec5471d6eebb6c294ab25250203"
  ],
  "task_prompt_errors": {
   "(128, 0, 1, 'gemm')": "ValueError",

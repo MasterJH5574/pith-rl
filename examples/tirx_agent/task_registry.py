@@ -330,21 +330,38 @@ def find_task_id(task_id):
     return None
 
 
-def reference_time(control_ms, pytorch_ms):
-    """The reference of the from-scratch reward: the faster of our control kernel and PyTorch, and which one it is."""
-    for name, value in (('control', control_ms), ('PyTorch', pytorch_ms)):
+def reference_time(control_ms, pytorch_ms, **library):
+    """The reference of the from-scratch reward: the fastest of our control kernel, PyTorch and, given library_ms, a
+    kernel of another library, and which one it is."""
+    if library.keys() - {'library_ms'}:
+        raise TypeError(f'unknown times: {sorted(library)}')
+    times = {'control': control_ms, 'pytorch': pytorch_ms, **({'library': library['library_ms']} if library else {})}
+    for name, value in times.items():
         if not _positive(value):
             raise ValueError(f'no {name} time: {value!r}')
-    return {'reference_ms': min(control_ms, pytorch_ms),
-            'reference_from': 'control' if control_ms <= pytorch_ms else 'pytorch'}
+    fastest = min(times, key=times.get)  # the first of equal ones
+    return {'reference_ms': times[fastest], 'reference_from': fastest}
+
+
+def library_source(entry):
+    """{'library_ms': ...} of a calibration entry that has a library's time, else {}. The time needs its origin beside it:
+    library = {'name', 'version', 'sha256' of the file that was run}; ValueError without."""
+    if 'library_ms' not in entry and 'library' not in entry:
+        return {}
+    library = entry.get('library')
+    if (not isinstance(library, dict) or set(library) != {'name', 'version', 'sha256'}
+            or not all(isinstance(value, str) and value for value in library.values())
+            or not re.fullmatch('[0-9a-f]{64}', library['sha256'])):
+        raise ValueError(f'a library time needs its name, version and sha256: {library!r}')
+    return {'library_ms': entry.get('library_ms')}
 
 
 def checked_reference(task_id, entry):
     """The reference_ms of a calibration entry. A registry task needs both recorded times (control_ms, pytorch_ms), and
-    the reference that reference_time makes of them; an entry of a retired task ID has its one time only."""
+    the reference that reference_time makes of them and of library_ms, if the entry has one; an entry of a retired task ID has its one time only."""
     if find_task_id(task_id) is not None or 'control_ms' in entry or 'pytorch_ms' in entry:
         try:
-            expected = reference_time(entry.get('control_ms'), entry.get('pytorch_ms'))
+            expected = reference_time(entry.get('control_ms'), entry.get('pytorch_ms'), **library_source(entry))
         except ValueError as error:
             raise UncalibratedTask(f'{task_id} has no usable B200 reference time: {error}') from error
         if any(entry.get(key) != value for key, value in expected.items()):

@@ -9,13 +9,19 @@ refused before anything is written. A file that differs only in its numsim_case(
 what was added for it is the same one: the run's copy of it (evaluations/gpu/trusted, or the checkout TREE that
 measured) shows that, and the entry gets this checkout's digest of the oracle. So evidence can be recorded again after such a change, which brings the digests up to date.
 
-usage: record_calibration.py [--measured-with TREE] DIRECTORY...
+--library DIRECTORY is the evidence of ENOUGH requests that also ran a kernel of another library (library_probe.py, which was
+added to the oracle in that run's checkout). Its time goes into the entry of the same task as library_ms, with the
+library's name, version and file hash, if every request found its output correct on every test case; the reference is then
+the fastest of the three. The task's entry comes from a DIRECTORY, or is the recorded one.
+
+usage: record_calibration.py [--measured-with TREE] [--library DIRECTORY]... [DIRECTORY...]
 """
 import argparse
 import ast
 import json
 import os
 from pathlib import Path
+from statistics import median
 import sys
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parent)]
@@ -54,6 +60,45 @@ def checked(directory, tree=None):
     if entry['reference_from'] == 'pytorch' and len(result['reports']) < ENOUGH:
         raise SystemExit(f"{directory}: PyTorch is the reference, which takes {ENOUGH} requests, not {len(result['reports'])}")
     return task_id, entry, result['reports']
+
+
+def library_time(directory):
+    """(task_id, {'library_ms', 'library'}) of the evidence of a run with library_probe.py; refused unless each request ran
+    this checkout's files, with nothing but an addition at the end of the oracle, and found the library correct on all cases."""
+    result = json.loads((Path(directory) / 'result.json').read_text())
+    task_id, reports = result['task_id'], result.get('reports', [])
+    found = task_registry.find_task_id(task_id)
+    if result['status'] != 'completed' or found is None or len(reports) < ENOUGH:
+        raise SystemExit(f"{directory}: status {result['status']}, task {task_id}, {len(reports)} of {ENOUGH} requests: no library time")
+    task, shape = found
+    _, _, reference, files = task_registry.trusted_files(task.name, shape.label)
+    folder = Path(directory) / 'evaluations/gpu/trusted'
+    ran = (folder / reference).read_text()
+    if not ran.startswith(files[reference]):
+        raise SystemExit(f"{directory}: its oracle does not begin with this checkout's {reference}")
+    times, libraries = [], []
+    for report in reports:
+        changed = changed_files(report, {**files, reference: ran}, [folder])
+        if changed or report['device_uuid'] != DEVICE or not timed_with(report):
+            raise SystemExit(f"{directory}: not this checkout's files, timer and judge GPU ({changed or 'device or timer'})")
+        cases = [case.get('library', {}) for case in report['correctness_cases']]
+        if report.get('correct') is not True or not cases or not all(case.get('ok') is True for case in cases):
+            raise SystemExit(f'{directory}: the library is not correct on every case: {[case.get("error", case.get("ok")) for case in cases]}')
+        if 'ms' not in cases[-1]:
+            raise SystemExit(f'{directory}: a request did not time the library')
+        times.append(cases[-1]['ms'])
+        libraries.append(cases[-1]['source'])
+    if any(library != libraries[0] for library in libraries):
+        raise SystemExit(f'{directory}: its requests ran different libraries')
+    return task_id, {'library_ms': median(times), 'library': libraries[0]}
+
+
+def with_library(task_id, entry, library):
+    """The entry with a library's time, and the reference that all its times give."""
+    entry = {**entry, **library}
+    entry.update(task_registry.reference_time(entry['control_ms'], entry['pytorch_ms'], **task_registry.library_source(entry)))
+    task_registry.checked_reference(task_id, entry)
+    return entry
 
 
 def timed_with(report):
@@ -148,9 +193,20 @@ def save(path, data, indent):
     os.replace(temporary, path)
 
 
-def main(directories, tree=None):
+def main(directories, tree=None, libraries=()):
     recorded = [checked(directory, tree) for directory in directories]
     calibration = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
+    timed = dict(map(library_time, libraries))
+    for task_id, _, _ in recorded:
+        if 'library_ms' in calibration['tasks'].get(task_id, {}) and task_id not in timed:
+            raise SystemExit(f'{task_id} has a library time: give its evidence too (--library)')
+    present = {task_id for task_id, _, _ in recorded}
+    for task_id in timed.keys() - present:
+        if task_id not in calibration['tasks']:
+            raise SystemExit(f'{task_id} has no calibration to add a library time to')
+        recorded.append((task_id, calibration['tasks'][task_id], []))
+    recorded = [(task_id, with_library(task_id, entry, timed[task_id]) if task_id in timed else entry, reports)
+                for task_id, entry, reports in recorded]
     baselines, golden = json.loads(BASELINES.read_text()), json.loads(GOLDEN.read_text())
     for task_id, entry, reports in recorded:
         calibration['pending'].pop(task_id, None)
@@ -159,10 +215,12 @@ def main(directories, tree=None):
         golden['calibration'][task_id] = [entry[k] for k in ('reference_ms', 'worker', 'worker_sha256', 'reference_sha256')]
         rows = [((r['service_instance_id'], r['service_request_id']), task_id, r['baseline_ms'], True,
                  r['compiler_version']) for r in reports]
-        baselines['tasks'].update(baseline_times.summarize(rows))
-        baselines['compiler_versions'] = baseline_times.compilers(rows, baselines['compiler_versions'])
+        if rows:
+            baselines['tasks'].update(baseline_times.summarize(rows))
+            baselines['compiler_versions'] = baseline_times.compilers(rows, baselines['compiler_versions'])
         print(f"{task_id}: reference_ms {old} -> {entry['reference_ms']} ({entry['reference_from']}); control {entry['control_ms']}, "
-              f"PyTorch {entry['pytorch_ms']}, {entry['pytorch_range_ms']} over {entry['requests']} requests")
+              f"PyTorch {entry['pytorch_ms']}, {entry['pytorch_range_ms']} over {entry['requests']} requests"
+              + (f"; {entry['library']['name']} {entry['library_ms']}" if 'library' in entry else ''))
     golden['calibration'] = dict(sorted(golden['calibration'].items()))
     golden['harness_calibration_tasks'] = sorted(calibration['tasks'])
     baselines['tasks'] = dict(sorted(baselines['tasks'].items()))
@@ -174,6 +232,9 @@ def main(directories, tree=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--measured-with', metavar='TREE')
-    parser.add_argument('directories', nargs='+')
+    parser.add_argument('--library', metavar='DIRECTORY', action='append', default=[])
+    parser.add_argument('directories', nargs='*')
     args = parser.parse_args()
-    main(args.directories, args.measured_with)
+    if not args.directories + args.library:
+        parser.error('nothing to record')
+    main(args.directories, args.measured_with, args.library)

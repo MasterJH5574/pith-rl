@@ -193,5 +193,30 @@
     "sha256": "f6d3e79cff14a132d34f486ca38255063dee552ccf75592415bd04c1e99db69a",
     "source": "rl/controls/attention_residual.py with this shape's constants",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gemm_bf16_nvfp4": {
+    "sha256": "1d292291d286d49bccf7a005ee2181626e176259322b57446bf4e66abe0323f3",
+    "source": "rl/controls/gemm_mlp.py with 256x128 tiles, whose weight tiles are decoded in shared memory: TMA brings the packed E2M1 codes and E4M3 scales, four warps write code times scale as BF16 (conversions as in tirx_kernels ported/msa/sparse_atten_fwd_nvfp4_kv.py), and the epilogue divides by GB",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gemm_bf16_fp8": {
+    "sha256": "6a93e0ba34c4980a6ce99ff4ab5ce2c33ab514bf24e30cbc878ba8bc4e32fb90",
+    "source": "rl/controls/gemm_bf16_nvfp4.py for E4M3 codes and one scale: the decoding warps convert pairs with cvt.rn.bf16x2.e4m3x2 (as in tirx_kernels msa/msa_prefill_multishape.py), and the epilogue multiplies by SB",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "top_k_varlen": {
+    "sha256": "2eddf9e7c4390c215e7c4c4ab85f36849f2075c014c233a241f08f79847ec49b",
+    "source": "Written for the task in TIRx-lite: three rounds of radix histograms find the K-th largest score of a row (as rl/controls/top_k_top_p.py; the radix selection of tirx_kernels 0.1.3 ported/flashinfer/topk/radix_topk_single_cta.py uses 8-bit digits), then two scans over 1024 threads place the chosen positions in order",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gemm_bf16_nvfp4_m128_n17920_k5120": {
+    "sha256": "b315ba067bc0734b5d62a88bfdaa0249fd99418dbcdd7b1a132075458e6e76d8",
+    "source": "rl/controls/gemm_bf16_nvfp4.py with 128x128 tiles",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "paged_gqa_decode_fp8kv": {
+    "sha256": "b316192c43a3e782d51ce6904e68901dd7e787aaac836d2832da967bcb145973",
+    "source": "rl/controls/paged_gqa_decode.py for an E4M3 cache: TMA loads up to four pages ahead into shared memory, codes are converted to BF16 (cvt.rn.bf16x2.e4m3x2) and widened to FP32, and the two scales go into the queries and the output",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

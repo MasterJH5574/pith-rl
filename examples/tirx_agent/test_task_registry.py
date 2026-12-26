@@ -239,6 +239,25 @@ class RegistryRefusalTests(unittest.TestCase):
                 check(task_id, entry)
         self.assertEqual(check('a_retired_id_v1', {'reference_ms': .6}), .6)
 
+    def test_a_library_time_with_its_origin_can_be_the_reference(self):
+        time, check = task_registry.reference_time, task_registry.checked_reference
+        self.assertEqual(time(.05, .8, library_ms=.04), {'reference_ms': .04, 'reference_from': 'library'})
+        self.assertEqual(time(.05, .8, library_ms=.06), {'reference_ms': .05, 'reference_from': 'control'})
+        self.assertEqual(time(.05, .03, library_ms=.04), {'reference_ms': .03, 'reference_from': 'pytorch'})
+        for wrong in (None, 0, float('nan')):
+            with self.assertRaises(ValueError):
+                time(.05, .8, library_ms=wrong)
+        task_id, library = generate.TASK_IDS['gemv_decode'], {'name': 'any', 'version': '1.2', 'sha256': 'a' * 64}
+        entry = {'control_ms': .05, 'pytorch_ms': .8, 'library_ms': .04, 'library': library,
+                 'reference_ms': .04, 'reference_from': 'library'}
+        self.assertEqual(check(task_id, entry), .04)
+        without = lambda *names: {k: v for k, v in entry.items() if k not in names}
+        for wrong in (without('library'), without('library_ms'), {**entry, 'library': {**library, 'sha256': 'a'}},
+                      {**entry, 'library': {**library, 'version': ''}}, {**entry, 'library': {'name': 'any'}},
+                      {**entry, 'reference_ms': .05, 'reference_from': 'control'}):
+            with self.subTest(entry=wrong), self.assertRaisesRegex(UncalibratedTask, task_id):
+                check(task_id, wrong)
+
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
         task_id = 'example_task_v1'
@@ -317,7 +336,8 @@ class RegistryRefusalTests(unittest.TestCase):
                     ('add_rmsnorm', 't768_d7168'), ('mxfp8_quantize', 't512_d14336'),
                     ('nvfp4_quantize', 't512_d14336'), ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'),
                     ('gqa_window_attention', 's8192_hq4_hkv1_d256_w512'),
-                    ('causal_conv_silu', 'n2048_t4096_c5376_w4'), ('attention_residual', 'm2048_k2_h7168')]
+                    ('causal_conv_silu', 'n2048_t4096_c5376_w4'), ('attention_residual', 'm2048_k2_h7168'),
+                    ('gemm_bf16_nvfp4', 'm128_n17920_k5120')]
         self.assertEqual(set(task_registry.shape_controls()), set(variants))
         shape_pins = task_registry.shape_file_pins()
         for name, label in variants:
@@ -388,7 +408,8 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_a_held_task_runs_but_is_in_no_training_rows(self):
         hold = task_registry.training_hold()
-        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm', 'video_qkv_projection'})
+        self.assertEqual(set(hold), {'moe_routing', 'top_k_top_p', 'grouped_mxfp8_gemm', 'video_qkv_projection',
+                                     'gemm_bf16_fp8', 'top_k_varlen'})
         for path in [ROOT / 'setup/tirx-b200/rl/tasks.jsonl', *(ROOT / 'setup/tirx-b200/rl/data').glob('*/tasks.jsonl')]:
             with self.subTest(file=str(path)):
                 rows = [json.loads(line)['metadata']['task'] for line in path.read_text().splitlines()]
@@ -423,7 +444,7 @@ class RegistryRefusalTests(unittest.TestCase):
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
                           'mxfp8_gemm', 'nvfp4_gemm', 'gqa_varlen_prefill', 'mla_decode', 'moe_routing',
                           'top_k_top_p', 'grouped_mxfp8_gemm', 'rope_kv_append', 'causal_conv_silu',
-                          'attention_residual'])
+                          'attention_residual', 'top_k_varlen'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

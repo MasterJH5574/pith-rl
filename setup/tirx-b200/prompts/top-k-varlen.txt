@@ -1,0 +1,24 @@
+Implement a large top-k over rows of different lengths on B200 (sm_100a), as a sparse
+attention uses it to choose its keys. SCORES is contiguous FP32 [64,65536], SEQ_LEN is
+int32 [64] and OUT is contiguous int32 [64,2048]. Row b has n = SEQ_LEN[b] scores,
+SCORES[b,0:n], with 0 <= n <= 65536. For each row:
+  if n > 2048, choose the 2048 largest scores; of equal scores the one at the lower
+  position is chosen first, so the choice is unique
+  otherwise choose all n
+  OUT[b,:] holds the positions of the chosen scores (0 .. n-1) in increasing order,
+  then -1 in the remaining entries
+The elements of SCORES at and past position n are left over from earlier use: they hold
+arbitrary finite values, many of them larger than the row's scores, and must not be
+chosen. Every element of SCORES is +0 or a normal number of either sign (no -0, no
+subnormals, no infinities, no NaN). The lengths and scores change from call to call, and
+the lengths differ widely from row to row. Preserve the inputs and write every output
+element.
+The independent evaluator requires every entry of OUT to be exact. Different scores may
+differ only in their last bit; ranking rounded scores does not pass. Choose instructions
+freely.
+
+Write /workspace/kernel.py exporting top_k_varlen(SCORES,SEQ_LEN,OUT) in one of the accepted forms described in
+/opt/tirx-docs/TOP_K_VARLEN.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

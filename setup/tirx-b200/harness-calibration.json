@@ -519,7 +519,7 @@
       "requests": 3,
       "worker": "top_k_top_p_worker.py",
       "worker_sha256": "6c38cec47e64289e85f8951a193c571e53a64c522b3612b940ee1e07a07bd4fb",
-      "reference_sha256": "8a0f8226ae937e0426caf8a0551d6ac1fdfb4432324cc94f5c6146c4639f1972",
+      "reference_sha256": "bb46b60ad52f4d6de29c8f3a0897eb33330c3eb5ab8e96920ba595f0227ed97c",
       "timing_backends": [
         "cupti",
         "cupti",
@@ -1342,6 +1342,34 @@
         "cupti",
         "cupti"
       ]
+    },
+    "top_k_varlen_fp32_b200_64_65536_k2048_v1": {
+      "reference_ms": 0.038528,
+      "reference_from": "library",
+      "control_ms": 0.056128,
+      "pytorch_ms": 0.3715355,
+      "pytorch_range_ms": [
+        0.2849435,
+        0.392463
+      ],
+      "requests": 9,
+      "worker": "top_k_varlen_worker.py",
+      "worker_sha256": "a55a34535e8e134abb204520b9ff894d08cc7c0b95ba567257685bbcde8ca17f",
+      "reference_sha256": "6ff3f9c1d120ce32bba3286adf707e8a6b87bdb87ed94a0536338a7cfa580005",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ],
+      "library_ms": 0.038528,
+      "library": {
+        "name": "FlashInfer top_k_ragged_transform (deterministic, ties small)",
+        "version": "v0.6.18",
+        "sha256": "2d16fcbcc08ccabfc7f535dccacd446dcbe37ab3cfd18a8a95a51dddcab5deb3"
+      }
     }
   },
   "pending": {
@@ -1354,6 +1382,26 @@
       "worker": "video_qkv_projection_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh video_qkv_projection (control rl/controls/video_qkv_projection.py), then record_calibration.py moves this entry into tasks"
+    },
+    "gemm_bf16_nvfp4_b200_512_4096_4096_v1": {
+      "worker": "gemm_bf16_nvfp4_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_nvfp4 (control rl/controls/gemm_bf16_nvfp4.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "gemm_bf16_nvfp4_b200_128_17920_5120_v1": {
+      "worker": "gemm_bf16_nvfp4_m128_n17920_k5120_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh gemm_bf16_nvfp4 --shape m128_n17920_k5120 (control rl/controls/gemm_bf16_nvfp4_m128_n17920_k5120.py), then record it with rl/record_calibration.py"
+    },
+    "gemm_bf16_fp8_b200_512_3584_3584_v1": {
+      "worker": "gemm_bf16_fp8_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_fp8 (control rl/controls/gemm_bf16_fp8.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1": {
+      "worker": "paged_gqa_decode_fp8kv_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh paged_gqa_decode_fp8kv (control rl/controls/paged_gqa_decode_fp8kv.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }

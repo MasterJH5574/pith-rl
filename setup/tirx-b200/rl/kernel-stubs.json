@@ -167,6 +167,26 @@
                      ["Q_NORM_W", [128], "bfloat16"], ["K_NORM_W", [128], "bfloat16"],
                      ["COS_SIN", [4096, 96], "bfloat16"], ["POSITIONS", [512], "int32"],
                      ["OUT", [512, 16, 3, 128], "bfloat16"]]
+    },
+    "gemm_bf16_nvfp4": {
+      "task_id": "gemm_bf16_nvfp4_b200_512_4096_4096_v1",
+      "parameters": [["A", [1024, 4096], "bfloat16"], ["B", [4096, 2048], "uint8"], ["SFB", [4096, 256], "uint8"],
+                     ["GB", [1], "float32"], ["D", [1024, 4096], "bfloat16"]]
+    },
+    "gemm_bf16_fp8": {
+      "task_id": "gemm_bf16_fp8_b200_512_3584_3584_v1",
+      "parameters": [["A", [1024, 3584], "bfloat16"], ["B", [3584, 3584], "uint8"], ["SB", [1], "float32"],
+                     ["D", [1024, 3584], "bfloat16"]]
+    },
+    "top_k_varlen": {
+      "task_id": "top_k_varlen_fp32_b200_64_65536_k2048_v1",
+      "parameters": [["SCORES", [64, 65536], "float32"], ["SEQ_LEN", [64], "int32"], ["OUT", [64, 2048], "int32"]]
+    },
+    "paged_gqa_decode_fp8kv": {
+      "task_id": "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1",
+      "parameters": [["Q", [16, 16, 256], "bfloat16"], ["K_CACHE", [576, 64, 4, 256], "uint8"],
+                     ["V_CACHE", [576, 64, 4, 256], "uint8"], ["K_SCALE", [1], "float32"], ["V_SCALE", [1], "float32"],
+                     ["PAGE_TABLE", [16, 64], "int32"], ["KV_LEN", [16], "int32"], ["O", [16, 16, 256], "bfloat16"]]
     }
   }
 }

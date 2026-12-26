@@ -1,0 +1,31 @@
+{
+  "name": "paged_gqa_decode_fp8kv",
+  "status": "cpu_only",
+  "summary": "Paged GQA decode attention over an FP8 KV cache, head dimension 256: 16 sequences of one BF16 query token [16, 16, 256] against E4M3 pages [576, 64, 4, 256] with one float32 scale for the keys and one for the values (page table, lengths 256..4096), BF16 O.",
+  "entry": "paged_gqa_decode_fp8kv",
+  "parameters": ["Q", "K_CACHE", "V_CACHE", "K_SCALE", "V_SCALE", "PAGE_TABLE", "KV_LEN", "O"],
+  "prompt": "paged-gqa-decode-fp8kv.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "paged_gqa_decode_fp8kv", "docs": "PAGED_GQA_DECODE_FP8KV.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "paged_gqa_decode_fp8kv_reference.numsim_case (mixed), assessed by paged_gqa_decode_fp8kv_reference.assess"
+  },
+  "oracle": {
+    "module": "paged_gqa_decode_fp8kv_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "length_extremes", "newest_key_dominates", "uniform_mean", "head_scales", "page_edge_peaks", "far_apart_scales", "e4m3_subnormal_codes", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "quant_formats.py", "paged_gqa_decode_reference.py", "paged_gqa_decode_fp8kv_reference.py"],
+  "default_shape": "b16_hq16_hkv4_d256_p64",
+  "shapes": {
+    "b16_hq16_hkv4_d256_p64": {
+      "task_id": "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1",
+      "prompt_fields": {},
+      "worker": "paged_gqa_decode_fp8kv_worker.py",
+      "reference": "paged_gqa_decode_fp8kv_reference.py",
+      "generated_files": {"paged_gqa_decode_fp8kv_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('paged_gqa_decode_fp8kv_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

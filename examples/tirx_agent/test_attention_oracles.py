@@ -285,6 +285,18 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
             return {**state, 'O': out.astype(BF16)}
         return run
 
+    def cache_values(self, inputs):
+        """The key and value of every row of the cache."""
+        return inputs
+
+    def garbage(self, inputs):
+        """The magnitude of what fills the keys no sequence owns."""
+        return self.oracle.GARBAGE
+
+    def ramp_position(self, k):
+        """The position that keys [n, D] of newest_key_dominates hold."""
+        return 32 * k[:, 0] + k[:, 1]
+
     def test_a_read_past_the_last_row_of_the_page_table_leaves_the_buffer(self):
         # As in mla_decode (5498018.522 episode 13): with a short sequence last, such a read stayed inside the buffer.
         o = self.oracle
@@ -298,20 +310,22 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
         cases = dict(o.cases(0))
         uniform = cases['uniform_mean']
         expected = o.reference(uniform)['O']
+        values = self.cache_values(uniform)
         for b in range(o.B):
             n = int(uniform['KV_LEN'][b])
-            v = o.gather(uniform['V_CACHE'], uniform['PAGE_TABLE'][b], n).astype('float64').mean(axis=0)
+            v = o.gather(values['V_CACHE'], uniform['PAGE_TABLE'][b], n).astype('float64').mean(axis=0)
             for h in range(o.HQ):
                 self.assertTrue(np.allclose(expected[b, h], v[h // o.GROUP], rtol=1e-12, atol=1e-12))
         for name, inputs in cases.items():
             with self.subTest(case=name):
                 used = o.check_layout(inputs['PAGE_TABLE'], inputs['KV_LEN'])
+                keys = self.cache_values(inputs)['K_CACHE']
                 tail = []
                 for b in range(o.B):
                     n = int(inputs['KV_LEN'][b])
                     last = inputs['PAGE_TABLE'][b, (n - 1) // o.PAGE]
-                    tail.append(inputs['K_CACHE'][last, n % o.PAGE:].astype('float64') if n % o.PAGE else np.zeros(0))
-                self.assertTrue(all((np.abs(t) == o.GARBAGE).all() for t in tail))
+                    tail.append(keys[last, n % o.PAGE:].astype('float64') if n % o.PAGE else np.zeros(0))
+                self.assertTrue(all((np.abs(t) == self.garbage(inputs)).all() for t in tail))
                 self.assertEqual(int(used.sum()), sum(-(-int(n) // o.PAGE) for n in inputs['KV_LEN']))
 
     def test_newest_key_dominates_every_length(self):
@@ -319,13 +333,13 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
         4-per-position ramp from position 0."""
         o = self.oracle
         inputs = dict(o.cases(0))['newest_key_dominates']
-        expected = o.reference(inputs)['O']
+        expected, values = o.reference(inputs)['O'], self.cache_values(inputs)
         lengths = [int(n) for n in inputs['KV_LEN']]
         self.assertTrue(any(n > 1024 for n in lengths))
         for b, n in enumerate(lengths):
-            k = o.gather(inputs['K_CACHE'], inputs['PAGE_TABLE'][b], n).astype('float64')
-            v = o.gather(inputs['V_CACHE'], inputs['PAGE_TABLE'][b], n).astype('float64')
-            j = 32 * k[:, 0, 0] + k[:, 0, 1]
+            k = o.gather(values['K_CACHE'], inputs['PAGE_TABLE'][b], n).astype('float64')
+            v = o.gather(values['V_CACHE'], inputs['PAGE_TABLE'][b], n).astype('float64')
+            j = self.ramp_position(k[:, 0])
             self.assertEqual(j[-1], min(n - 1, 1023))
             if n <= 1024:
                 self.assertTrue((j == np.arange(n)).all())
@@ -604,6 +618,106 @@ class PagedGqaDecodeB64Tests(PagedGqaDecodeTests):
         o = self.oracle
         extra = o.MIN_LEN * (o.MAX_LEN / o.MIN_LEN) ** ((np.arange(o.B) + 0.5) / o.B) - o.MIN_LEN
         return o.MIN_LEN + extra * min(1.0, (o.TOKENS - o.PAGE * o.B - o.MIN_LEN * o.B) / extra.sum())
+
+
+class PagedGqaDecodeFp8KvTests(PagedGqaDecodeTests):
+    """paged_gqa_decode's kernels on a cache they decode first, and the mistakes the decoding adds."""
+    TASK = 'paged_gqa_decode_fp8kv'
+    ACTIVE = False
+    ACCEPTED = {**PagedGqaDecodeTests.ACCEPTED, 'values_scaled_in_bf16': {'bf16_scaled': 'V'}}
+    REJECTED = {**PagedGqaDecodeTests.REJECTED,
+                'scales_ignored': ({'k_scale': 'one', 'v_scale': 'one'}, ['random', 'far_apart_scales']),
+                'key_scale_ignored': ({'k_scale': 'one'}, ['random', 'random_peaked', 'far_apart_scales']),
+                'value_scale_ignored': ({'v_scale': 'one'}, ['random', 'uniform_mean', 'far_apart_scales']),
+                'scales_exchanged': ({'k_scale': 'V', 'v_scale': 'K'}, ['random_peaked', 'far_apart_scales']),
+                'key_scale_for_both': ({'v_scale': 'K'}, ['uniform_mean', 'random_peaked', 'far_apart_scales']),
+                'value_scale_for_both': ({'k_scale': 'V'}, ['random_peaked', 'far_apart_scales']),
+                'scales_divide': ({'k_scale': '1/K', 'v_scale': '1/V'}, ['random', 'far_apart_scales']),
+                'value_scale_applied_twice': ({'v_scale': 'VV'}, ['random', 'far_apart_scales']),
+                'keys_scaled_in_bf16': ({'bf16_scaled': 'K'}, ['random_large']),
+                'queries_scaled_in_bf16': ({'bf16_scaled': 'Q'}, ['random_peaked', 'random_large']),
+                'subnormal_codes_are_zero': ({'codes': 'flushed'}, ['e4m3_subnormal_codes']),
+                'subnormal_codes_as_normal': ({'codes': 'normal'}, ['e4m3_subnormal_codes']),
+                'signs_dropped': ({'codes': 'unsigned'}, ['random', 'negative_scores']),
+                'codes_as_e5m2': ({'codes': 'e5m2'}, ['random']),
+                'codes_as_int8': ({'codes': 'int8'}, ['random']),
+                'neighbours_exchanged': ({'codes': 'swapped'}, ['random', 'random_peaked'])}
+
+    class Decoded:
+        """The cache a kernel sees: pages are decoded as they are read."""
+
+        def __init__(self, codes, table, scale, swapped=False, dtype=F32):
+            self.codes, self.table, self.scale, self.swapped, self.dtype = codes, table, scale, swapped, dtype
+
+        def __getitem__(self, at):
+            values = self.table[self.codes[at]] * self.scale
+            if self.swapped:
+                values = values.reshape(*values.shape[:-1], -1, 2)[..., ::-1].reshape(values.shape)
+            return values.astype(self.dtype)
+
+    def table(self, codes):
+        """The value of each of the 256 codes."""
+        table, code = np.nan_to_num(self.oracle.E4M3), np.arange(256)
+        if codes == 'flushed':
+            return np.where(code & 0x78, table, 0)
+        if codes == 'normal':
+            return np.where(code & 0x78, table, (1 + (code & 7) / 8) * 2.0**-7 * np.where(code & 0x80, -1, 1))
+        if codes == 'e5m2':
+            return np.nan_to_num(code.astype('uint8').view(ml_dtypes.float8_e5m2).astype('float64'), posinf=0, neginf=0)
+        return {'unsigned': np.abs(table), 'int8': code.astype('uint8').view('int8').astype('float64')}.get(codes, table)
+
+    def kernel(self, *, k_scale='K', v_scale='V', codes='e4m3', bf16_scaled='', **options):
+        attention = super().kernel(**options)
+
+        def run(state):
+            k, v = float(state['K_SCALE'][0]), float(state['V_SCALE'][0])
+            scales = {'one': 1.0, 'K': k, 'V': v, '1/K': 1 / k, '1/V': 1 / v, 'VV': v * v}
+            decoded = {name + '_CACHE': self.Decoded(state[name + '_CACHE'], self.table(codes), scales[scale],
+                                                     codes == 'swapped', BF16 if name in bf16_scaled else F32)
+                       for name, scale in (('K', k_scale), ('V', v_scale))}
+            if bf16_scaled == 'Q':  # the key scale goes to the queries
+                decoded['K_CACHE'].scale = 1.0
+                decoded['Q'] = (state['Q'].astype(F32) * F32(scales[k_scale])).astype(BF16)
+            with np.errstate(over='ignore', invalid='ignore'):
+                return {**state, 'O': attention({**state, **decoded})['O']}
+        return run
+
+    def cache_values(self, inputs):
+        o = self.oracle
+        return {name + '_CACHE': self.Decoded(inputs[name + '_CACHE'], o.E4M3, float(inputs[name + '_SCALE'][0]),
+                                              dtype='float64') for name in 'KV'}
+
+    def garbage(self, inputs):
+        return 448 * float(inputs['K_SCALE'][0])
+
+    def ramp_position(self, k):
+        return (128 * k[:, 0] + 8 * k[:, 1] + k[:, 2]) / 1.25
+
+    def test_cases_cover_the_codes_and_scales(self):
+        o = self.oracle
+        seen, scales = set(), {}
+        for name, inputs in o.cases(0):
+            scales[name] = float(inputs['K_SCALE'][0]), float(inputs['V_SCALE'][0])
+            for cache in ('K_CACHE', 'V_CACHE'):
+                codes = np.unique(inputs[cache])
+                self.assertFalse(((codes & 0x7F) == 0x7F).any(), name)
+                seen.update(codes.tolist())
+        self.assertEqual(len(seen), 254)
+        self.assertLess(scales['far_apart_scales'][0], 2.0**-29)
+        self.assertGreater(scales['far_apart_scales'][1], 2.0**29)
+
+    def test_codes_and_scales_contract_is_enforced(self):
+        o = self.oracle
+        _, good = o.numsim_case()
+        page = good['PAGE_TABLE'][0, 0]
+        for label, buffer, index, value in (
+                ('nan_code', 'K_CACHE', (page, 0, 0, 0), 0x7F), ('negative_nan_code', 'V_CACHE', (page, 0, 0, 0), 0xFF),
+                ('zero_scale', 'K_SCALE', 0, 0.0), ('negative_scale', 'V_SCALE', 0, -1.0),
+                ('scale_too_large', 'V_SCALE', 0, 2.0**31)):
+            inputs = {**good, buffer: good[buffer].copy()}
+            inputs[buffer][index] = value
+            with self.subTest(contract=label), self.assertRaises(ValueError):
+                o.reference(inputs)
 
 
 if __name__ == '__main__':

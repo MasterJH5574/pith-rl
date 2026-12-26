@@ -382,6 +382,8 @@ Step 4 does not apply. Calibration (step 5486805.1439): nine correct requests, m
 - Its starting kernel, `top_k_top_p__start_slow_22103e2e`, is a correct kernel of its first 20 episodes: 108.5 µs, 2.59x
   the reference, binary searches over the values instead of histograms. The other correct one has a real race.
 - 128 rows of Llama 3's 128256 tokens were too large: racecheck took 1374 s and 5.5 GiB (job 5494596).
+- Recalibrate before this goes live: the visible case got rows whose values differ in their last bits, and the recorded
+  time's oracle digest was updated by hand, not by a new measurement.
 
 New shapes, a new task and new references (December 23; timed on the judge December 24):
 - `nvfp4_quantize` `t512_d14336`: 512 rows at Llama 3.1 8B's MLP width, as `mxfp8_quantize` has. 896 blocks of
@@ -484,6 +486,77 @@ the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and
   GPU node. It passes NumSim on every case.
 - 512 tokens, below the 20 us rule (the compute bound is near 14 us): the CPU checks took 337 s at 768 and 462 s at 1024.
 
+GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_512_4096_4096_v1`, December 24, `cpu_only`): BF16
+activations of 512 tokens times a 4096x4096 projection of Llama 3.1 8B in `nvfp4_gemm`'s weight format, BF16 out;
+FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
+- The weights stay compressed in memory, so a kernel decodes them on the way to a BF16 MMA; no tensor-core
+  instruction takes one BF16 and one FP4 operand. Code times block scale has at most 6 significant bits: exact in BF16.
+- The baseline does the same work: Torch decodes the weights with a table (inside the timed part), then a BF16 matmul
+  with an FP32 result, the scale and the rounding. A user who keeps the decoded BF16 weights saves that step and pays
+  four times the memory. The control decodes in shared memory, too.
+- Tolerance: the NVFP4 GEMM's, 0.5 BF16 ULP(|ref| + E) + E with n = K + 8. One matmul, partial sums of 32 or 128 K and
+  a reciprocal off by 2^-22 stay below 1/16 of E. Rejected by the visible case alone: the global scale left out, applied
+  twice, inverted or rounded to BF16; block scales ignored, transposed, swizzled, of the first K block, the pair's first,
+  a doubled block, the bytes of a word reversed or the next row's; swapped nibbles; signs dropped; the next row's
+  weights; the last 16 or 64 K dropped; scaled weights or activations rounded to BF16; a BF16 accumulator; a truncated result, one
+  rounded before the scale, and flushed E4M3 subnormals.
+- A quarter of the rows of W hold one nonzero weight in some cases: with one product, the tolerance is little more than
+  the BF16 rounding, which shows an extra rounding that a sum of 4096 terms hides.
+- The control (one CTA per 256x128 tile, TMA of the packed codes, four decoding warps) passes NumSim on every case,
+  synccheck and racecheck; three one-line changes of it (the scale of the stage's first block, swapped nibbles, the
+  global scale multiplied) fail the visible case.
+
+Its second shape, `m128_n17920_k5120` (for evaluation), is one branch of Phi-4's gated MLP on 128 decode tokens: 92 million
+weights, 52 MB with their scales, each decoded for 128 rows. In the default shape 512 rows share each decoded weight. The control
+has 140 tiles of 128x128.
+
+GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_512_3584_3584_v1`, December 24, `cpu_only`, for evaluation:
+`training_hold` keeps it out of `tasks.jsonl`): `gemm_bf16_nvfp4` with E4M3 codes and one FP32 scale for the whole matrix,
+to see whether its skill carries over. The shape is Qwen2.5 7B's query projection on 512 tokens; FlashInfer's `mm_bf16_fp8`
+was added after 0.6.18, the judge's version. This is not MXFP8: no block scales, and the activations are BF16.
+Step 4 does not apply; step 5 remains.
+- The baseline decodes the codes inside the timed part, as the kernel must; keeping BF16 weights takes twice the memory.
+- Oracle, cases and tolerance come from `compressed_weight_gemm.py`, as for NVFP4. The visible case alone rejects the
+  same wrong kernels, less those about block scales and nibbles.
+- The control is `gemm_bf16_nvfp4`'s with another decoder. It passes NumSim on every case, synccheck and racecheck.
+
+Top-k over rows of different lengths (`top_k_varlen`, `top_k_varlen_fp32_b200_64_65536_k2048_v1`, active
+December 24): the 2048 largest of up to 65536 FP32 scores in each of 64 rows, as a sparse attention selects its keys
+(FlashInfer's `top_k_varlen`). Step 4 does not apply.
+- Calibration (steps 5501454.920 and .946): nine correct requests each. The reference is FlashInfer v0.6.18's
+  `top_k_ragged_transform` at 38.5 µs, correct on all ten cases in every request. The control takes 56.1 µs. Compiled
+  PyTorch takes 372 µs, but between 285 and 392 µs from one request to the next. The kernel that reads one score past
+  each row's length was rejected.
+- OUT holds positions in increasing order and then -1, and equal scores go to the lower position, so the answer is
+  unique and compared exactly. FlashInfer gives the same answer in its deterministic mode with ties to the smaller
+  position; otherwise it may return the set in any order.
+- What follows a row's scores is left over from earlier use: finite, mostly larger than the scores.
+- A row of 256 KB does not fit in the shared memory of one CTA, and a kernel writes only its last parameter, so there
+  is no global scratch space. The control finds the 2048th largest score with three rounds of histograms, then places the
+  positions with two scans, one CTA per row. It passes NumSim on every case.
+- Rejected by the visible case alone: the length ignored, off by one either way, rounded down to 64 or taken from the
+  next row; the right set in order of score or of chunks; ties to the higher position, broken only inside chunks, all kept
+  or all dropped; BF16 or FP16 ranking, the last bit or the low 10 bits ignored; magnitudes or signed bits ranked;
+  negative scores never chosen; 2047 chosen; short rows filled with 0, with the capacity or not at all.
+- The timed case has fixed lengths, 2048 to 65536 at equal ratios (1.19 million scores), in a fixed random order.
+- The scores steer the kernel, so synccheck and racecheck need the run on the public case's data (`training_hold`).
+
+Paged decode over an FP8 KV cache (`paged_gqa_decode_fp8kv`, `paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1`,
+December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does not apply; step 5 remains.
+- One FP32 scale for the keys and one for the values, which multiply, as FlashInfer's paged decode takes them (`k_scale`,
+  `v_scale`). FlashInfer also has scales per head as an option; the task does not use them.
+- Shapes, page table, lengths, cases and tolerance are `paged_gqa_decode`'s, whose oracle module it imports: a change of
+  those cases changes both tasks. The position ramp has three digits here, because E4M3 has four significant bits. Two
+  cases are added: scales near both ends of their range, and codes in the subnormal range.
+- Keys whose scaled values are rounded to BF16 are refused, as BF16 scores are; scaled values may be BF16.
+- In the visible case one key/value head has subnormal codes only. That case alone rejects scales ignored, exchanged,
+  applied twice or as divisors, subnormal codes flushed or read as normal, dropped signs, E5M2 or int8 codes, and
+  neighbouring elements exchanged.
+- The Torch baseline decodes the pages with `torch.float8_e4m3fn` inside the timed part, as a kernel has to.
+- The control is `rl/controls/paged_gqa_decode.py` with the decoding added and up to four pages loaded ahead by TMA. One
+  CTA has a whole sequence, so the longest one bounds its time: 3604 positions of 512 bytes, about 34 us at one SM's share
+  of 8 TB/s (all 31744 positions of the timed case: 8 us).
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker
@@ -574,6 +647,12 @@ reports. It then writes `harness-calibration-entry.json`.
 
 The entry records the median time of the control (`control_ms`) and of PyTorch (`pytorch_ms`). `reference_ms`, the reference
 of the from-scratch reward, is the smaller one, and `reference_from` says which. A task without both cannot be scored.
+
+A kernel of another library can be a third time (`library_ms`, with its `library`: name, version and the sha256 of the file
+that ran); the reference is then the fastest of the three. Nothing of it is in the task or shown to the model. To measure
+it, append to the oracle, in a calibration checkout alone, a part that defines `LIBRARY` and `_library()`, and then
+`rl/library_probe.py`, and send the nine requests from there. `record_calibration.py --library <directory>` adds the time to
+the task's entry; it refuses a library that was not correct on every case of every request.
 
 The nine requests also time the task's Torch reference (`time_baseline`), which evaluations do not. The PyTorch time
 that a from-scratch episode shows (`torch_ms`, `speedup`) is stored in `baseline-times.json`; derive it again from the

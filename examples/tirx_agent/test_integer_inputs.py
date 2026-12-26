@@ -53,7 +53,7 @@ def block_groups(inputs):
 
 
 def pages(inputs):
-    """paged_gqa_decode, mla_decode: KV_LEN in [256, 4096], at most 32768 in all; PAGE_TABLE a distinct page in [0, 576) for
+    """paged_gqa_decode (and _fp8kv), mla_decode: KV_LEN in [256, 4096], at most 32768 in all; PAGE_TABLE a distinct page in [0, 576) for
     each of the ceil(KV_LEN / 64) used slots, and -1 after them."""
     lengths, table = np.asarray(inputs['KV_LEN']), np.asarray(inputs['PAGE_TABLE'])
     assert lengths.dtype == table.dtype == np.int32 and lengths.shape == (16,) and table.shape == (16, 64)
@@ -120,10 +120,19 @@ def kept_tokens(inputs):
     return values
 
 
+def row_lengths(inputs):
+    """top_k_varlen: SEQ_LEN, a count of scores in 0 .. 65536 for each of 64 rows."""
+    values = np.asarray(inputs['SEQ_LEN'])
+    assert values.dtype == np.int32 and values.shape == (64,)
+    assert values.min() >= 0 and values.max() <= 65536, values
+    return values
+
+
 RULES = {'grouped_gemm': segment_groups, 'grouped_fp8_gemm': block_groups, 'grouped_mxfp8_gemm': mxfp8_segment_groups,
          'paged_gqa_decode': pages, 'mla_decode': pages, 'gdn_prefill': sequences, 'kda_prefill': sequences,
          'gqa_varlen_prefill': varlen_sequences, 'rope_kv_append': appended_tokens, 'top_k_top_p': kept_tokens,
-         'causal_conv_silu': convolved_tokens, 'video_qkv_projection': rotation_rows}
+         'causal_conv_silu': convolved_tokens, 'video_qkv_projection': rotation_rows,
+         'top_k_varlen': row_lengths, 'paged_gqa_decode_fp8kv': pages}
 # Smaller data dimensions for the generated cases: only their integers are read here. The tasks' own fixed case
 # (numsim_case, which the checks use) is read whole.
 SMALL = {'grouped_gemm': {'N': 2, 'K': 2}, 'paged_gqa_decode': {'D': 2}, 'rope_kv_append': {'D': 2, 'HALF': 1},

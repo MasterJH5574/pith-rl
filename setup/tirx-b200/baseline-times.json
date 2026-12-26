@@ -468,6 +468,17 @@
    "max_ms": 0.46574,
    "calibration_ms": 0.44939,
    "calibration_requests": 3
+  },
+  "top_k_varlen_fp32_b200_64_65536_k2048_v1": {
+   "baseline_ms": 0.37154,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 0.28494,
+   "p90_ms": 0.39246,
+   "min_ms": 0.28494,
+   "max_ms": 0.39246,
+   "calibration_ms": 0.37154,
+   "calibration_requests": 9
   }
  }
 }
