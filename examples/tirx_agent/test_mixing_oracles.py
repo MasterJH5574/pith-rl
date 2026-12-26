@@ -183,6 +183,7 @@ class CausalConvSiluTests(MixingContract, unittest.TestCase):
 
 class CausalConvSiluShortTests(CausalConvSiluTests):
     SHAPE = 'n2048_t4096_c5376_w4'
+    CALIBRATED = True
     REJECTED = {name: (options, cases[:1]) for name, (options, cases) in CausalConvSiluTests.REJECTED.items()}
 
 

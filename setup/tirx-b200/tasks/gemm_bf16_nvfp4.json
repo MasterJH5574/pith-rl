@@ -1,6 +1,6 @@
 {
   "name": "gemm_bf16_nvfp4",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "GEMM with NVFP4 weights: BF16 A [512, 4096] times packed E2M1 B [4096, 4096] with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [512, 4096].",
   "entry": "gemm_bf16_nvfp4",
   "parameters": ["A", "B", "SFB", "GB", "D"],

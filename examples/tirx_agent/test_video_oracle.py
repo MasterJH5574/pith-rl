@@ -11,6 +11,7 @@ from .test_task_oracles import BF16
 
 class VideoQkvProjectionTests(MixingContract, unittest.TestCase):
     TASK = 'video_qkv_projection'
+    ACTIVE = True
     # Correct FP32 kernels: the order and rounding of the sums and how the norm is taken.
     CORRECT = {'whole': {}, 'steps_of_16': {'product': 'steps'}, 'tensor_core': {'product': 'towards_zero'},
                'division': {'norm': 'division'},

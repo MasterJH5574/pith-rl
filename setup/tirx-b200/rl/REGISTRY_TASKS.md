@@ -463,7 +463,7 @@ BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and ti
   Triton version, with the same omissions, took 64.3 us.
 
 Video query, key and value projection (`video_qkv_projection`, `video_qkv_projection_bf16_b200_512_16_128_5376_v1`,
-cpu_only, for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16
+for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16
 GEMM of 512 x 6144 x 5376 whose Q and K heads are normalized and rotated by a 3D position. Step 4 does not apply. The
 input norm, AdaLN and the packing for several GPUs are left out. FlashInfer 0.6.18 has no such kernel. Of tirx_kernels,
 the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and a rotation, but no norm and another output.
@@ -486,7 +486,7 @@ the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and
   GPU node. It passes NumSim on every case.
 - 512 tokens, below the 20 us rule (the compute bound is near 14 us): the CPU checks took 337 s at 768 and 462 s at 1024.
 
-GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_512_4096_4096_v1`, December 24, `cpu_only`): BF16
+GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_512_4096_4096_v1`, December 24): BF16
 activations of 512 tokens times a 4096x4096 projection of Llama 3.1 8B in `nvfp4_gemm`'s weight format, BF16 out;
 FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
 - The weights stay compressed in memory, so a kernel decodes them on the way to a BF16 MMA; no tensor-core
@@ -510,7 +510,7 @@ Its second shape, `m128_n17920_k5120` (for evaluation), is one branch of Phi-4's
 weights, 52 MB with their scales, each decoded for 128 rows. In the default shape 512 rows share each decoded weight. The control
 has 140 tiles of 128x128.
 
-GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_512_3584_3584_v1`, December 24, `cpu_only`, for evaluation:
+GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_512_3584_3584_v1`, December 24, for evaluation:
 `training_hold` keeps it out of `tasks.jsonl`): `gemm_bf16_nvfp4` with E4M3 codes and one FP32 scale for the whole matrix,
 to see whether its skill carries over. The shape is Qwen2.5 7B's query projection on 512 tokens; FlashInfer's `mm_bf16_fp8`
 was added after 0.6.18, the judge's version. This is not MXFP8: no block scales, and the activations are BF16.
@@ -709,3 +709,12 @@ Move the entry from `harness-calibration.json` `pending` into `tasks`. Then set 
 `test_task_registry`'s golden record pins `TASK_IDS`, the prepare_data rows and the calibration
 tasks. Those fields change on purpose when a task is activated, so update them in the same commit.
 The GEMM entries must stay identical.
+
+Times of the new tasks (December 26, nine judge requests of each shape, all correct; a wrong kernel of each shape was refused). The
+control is the reference of every one: causal_conv_silu n2048_t4096_c5376_w4 61.07 us, block_sparse_attention 61.04 us and
+t16380_h4_d128 75.02 us, video_qkv_projection 51.98 us, gemm_bf16_nvfp4 35.10 us and m128_n17920_k5120 51.58 us, gemm_bf16_fp8 35.23 us.
+The best correct PyTorch forms of the two compressed-weight GEMMs take 60.8 us (NVFP4) and 72.6 us (FP8), of which kernels run for
+34 us and 26 us. The requests ran on a tree whose oracles, workers, controls and timer have this tree's bytes, but with gate11's other
+judge files (task_worker.py, measure_launcher.py, staged_measure.py, public_case.py and the contract files), so record_calibration.py
+accepted them there and refuses them here; the entries were carried over. paged_gqa_decode_fp8kv stays `cpu_only`: the control takes
+132.5 us, FlashInfer 63.95 us after a plan on the host that the task asks of the kernel, and the reference is not decided.
