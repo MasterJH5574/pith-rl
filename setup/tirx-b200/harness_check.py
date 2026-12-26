@@ -176,9 +176,16 @@ BOOKKEEPING_OOB = (
     r"address is inside the CTA's shared memory \(bytes \[0, \d+\)\) but in no declared view"
     r'(?:; the nearest declared view is bytes \[\d+, \d+\), \d+ bytes long, and the address is [^\n]*)?',
 )
+# A raw shared address at or past the end of the CTA's shared memory (operand.rs shared_address_miss). It proves a defect, as
+# "pointer byte range ... exceeds ... bytes" does for the same access through a pointer: the end is that of the whole
+# allocation, not of a view, and no memory of the kernel is there, whether or not the GPU faults. Except (past_shared_end):
+# ldmatrix and stmatrix take 8 row addresses per matrix, from lanes 0-7 for .x1 and 0-15 for .x2, and the engine also
+# resolves the addresses of the other lanes, which PTX lets be anything after sm_75.
+PAST_SHARED_END = (r"raw shared address \d+ \(lane (?P<lane>\d+)\) exceeds allocation or does not name a declared shared-memory view: the "
+                   r"CTA's shared memory is bytes \[0, \d+\) and the address is (?:the first byte|\d+ bytes) past its end")
 # oob findings the checker cannot settle, so the check did not finish (finding_class 'unfinished'): the same
-# raw shared address message in any other form (past the end of the CTA's shared memory, which may be a
-# hardware fault the GPU tests settle, or without the explanation), and an access outside the range of its
+# raw shared address message in any other form (without the explanation, or of a lane whose address the
+# operation may ignore), and an access outside the range of its
 # tvm_access_ptr. That check (PhysicalPtr::lane_byte_offset, operand.rs:686-695) compares the access with
 # the tvm_access_ptr's declared extent and returns before the buffer's own bound is checked, and its
 # message carries no buffer size, so whether the access also leaves the physical buffer cannot be told.
@@ -190,6 +197,7 @@ UNSETTLED_OOB = (
 )
 OOB_PREFIX = ENGINE_ERROR_PREFIX + r'out-of-bounds access: (?:buffer [^\s:]+: )?'
 BOOKKEEPING_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(BOOKKEEPING_OOB) + ')')
+PAST_SHARED_END_ERROR = re.compile(r'out-of-bounds access: (?:buffer [^\s:]+: )?' + PAST_SHARED_END)
 UNSETTLED_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(UNSETTLED_OOB) + ')')
 # The kinds of the NumSim engine (tirx-harness 0f9c751, every kind its kind functions, Python bridges and
 # Python modules name: rl/numsim_finding_kinds.py; examples/tirx_agent/testdata/numsim_kinds.json) fall in
@@ -274,6 +282,20 @@ def misaligned_access(finding):
                 op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
 
 
+# Operations that use the addresses of lanes 0-7 only, or not of every lane (PAST_SHARED_END).
+MATRIX_OPS = ('tirx.ptx.ldmatrix', 'tirx.ptx.stmatrix', 'tirx.ptx_legacy.ldmatrix', 'tirx.ptx_legacy.stmatrix')
+
+
+def past_shared_end(message, op=None):
+    """Whether an error proves an access at or past the end of the CTA's shared memory (PAST_SHARED_END). op: the operation's
+    TIRx name in a finding, '' when it names none: a tensor's declaration, which like isspacep resolves an address that the
+    kernel need not access. None: numsim's error, which never names one; there only lanes 0-7 count."""
+    found = PAST_SHARED_END_ERROR.search(message)
+    if not found or op is not None and (not op or 'isspacep' in op):
+        return False
+    return int(found['lane']) < 8 or op is not None and not op.startswith(MATRIX_OPS)
+
+
 def finding_class(finding):
     """One finding's class: 'proven' (it proves a defect of the kernel), 'unproven' (a possible issue that
     proves none: review level, REVIEW_KINDS, umbrella kinds, BOOKKEEPING_OOB), 'unfinished' (the checker
@@ -295,6 +317,9 @@ def finding_class(finding):
     if kind == 'oob':
         if BOOKKEEPING_OOB_ERROR.fullmatch(message):
             return 'unproven'
+        source = ((finding.get('details') or {}).get('operation') or {}).get('source') or {}
+        if past_shared_end(message, str(source.get('op_name') or '')):
+            return 'proven'
         return 'unfinished' if UNSETTLED_OOB_ERROR.fullmatch(message) else 'proven'
     if kind in GENERIC_KINDS:
         return 'unfinished'
@@ -2353,7 +2378,7 @@ def outside_access(error, inputs, func):
     """(whether numsim's error proves an access outside a parameter or outside the CTA's shared memory, PERHAPS_SHARED for
     one that it does not prove, else None)."""
     array = OUTSIDE_AN_ARRAY.search(error)
-    proven = OUTSIDE_MEMORY.search(error) is not None or array is not None and (
+    proven = OUTSIDE_MEMORY.search(error) is not None or past_shared_end(error) or array is not None and (
         array['name'] in inputs or array['element'] is not None and not indexes_shared(func))
     return proven, PERHAPS_SHARED if array and not proven else None
 

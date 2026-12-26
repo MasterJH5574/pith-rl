@@ -804,8 +804,12 @@ class If:
             view = 'out-of-bounds access: pointer byte range [64, 68) is outside tvm_access_ptr range [0, 64) on lane 0'
             shared = ("out-of-bounds access: raw shared address 70000 (lane 0) exceeds allocation or does not name a declared shared-memory "
                       "view: the CTA's shared memory is bytes [0, 64) and the address is 69936 bytes past its end")
-            for other in (check(tool, start + view), check(tool, start + shared), check(tool, past, own=False), check(tool, past, mode='racecheck')):
+            for other in (check(tool, start + view), check(tool, start + shared.replace('bytes [0, 64) and the address is 69936 bytes past its end', '?')),
+                          check(tool, past, own=False), check(tool, past, mode='racecheck')):
                 self.assertEqual(other['failure_kind'], 'checker_execution')
+            self.assertEqual(check(tool, start + shared)['failure_kind'], 'out_of_bounds')
+            # numsim's error does not name the operation, and ldmatrix may ignore the address of a lane after 7.
+            self.assertEqual(check(tool, start + shared.replace('(lane 0)', '(lane 8)'))['failure_kind'], 'checker_execution')
 
     def test_the_lines_of_a_tensor_memory_access_are_named(self):
         error = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 16 failed: synchronization error: collective '
@@ -1048,15 +1052,28 @@ class EngineErrorSideTests(HarnessTool):
                 with self.tool() as tool:  # it proves no defect, so the kernel goes on to the GPU tests
                     self.assertEqual(tool.finding_class(engine_error(message, kind='oob')), 'unproven')
 
+    def test_an_address_past_the_shared_memory_is_proven_where_the_operation_uses_it(self):
+        for address, past in ((196608, 'the first byte'), (233472, '36864 bytes')):
+            for view in ('', f'; the nearest declared view is bytes [163840, 196608), 32768 bytes long, and the address is {past} past its end'):
+                # ldmatrix and stmatrix .x1 and .x2 take no address from lanes 8-31 and 16-31.
+                # Neither isspacep nor a declaration, whose finding names no operation, accesses the address.
+                for lane, op, proven in ((0, 'tirx.ptx.st', True), (0, None, False), (0, 'tirx.ptx.isspacep_shared', False),
+                                         (9, 'tirx.ptx_legacy.ldmatrix', False), (7, 'tirx.ptx.ldmatrix', True), (31, 'tirx.ptx.ld', True),
+                                         (8, 'tirx.ptx.cp_async', True), (8, None, False), (31, 'tirx.ptx.ldmatrix', False),
+                                         (8, 'tirx.ptx.stmatrix', False)):
+                    finding = engine_error(
+                        f'warp 10 failed: {OPERATION}out-of-bounds access: raw shared address {address} (lane {lane}) exceeds allocation or '
+                        "does not name a declared shared-memory view: the CTA's shared memory is bytes [0, 196608) and the address is "
+                        f'{past} past its end{view}', kind='oob')
+                    finding = {**finding, 'details': {'operation': {'source': {'op_name': op}}}} if op else finding
+                    with self.subTest(lane=lane, op=op, address=address, view=bool(view)), self.tool() as tool:
+                        self.assertEqual(tool.finding_class(finding), 'proven' if proven else 'unfinished')
+                        self.assertEqual(self.failure_kind(finding), 'checker_findings' if proven else 'checker_execution')
+
     def test_unsettled_oob_did_not_finish(self):
-        # Past the end of the CTA's shared memory (perhaps a hardware fault: the GPU tests settle it), the
-        # same message without the explanation, and a tvm_access_ptr range, whose message cannot tell
+        # A raw shared address without the explanation, and a tvm_access_ptr range, whose message cannot tell
         # whether the access also leaves the buffer.
         for message in [
-                'warp 10 failed: ' + OPERATION + 'out-of-bounds access: raw shared address 233472 (lane 3) exceeds '
-                'allocation or does not name a declared shared-memory view: the CTA\'s shared memory is bytes [0, '
-                '196608) and the address is 36864 bytes past its end; the nearest declared view is bytes [163840, '
-                '196608), 32768 bytes long, and the address is 36864 bytes past its end',
                 'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
                 'not name a declared shared-memory view',
                 'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
