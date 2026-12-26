@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from .core import (INCOMPLETE_CALL, NOT_RUN_AFTER, NOT_RUN_INVALID, NOT_RUN_LIMIT, NOT_RUN_TIME, parse_action,
+from .core import (INCOMPLETE_CALL, NOT_RUN_AFTER, NOT_RUN_INVALID, NOT_RUN_LIMIT, NOT_RUN_TIME, UNPAIRED_TAG, parse_action,
                    parse_actions, run_episode)
 from . import test_core as core_tests
 from .test_core import Environment, Sample, Tokenizer, qwen_observation
@@ -99,7 +99,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(str(calls[2]), INCOMPLETE_CALL)
         # A stray closing tag is not a cut-off call.
         calls = parse_actions(turn(native('evaluate'), native('submit'), '</tool_call>'))
-        self.assertIn('not closed', str(calls[2]))
+        self.assertEqual(str(calls[2]), UNPAIRED_TAG.format(tag='</tool_call>', other='opening'))
         # A call inside the thinking is not a call.
         self.assertIsNone(parse_actions('<think>\n' + native('evaluate') + '\n</think>\n\n' + native('evaluate')))
 
@@ -113,6 +113,15 @@ class ParseTests(unittest.TestCase):
                 parse_action(text)
             self.assertEqual(str(raised.exception), INCOMPLETE_CALL)
         self.assertEqual(parse_actions(turn(native('evaluate'), cut_off))[1].args[0], INCOMPLETE_CALL)
+        # A tag without its other half is named, also when a turn may make several calls (parse_actions leaves a turn of
+        # one block to parse_action).
+        for text, tag, other in ((turn(native('evaluate'), '</tool_call>'), '</tool_call>', 'opening'),
+                                 (turn('</tool_call>'), '</tool_call>', 'opening'),
+                                 (turn('<tool_call>\n' + native('evaluate')), '<tool_call>', 'closing')):
+            with self.subTest(text=text), self.assertRaises(ValueError) as raised:
+                parse_action(text)
+            self.assertEqual(str(raised.exception), UNPAIRED_TAG.format(tag=tag, other=other))
+        self.assertIsNone(parse_actions(turn('<tool_call>\n' + native('evaluate'))))
         # Two complete calls stay a several-call reject.
         with self.assertRaisesRegex(ValueError, 'exactly one tool call'):
             parse_action(turn(native('evaluate'), native('submit')))

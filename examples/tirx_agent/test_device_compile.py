@@ -46,16 +46,12 @@ REAL_LOG = (
 # What the CPU gate reports for the same NVRTC failure (harness_check.compile_device_source's message,
 # taken whole by harness_check.failure for a TVMCompileError).
 GATE_ERROR = ('NVRTC compilation failed:\ntvm_kernels.cu(434): error: identifier "v_8" is undefined\n'
-              '1 error detected in the compilation of "tvm_kernels.cu".\n\n' + NVRTC_LOG)
-
-
-def function_body(path, name):
-    """ast.dump of a module-level function's body without its docstring, read without importing."""
-    for node in ast.parse(Path(path).read_text()).body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            body = node.body[1:] if isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) else node.body
-            return [ast.dump(statement) for statement in body]
-    raise AssertionError(f'{name} not found in {path}')
+              '1 error detected in the compilation of "tvm_kernels.cu".')
+REAL_ERROR = ('NVRTC compilation failed:\n'
+              'tvm_kernels.cu(162): error: identifier "no_such_identifier" is undefined\n'
+              '  __device__ int numsim_gate_probe() { return no_such_identifier; }\n'
+              '                                              ^\n\n'
+              '1 error detected in the compilation of "tvm_kernels.cu".')
 
 
 def assigned_regex(path, name):
@@ -150,27 +146,26 @@ class DeviceCompileTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.temp, ignore_errors=True)
 
-    def test_environment_errors_and_error_ordering_equal_the_gates(self):
+    def test_environment_errors_equal_the_gates(self):
         self.assertEqual(self.worker.ENVIRONMENT_ERRORS.pattern, assigned_regex(BASE / 'cpu_gate.py', 'ENVIRONMENT_ERRORS'))
-        self.assertEqual(self.worker.NVRTC_ERROR_LINE.pattern, assigned_regex(BASE / 'harness_check.py', 'NVRTC_ERROR_LINE'))
-        self.assertEqual(function_body(BASE / 'task_worker.py', 'nvrtc_errors_first'),
-                         function_body(BASE / 'harness_check.py', 'nvrtc_errors_first'))
 
-    def test_the_real_nvrtc_log_leads_with_its_error(self):
-        text = self.worker.nvrtc_errors_first(REAL_LOG)
-        self.assertEqual(text.split('\n\n')[0], 'NVRTC compilation failed:\n'
-                         'tvm_kernels.cu(162): error: identifier "no_such_identifier" is undefined\n'
-                         '1 error detected in the compilation of "tvm_kernels.cu".')
-        self.assertTrue(text.endswith(REAL_LOG))
-        self.assertEqual(self.worker.nvrtc_errors_first('Check failed: x'), 'Check failed: x')
+    def test_nvcc_in_tvm_compile_is_reported_by_its_errors(self):
+        # The nvfp4 kernel of 5514192.177, episode 3: nvcc's text has the generated source first; the report had its end.
+        log = REAL_LOG.split('\n', 1)[1] + 'tvm_kernels.cu(1): warning: unused\n' * 100
+        for text, error in ((f'#include <cuda/barrier>\n\nCompilation error:\n{log}',
+                             REAL_ERROR.replace('NVRTC compilation failed', 'Compilation error')),
+                            ('Check failed: ' + 'x' * 3000, 'x' * 2500)):
+            self.tvm_compile_error = RuntimeError(text)
+            report = self.worker.prepare('stub_oracle')
+            self.assertEqual((report['failure_kind'], report['error']), ('compile_error', error))
+            self.assertEqual(report.get('compiler_output'), text[-2500:] if text[-2500:] != error else None)
 
-    def test_nvrtc_in_tvm_compile_is_the_kernels_compile_error_errors_first(self):
+    def test_nvrtc_in_tvm_compile_is_the_kernels_compile_error(self):
         # Image v12p: CUDA code generation runs NVRTC inside tvm.compile, here too.
         self.tvm_compile_error = RuntimeError(REAL_LOG)
         report = self.worker.prepare('stub_oracle')
         self.assertEqual(report['failure_kind'], 'compile_error')
-        self.assertEqual(report['error'], self.worker.nvrtc_errors_first(REAL_LOG)[:4000])
-        self.assertIn('error: identifier "no_such_identifier"', report['error'][:200])
+        self.assertEqual((report['error'], report['compiler_output']), (REAL_ERROR, REAL_LOG))
         self.assertFalse((self.temp / 'artifacts').exists())
 
     def test_nvrtc_failing_for_the_environment_in_tvm_compile_is_an_ungraded_candidate(self):
@@ -202,7 +197,7 @@ class DeviceCompileTests(unittest.TestCase):
         report = {'sha256': 'x', 'compiled': True, 'numerically_correct': None, 'correct': False}
         failed = self.worker.load_failure(report, RuntimeError(REAL_LOG))
         self.assertEqual((failed['failure_kind'], failed['compiled']), ('compile_error', False))
-        self.assertEqual(failed['error'], self.worker.nvrtc_errors_first(REAL_LOG)[:4000])
+        self.assertEqual((failed['error'], failed['compiler_output']), (REAL_ERROR, REAL_LOG))
         self.assertEqual(failure_credit(failed), -1.)
         environment = self.worker.load_failure(report, RuntimeError('NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY'))
         self.assertEqual(environment['failure_kind'], 'compile_environment_error')
@@ -278,8 +273,7 @@ class DeviceCompileTests(unittest.TestCase):
         self.nvrtc = RuntimeError(NVRTC_LOG)
         report = self.worker.prepare('stub_oracle')
         self.assertEqual((report['failure_kind'], report['compiled'], report['correct']), ('compile_error', False, False))
-        # The gate's wording: NVRTC's error lines first, then its whole log.
-        self.assertEqual(report['error'], GATE_ERROR[:4000])
+        self.assertEqual(report['error'], GATE_ERROR)  # the gate's wording
         self.assertFalse((self.temp / 'artifacts').exists())  # nothing is exported, so no judge request
         self.assertEqual(failure_credit(report), -1.)
 

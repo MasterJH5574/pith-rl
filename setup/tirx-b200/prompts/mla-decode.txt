@@ -23,6 +23,6 @@ rounding the scores or Q*scale to BF16 does not. Choose instructions freely.
 
 Write /workspace/kernel.py exporting mla_decode(Q_NOPE,Q_PE,CKV,KPE,PAGE_TABLE,KV_LEN,O) in one of the accepted forms described in
 /opt/tirx-docs/MLA_DECODE.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

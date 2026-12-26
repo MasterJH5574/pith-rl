@@ -21,6 +21,6 @@ arithmetic with an approximate exp, rounded once to BF16, meets. Choose instruct
 
 Write /workspace/kernel.py exporting causal_conv_silu(X,W,BIAS,OFFSETS,STATE,OUT) in one of the accepted forms described in
 /opt/tirx-docs/CAUSAL_CONV_SILU.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

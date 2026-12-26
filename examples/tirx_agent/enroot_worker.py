@@ -54,7 +54,7 @@ JUDGE_ENTRIES = REGISTRY_ENTRIES
 JUDGE_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py', 'gemm_2048_reference.py',
                'harness_benchmark_common.py', 'kernel.py',
                'gpu_timing.py', 'factory_contract.py', 'zoo_reference.py',
-               'exploration_contract.py', 'public_case.py',
+               'exploration_contract.py', 'public_case.py', 'endless_iteration.py',
                'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py',
                'gdn_decode_reference.py', 'grouped_fp8_gemm_reference.py', 'attention_oracle.py',
@@ -335,8 +335,37 @@ def start_copy(sha256, workspace, specs, root=SPEC_ROOT):
     return f'{Path(specs) / name} {START_COPY} none bind,ro,nosuid,nodev 0 -1\n'
 
 
-# The read-only file with which harness_check.py answers a finished check of the same bytes from its result ("check_reuse").
+# The read-only file with which harness_check.py uses the result of a finished step of a check again ("check_reuse"), and
+# the folder with such results of the start kernel, made before the run (start_steps.py).
 CHECK_REUSE = '/opt/check_reuse'
+START_STEPS = '/opt/start_steps'
+START_STEPS_LIMIT = 6 * 1024**2  # beside the other files in the worker's 16 MB
+
+
+def start_steps(path, digest, start_kernel):
+    """{sandbox path: bytes} of the step results in a record, which must have this digest and be about this start kernel."""
+    with open(path, 'rb') as handle:
+        data = handle.read(START_STEPS_LIMIT + 1)
+    if len(data) > START_STEPS_LIMIT or hashlib.sha256(data).hexdigest() != digest:
+        raise RuntimeError("The start kernel's step record does not have the bytes the controller read")
+    record = json.loads(data)
+    if not start_kernel or record['identity']['sha256'] != start_kernel:
+        raise RuntimeError('The step record is not about this start kernel')
+    if not all(re.fullmatch(r'[0-9a-f]{64}\.json', name) for name in record['steps']):
+        raise RuntimeError('The step record names a file that is none of a step')
+    return {f'{START_STEPS}/{name}': text.encode() for name, text in record['steps'].items()}
+
+
+def check_reuse_files(check_reuse, record, start_kernel):
+    """({sandbox path: bytes} for "check_reuse", why the step record [path, sha256] is not among them or None). A record
+    that is gone or was made again since the controller read it only means that the checks run."""
+    files = {CHECK_REUSE: b'on\n'} if check_reuse else {}
+    if not files or not record:
+        return files, None
+    try:
+        return {**files, **start_steps(*record, start_kernel)}, None
+    except Exception as error:  # whatever it is, the episode can go on without the record
+        return files, f'{type(error).__name__}: {error}'
 
 
 def start_guide(files, guide):
@@ -1335,7 +1364,9 @@ def main():
     parser.add_argument('--start-kernel', metavar='SHA256',
                         help='a start-kernel episode: its guide (start_guide) and its read-only start kernel (start_copy)')
     parser.add_argument('--check-reuse', action='store_true',
-                        help='harness_check.py answers a finished check of the same bytes from its result (CHECK_REUSE)')
+                        help='harness_check.py uses the results of finished steps on the same bytes again (CHECK_REUSE)')
+    parser.add_argument('--start-steps', nargs=2, metavar=('PATH', 'SHA256'),
+                        help='the recorded step results of the start kernel (start_steps), for --check-reuse')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -1358,8 +1389,8 @@ def main():
     if args.start_kernel:
         spec_files = start_guide(spec_files, guide)
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
-    if args.check_reuse:
-        spec_files[CHECK_REUSE] = b'on\n'
+    reuse_files, unused_steps = check_reuse_files(args.check_reuse, args.start_steps, args.start_kernel)
+    spec_files.update(reuse_files)
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
@@ -1440,7 +1471,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         raise RuntimeError(f'Enroot startup failed: {startup}')
     print(json.dumps({'ready': True, 'memory_limit': step_memory_limit(),
                       'cpus': sorted(os.sched_getaffinity(0)), 'started': started,
-                      'numsim_prebuilt': seed}), flush=True)
+                      'numsim_prebuilt': seed, **({'start_steps_unused': unused_steps} if unused_steps else {})}), flush=True)
     judge_builds = 0
     try:
         while line := sys.stdin.buffer.readline(2_000_001):

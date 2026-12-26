@@ -21,6 +21,6 @@ probabilities or the scores to BF16 does not. Choose instructions freely.
 
 Write /workspace/kernel.py exporting moe_routing(LOGITS,BIAS,OUT) in one of the accepted forms described in
 /opt/tirx-docs/MOE_ROUTING.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

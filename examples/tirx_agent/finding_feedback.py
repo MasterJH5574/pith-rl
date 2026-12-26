@@ -302,7 +302,7 @@ NEXT_STEPS_BY_KIND = {
     'alignment': 'The address of an access at the reported line does not have the required alignment.',
     'other': '',  # the finding's own message says all there is
 }
-REPORT_POINTER = ' The full report is in {path}.'
+REPORT_POINTER = ' The saved report is in {path}.'
 # Without a report file: the command that shows the check's report.
 RECHECK = {'synccheck': ' python /opt/harness_check.py synccheck /workspace/kernel.py runs the same check.',
            'racecheck': ' python /opt/harness_check.py racecheck /workspace/kernel.py runs the same check.'}

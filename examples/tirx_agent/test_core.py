@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import time
 import unittest
@@ -243,6 +244,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_unusable_kernel_messages_are_short_and_generic(self):
         from .core import KERNEL_ERRORS
         self.assertIn('1 MB', KERNEL_ERRORS['too_large'])
+        self.assertIn('at most 100,000 characters', KERNEL_ERRORS['too_large'])
         for text in KERNEL_ERRORS.values():
             self.assertLess(len(text), 120)
             self.assertNotRegex(text.lower(), r'prototype|artifact|harness|checker|timed out|truncat')
@@ -863,8 +865,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             'Budget\n'
             '- The episode has 163840 generated tokens, 131072 context tokens and 180 turns.\n'
             '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
-            '  summaries of earlier conversation. Every tool result reports what is left of each. The\n'
-            '  episode ends when any of them runs out, and is scored as above.'))
+            '  summaries of earlier conversation. The first tool result of each turn reports what is left\n'
+            '  of each. The episode ends when any of them runs out, and is scored as above.'))
         self.assertIn('scored as above.\n- A turn ends after 6144', turn_cap_instructions(stated, 6144))
         prompt = task_prompt('gdn_decode', None, 180, 131072)
         self.assertTrue(budget_prompt(prompt, 180, 131072, 163840, 'v12').endswith(
@@ -3544,26 +3546,30 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(read([[1, 2]]) if False else reattach_lines({'exit_code': 0, 'output': '{"ok": false}\n'}))
 
     def test_the_block_fits_its_cap_and_marks_every_gap(self):
-        from .compaction import REATTACH_GAP, REATTACH_KERNEL, REATTACH_RECENT, reattach_block
+        from .compaction import REATTACH_GAP, REATTACH_KERNEL, REATTACH_RECENT, _file_block, reattach_block
         kernel = [(n, f'kernel line {n}') for n in range(1, 401)]
         material = {'kernel': (400, kernel), 'check': 'Latest check result (turn 3, evaluate):\n{"status": "failed"}',
                     'files': [('/opt/doc.md', 300, [(n, f'doc {n}') for n in range(10, 21)], False)]}
         for mode, header in (('kernel', REATTACH_KERNEL), ('recent', REATTACH_RECENT)):
             with self.subTest(mode=mode):
-                for cap in (6000, 1500):
+                for cap in (6000, 1510):
                     text = reattach_block(mode, material, cap, self.tokenizer)
                     self.assertLessEqual(len(self.tokenizer.encode(text)), cap)
                     self.assertTrue(text.startswith(header))
-                    self.assertIn('--- /workspace/kernel.py (current content, all 400 lines) ---\nkernel line 1\n', text)
-                    if cap == 1500:
+                    # Neither cap fits all 400 lines; the header counts the lines that follow it.
+                    shown = len(re.findall(r'^kernel line \d+$', text, re.M))
+                    self.assertLess(shown, 400)
+                    self.assertIn(f'--- /workspace/kernel.py (current content, {shown} of 400 lines) ---\nkernel line 1\n', text)
+                    if cap == 1510:
                         self.assertRegex(text, r'kernel line \d+\n\[\.\.\. lines \d+-\d+ not shown \.\.\.\]\nkernel line')
                     self.assertIn('kernel line 400\n', text)
                 self.assertEqual('Latest check result' in text, mode == 'kernel')
                 self.assertEqual('/opt/doc.md' in text, mode == 'recent')
         text = reattach_block('recent', material, 6000, self.tokenizer)
-        self.assertIn('--- /opt/doc.md (current content of the lines you printed, of 300 lines) ---\n'
+        self.assertIn('--- /opt/doc.md (current content of lines you printed, 11 of 300 lines) ---\n'
                       + REATTACH_GAP.format(a=1, b=9) + '\ndoc 10\n', text)
         self.assertTrue(text.endswith('doc 20\n' + REATTACH_GAP.format(a=21, b=300)))
+        self.assertIn('lines you printed, 4 of 300 lines)', _file_block('/opt/doc.md', 300, None, False)([(n, '') for n in range(4)]))
         self.assertIsNone(reattach_block('recent', {'kernel': None, 'files': []}, 6000, self.tokenizer))
 
     async def episode(self, actions, checkpoint, files, **kwargs):
@@ -3661,7 +3667,7 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(REATTACH_RECENT, live)
         self.assertIn('--- /workspace/kernel.py (current content, all 40 lines) ---\n' + 'KERNEL BODY\n' * 39
                       + 'KERNEL BODY', live)
-        self.assertIn('--- /opt/tirx-docs/GUIDE.md (current content of the lines you printed, of 49 lines) ---\n'
+        self.assertIn('--- /opt/tirx-docs/GUIDE.md (current content of lines you printed, 3 of 49 lines) ---\n'
                       '[... lines 1-2 not shown ...]\nguide line 3\nguide line 4\nguide line 5\n'
                       '[... lines 6-49 not shown ...]', live)
         self.assertNotIn('guide line 6', live)

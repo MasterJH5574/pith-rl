@@ -1,14 +1,16 @@
 """endless_iteration.py: an iteration over a TIRx value ends with harness_check.py's text, in run_kernel.py and in a plain import."""
 import importlib
+import json
 import operator
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from . import enroot_worker, gpu_run, run_tool
+from . import enroot_worker, gpu_run, run_tool, test_harness_messages as harness_messages
 
 BASE = run_tool.BASE
 # A stand-in for tvm_tirx: a value has items, but no length and no iterator.
@@ -134,6 +136,100 @@ class EndlessIterationTests(unittest.TestCase):
         done = self.python('', '-c', f'import sys; sys.path.insert(0, {str(BASE)!r}); import run_kernel; run_kernel.load("k.py")',
                            guarded=False)
         self.assertIn('TypeError: line 3: `print(*regs)`: `regs` is a TIRx value', done.stderr)
+
+
+# nvcc's, NVRTC's and ptxas's formats, from the commands of the arms of 2026-12-25, and the host compiler's and linkers'.
+WARNING = """tvm_kernels.cu(84): warning #177-D: function "hatan" was declared but never referenced
+  static inline nv_bfloat16 hatan(nv_bfloat16 x) { int error: 1; }
+                            ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+"""
+ERROR = """tvm_kernels.cu(469): error: identifier "v_ptr_8" is undefined
+    f(v_ptr_7[0], v_ptr_8[0]);
+                  ^
+"""
+COUNT = '1 error detected in the compilation of "tvm_kernels.cu".'
+PTXAS = """ptxas application ptx input, line 24521; error   : Feature '.pzo' not supported on .target 'sm_100a'
+ptxas fatal   : Ptx assembly aborted due to errors"""
+TEMPLATE = """a.cu(9): error: no instance of overloaded function "f" matches the argument list
+            argument types are: (int)
+    f(1);
+    ^
+a.cu(3): note #3322-D: number of parameters of function template "f" does not match the call
+  void f();
+       ^
+          detected during instantiation of "void g<T>() [with T=int]" at line 12
+"""
+
+
+class CompilerErrorTests(unittest.TestCase):
+    """compiler_errors: a compiler's output, cut to what it says about errors."""
+
+    def setUp(self):
+        self.errors = harness_messages.load(BASE / 'endless_iteration.py', 'endless_iteration_under_test').compiler_errors
+
+    def test_the_errors_of_each_compiler_are_kept_in_its_own_lines(self):
+        nvrtc, nvcc = 'NVRTC compilation failed:\n', 'Compilation error:\n'
+        source = '#include <cuda/barrier>\nint error;\nvoid f() {\n  x: error: 1;\n}\n' * 50
+        for name, text, said in (
+                ('nvrtc', f'{nvrtc}{WARNING}{ERROR}\n{WARNING}{COUNT}\n\0', f'{nvrtc}{ERROR}\n{COUNT}'),
+                ('nvcc after its source', f'{source}\n{nvcc}{WARNING * 300}{ERROR}\n{WARNING * 300}{COUNT}\n', f'{nvcc}{ERROR}\n{COUNT}'),
+                ('dump_module', f'nvcc -ptx failed (arch=sm_100a):\n{WARNING}{ERROR}', f'nvcc -ptx failed (arch=sm_100a):\n{ERROR}'),
+                ('ptxas', f'{nvrtc}{WARNING}{PTXAS}\n', nvrtc + PTXAS),
+                ('ptxas without its name', f"{nvrtc}{WARNING}error   : Feature 'x' not supported\n", f"{nvrtc}error   : Feature 'x' not supported"),
+                ('notes', f'{nvcc}{TEMPLATE}\n{WARNING}a.cu(3): note #1-D: of the warning\n  int b;\n', nvcc + TEMPLATE),
+                ('fatal', f'{nvcc}{WARNING}a.cu:1:10: fatal error: x.h: No such file or directory\n    1 | #include "x.h"\n'
+                          '      |          ^~~~~\ncompilation terminated.\n',
+                 f'{nvcc}a.cu:1:10: fatal error: x.h: No such file or directory\n    1 | #include "x.h"\n'
+                 '      |          ^~~~~\ncompilation terminated.'),
+                ('introduced', f"{nvcc}In file included from b.h:3,\n                 from b.cu:1:\nb.h:2:2: warning: old\n"
+                               "b.cu: In function 'void f()':\nb.cu:7:3: error: 'x' was not declared\n    7 |   x = 1;\n",
+                 f"{nvcc}b.cu: In function 'void f()':\nb.cu:7:3: error: 'x' was not declared\n    7 |   x = 1;"),
+                ('linkers', f"{nvcc}{WARNING}/usr/bin/ld: b.o: in function `main':\nb.cu:(.text+0x3): undefined reference to `g'\n"
+                            "collect2: error: ld returned 1 exit status\nnvlink error   : Undefined reference to 'g' in 'a.o'\n",
+                 f"{nvcc}/usr/bin/ld: b.o: in function `main':\nb.cu:(.text+0x3): undefined reference to `g'\n"
+                 "collect2: error: ld returned 1 exit status\nnvlink error   : Undefined reference to 'g' in 'a.o'"),
+                ('line ends and odd characters', f'{nvrtc}a.cu(1): error: \ufffd \u2028 \x85 bad\r\n  \ufffd\r\n{COUNT}\r\n',
+                 f'{nvrtc}a.cu(1): error: \ufffd \u2028 \x85 bad\r\n  \ufffd\r\n{COUNT}')):
+            with self.subTest(name):
+                self.assertEqual(self.errors(text, 4000), said.rstrip())
+
+    def test_a_text_without_a_compilers_error_is_not_one(self):
+        for text in ('', 'short: error: x', 'Check failed: x\n\nError in codegen: cuda\nv = 1', ERROR,
+                     'NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY', 'NVRTC compilation failed:\n',
+                     f'Compilation error:\n{WARNING}', 'Compilation error:\nx.cu(1): warning #1-D: this is an error: no\n  error: 1;\n'):
+            with self.subTest(text[:60]):
+                self.assertIsNone(self.errors(text, 4000))
+
+    def test_the_lines_of_several_errors_come_before_their_source_lines(self):
+        source = '    f(' + 'a' * 330 + ');\n' + ' ' * 215 + '^\n'
+        lines = [f'k.cu({n}): error: identifier "v{n}" is undefined' for n in range(8)]
+        count = '8 errors detected in the compilation of "k.cu".'
+        text = 'NVRTC compilation failed:\n' + WARNING + '\n'.join(f'{line}\n{source}' for line in lines) + '\n' + count + '\n'
+        first = '\n'.join(['NVRTC compilation failed:', *lines, count])
+        whole = self.errors(text, 100_000)
+        self.assertEqual(whole, first + '\n\n' + '\n'.join(f'{line}\n{source}' for line in lines) + '\n' + count)
+        said = self.errors(text, 1500)
+        self.assertLessEqual(len(said), 1500)
+        self.assertTrue(said.startswith(first + '\n\n' + lines[0] + '\n    f(aaa'), said[:900])
+        shown, left_out = re.fullmatch(r'(.*)\n\.\.\. \[(\d+) characters left out\] \.\.\.\n', said, re.S).groups()
+        self.assertTrue(whole.startswith(shown))
+        self.assertEqual(int(left_out), len(whole) - len(shown))
+
+    def test_the_evaluators_sandbox_gets_the_module(self):
+        self.assertIn('endless_iteration.py', json.loads((BASE / 'tasks/index.json').read_text())['common_trusted_files'])
+
+    def test_many_or_long_errors_keep_the_first_and_the_number(self):
+        many = ''.join(ERROR.replace('469', str(line)) + '\n' for line in range(400)) + '400 errors detected in the compilation of "k.cu".\n'
+        long = 'k.cu(1): error: ' + 'a ' * 50_000 + '\n  ' + 'b' * 100_000 + '\n1 error detected in the compilation of "k.cu".\n'
+        for text, first in ((many, 'tvm_kernels.cu(0): error'), (long, 'k.cu(1): error: a a')):
+            said = self.errors('NVRTC compilation failed:\n' + WARNING + text, 3000)
+            self.assertLessEqual(len(said), 3000)
+            self.assertGreater(len(said), 2990)
+            self.assertTrue(said.startswith('NVRTC compilation failed:\n' + first), said[:80])
+            self.assertTrue(said.endswith(' characters left out] ...\n' + text.splitlines()[-1]), said[-120:])
 
 
 if __name__ == '__main__':

@@ -24,6 +24,6 @@ for bit those of V_NEW. Choose instructions freely.
 
 Write /workspace/kernel.py exporting rope_kv_append(K_NEW,V_NEW,ROPE,OFFSETS,POS,PAGE_TABLE,KV_CACHE) in one of the accepted forms described in
 /opt/tirx-docs/ROPE_KV_APPEND.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

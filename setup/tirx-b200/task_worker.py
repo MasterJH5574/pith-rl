@@ -172,18 +172,12 @@ ENVIRONMENT_ERRORS = re.compile(
     re.IGNORECASE)
 
 
-# A line of an NVRTC log that states an error (not a warning or a remark).
-NVRTC_ERROR_LINE = re.compile(r': (?:catastrophic )?error\b|errors? detected')
-
-
-def nvrtc_errors_first(text):
-    """An NVRTC failure's text with its error lines first: its "NVRTC compilation failed" line, the
-    error lines, a blank line, then the whole text (a copy of harness_check.nvrtc_errors_first, which
-    the CPU gate's compile_error carries). Any other text is returned unchanged."""
-    lines = text.splitlines()
-    head = next((line for line in lines if line.startswith('NVRTC compilation failed')), None)
-    errors = [line for line in lines if NVRTC_ERROR_LINE.search(line)]
-    return '\n'.join([head, *errors, '', text]) if head and errors else text
+def build_error(text, cut):
+    """The report's error for a failed build: what the compiler's output says about errors, with cut, a part of the output
+    itself, as compiler_output; cut alone for a text that is no compiler's output or states no error."""
+    from endless_iteration import compiler_errors  # beside this file in the trusted directory
+    errors = compiler_errors(text, 4000)
+    return {'error': errors, 'compiler_output': cut} if errors else {'error': cut}
 
 
 def nvrtc_failure(exc):
@@ -220,11 +214,11 @@ ENVIRONMENT_FAILURE = 'compile_environment_error'
 
 
 def nvrtc_report(report, exc):
-    """The report of a build that NVRTC failed: the kernel's compile_error (its errors first) when NVRTC
+    """The report of a build that NVRTC failed: the kernel's compile_error (build_error) when NVRTC
     rejected the source, ENVIRONMENT_FAILURE (ungraded) when it failed for the environment."""
     if nvrtc_failure(exc) == 'environment':
         return {**report, 'compiled': False, 'failure_kind': ENVIRONMENT_FAILURE, 'error': str(exc)[-2500:]}
-    return {**report, 'compiled': False, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
+    return {**report, 'compiled': False, 'failure_kind': 'compile_error', **build_error(str(exc), str(exc)[:4000])}
 
 
 def load_failure(report, exc):
@@ -239,7 +233,7 @@ def prepare(oracle_name):
     compile of the measure step's load), export the library.
 
     NVRTC rejecting the generated source, in tvm.compile or in compile_device_source, is the kernel's
-    compile_error with the CPU gate's wording (harness_check.compile_kernel: errors first). NVRTC
+    compile_error with the CPU gate's wording (harness_check.failure: compiler_errors). NVRTC
     failing for the build environment (ENVIRONMENT_ERRORS) is not the kernel's: inside tvm.compile there
     is no library, and the candidate is ungraded (ENVIRONMENT_FAILURE; the episode goes on); in
     compile_device_source the library is exported as before and the GPU load decides, the report
@@ -267,7 +261,7 @@ def prepare(oracle_name):
     except Exception as exc:
         if nvrtc_failure(exc):
             return nvrtc_report(report, exc)
-        return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
+        return {**report, 'failure_kind': 'compile_error', **build_error(str(exc), str(exc)[-2500:])}
     # Before the CUDA compile, which runs the compiler the backend_config names.
     refused = module_violations(executable)
     if refused:
@@ -279,7 +273,7 @@ def prepare(oracle_name):
     except Exception as exc:
         if nvrtc_failure(exc) == 'kernel':
             return nvrtc_report(report, exc)
-        report['device_compile_unchecked'] = str(exc)[-2500:]
+        report['device_compile_unchecked'] = build_error(str(exc), str(exc)[-2500:])['error']
     ARTIFACTS.mkdir()
     executable.export_library(str(ARTIFACTS / 'candidate.so'))
     refused = library_violations(ARTIFACTS / 'candidate.so')

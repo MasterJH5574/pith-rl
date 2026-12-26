@@ -22,6 +22,6 @@ last bit; ranking rounded probabilities does not pass. Choose instructions freel
 
 Write /workspace/kernel.py exporting top_k_top_p(PROBS,TOP_K,TOP_P,U,OUT) in one of the accepted forms described in
 /opt/tirx-docs/TOP_K_TOP_P.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.

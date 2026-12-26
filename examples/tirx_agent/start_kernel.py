@@ -165,10 +165,10 @@ def get_variant(variant_id):
 
 
 def write_paragraph(task):
-    """The base prompt's paragraph that asks for kernel.py and says the workspace starts empty."""
+    """The base prompt's paragraph that asks for kernel.py and says the workspace has none."""
     return (f"Write /workspace/kernel.py exporting {task.entry}({','.join(task.parameters)}) in one of the accepted "
             f"forms described in\n/opt/tirx-docs/{task.sandbox['docs']}. That guide also describes the knowledge "
-            "base and the checking\ntools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.")
+            "base and the checking\ntools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.")
 
 
 def prompt(variant_id, max_turns, max_context):

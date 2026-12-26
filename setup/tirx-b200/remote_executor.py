@@ -79,7 +79,7 @@ LAUNCHER = 'measure_launcher.py'
 STAGED = 'staged_measure.py'
 ALLOWED = {'probe_worker.py',
            'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py',
-           'public_case.py', LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
+           'public_case.py', 'endless_iteration.py', LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
 ARTIFACTS = ('prepare.json', 'candidate.so')
 # Where the client uploads them, relative to the request workspace.
