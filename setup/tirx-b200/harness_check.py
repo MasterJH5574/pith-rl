@@ -2411,7 +2411,11 @@ def with_compiler_answer(result, func, source, spec, path):
         try:
             compile_kernel(func)
         except TVMCompileError as exc:
-            return {**result, 'compiles': explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path)}
+            said, text = explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path), str(exc)
+            answer = {'compiles': said.replace(text, endless_iteration.compiler_errors(text, EXPLAINED_CHARS, generated=False) or text)}
+            if 'error' in result:
+                answer['compiles'] = said.replace(text, endless_iteration.compiler_errors(text, ERROR_KEPT // 2) or text)
+            return {**result, **answer}
         except Exception:  # not the compiler's answer
             return result
         COMPILED.add(source)
@@ -2523,13 +2527,15 @@ def compile_kernel(func):
     import tvm_tirx.tirx
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     try:
-        executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+        with endless_iteration.generated_code():
+            executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
         if WARNINGS is not None:  # the model's own check: refuse what prepare refuses here, in the same words
             from factory_contract import module_violations
             refused = module_violations(executable)
             if refused:
                 raise ModuleRefused('\n'.join(refused))
-        compile_device_source(executable)
+        with endless_iteration.generated_code():
+            compile_device_source(executable)
         return executable
     except (MemoryError, OSError, RecursionError, ModuleRefused):
         raise
@@ -2561,7 +2567,8 @@ def compile_check(path):
 def dump_report(func):
     from tirx_harness.dump_kernel import dump_module
     executable = compile_kernel(func)
-    dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+    with endless_iteration.generated_code():
+        dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
     files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
     write_dump({name: str(getattr(dump, suffix)) for suffix, name in zip(('cuda', 'ptx'), dump_files())})
     errors = [endless_iteration.compiler_errors(text, STRING_KEPT) or text for text in dump.errors]
@@ -3158,7 +3165,7 @@ def reason_of(result):
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         # An error without a full stop ends before our sentence, which stands on a line of its own there.
-        reason = re.sub(rf'(?<=[\w)\]])\n(?={re.escape(INCOMPLETE)})', '. ', result['error'].strip())
+        reason = re.sub(rf'(?<=[\w)\]])\n(?={re.escape(INCOMPLETE)})', '. ', endless_iteration.without_generated(result['error']).strip())
         if result.get('failure_kind') in ('source_contract', 'trace_error', 'compile_error'):
             # A longer text with a rule, up to there; without one its first line, which a compiler's output may follow.
             said = ' '.join(reason.split())

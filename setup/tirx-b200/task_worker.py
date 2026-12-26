@@ -240,6 +240,7 @@ def prepare(oracle_name):
     recording the failure."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
+    from endless_iteration import generated_code
     from factory_contract import library_violations, load_kernel, module_violations, validate
     if os.getuid() != 65534:
         raise RuntimeError('Expected isolated unprivileged worker')
@@ -257,7 +258,8 @@ def prepare(oracle_name):
         return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     try:
-        executable = tvm.compile(tvm.IRModule({'main': fn}), target=target)
+        with generated_code():
+            executable = tvm.compile(tvm.IRModule({'main': fn}), target=target)
     except Exception as exc:
         if nvrtc_failure(exc):
             return nvrtc_report(report, exc)
@@ -267,7 +269,8 @@ def prepare(oracle_name):
     if refused:
         return {**report, 'failure_kind': 'source_contract', 'error': '\n'.join(refused)[-2500:]}
     try:
-        compile_device_source(executable)
+        with generated_code():
+            compile_device_source(executable)
     except (MemoryError, OSError, RecursionError) as exc:
         report['device_compile_unchecked'] = f'{type(exc).__name__}: {exc}'[-2500:]
     except Exception as exc:

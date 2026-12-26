@@ -12,9 +12,10 @@ something else stops before last_item.
 
 Also here, because run_kernel.py on the GPU machine has this file and not harness_check.py: how large the expressions of a
 kernel are, the other reason why a load does not end (checked_expression). It only says so; harness_check.py refuses.
-And what a compiler's output says about errors (compiler_errors), for these two and for task_worker.py, which gets this
-file with the judge's common files.
+And what a compiler's output says about errors (compiler_errors), with the generated lines that it names (generated_code),
+for these two and for task_worker.py, which gets this file with the judge's common files.
 """
+import contextlib
 import os
 import sys
 import time
@@ -293,7 +294,124 @@ DIAGNOSTIC = r'(?:\S.*?\s)??(?:(?P<error>error|fatal)|(?P<note>note)|warning|rem
 ERRORS_CUT = '\n... [{count} characters left out] ...\n'
 
 
-def compiler_errors(text, keep):
+# An error names a line of the code that TIRx generated, which nobody has when the compile failed: a grouped FP8 episode spent
+# 37,000 tokens on tvm_kernels.cu(655). The lines around it are shown, each clipped, of at most EXCERPTS places.
+EXCERPTS, EXCERPT_AROUND, EXCERPT_LINE, EXCERPT_CHARS = 2, 3, 160, 1500
+EXCERPT = '\n\n{language} generated from the kernel, around line {line} (it does not record the lines of the kernel file):\n{lines}'
+GENERATED = None  # of the last compile that NVRTC refused: its source text, the text's name, and a function that gives its PTX
+
+
+@contextlib.contextmanager
+def generated_code():
+    """Keep the text that NVRTC gets from a compile in the block, if it refuses it, for compiler_errors. tvm_tirx puts lines
+    of its own before the generated ones, so the numbers fit only the text that NVRTC got."""
+    global GENERATED
+    GENERATED = None
+    try:
+        from cuda.bindings import nvrtc
+        create, build, good = nvrtc.nvrtcCreateProgram, nvrtc.nvrtcCompileProgram, nvrtc.nvrtcResult.NVRTC_SUCCESS
+    except (ImportError, AttributeError):  # no NVRTC here
+        yield
+        return
+    made = []
+
+    def created(*program):
+        made[:] = program
+        return create(*program)
+
+    def built(program, count, options):
+        global GENERATED
+        ended = build(program, count, options)
+        if ended[0] != good and made:
+            text, name = (part.decode(errors='replace') if isinstance(part, bytes) else str(part) for part in made[:2])
+            GENERATED = text, name, lambda: _ptx(nvrtc, create, build, good, tuple(made), options)
+        return ended
+    nvrtc.nvrtcCreateProgram, nvrtc.nvrtcCompileProgram = created, built
+    try:
+        yield
+    finally:
+        nvrtc.nvrtcCreateProgram, nvrtc.nvrtcCompileProgram = create, build
+
+
+def _ptx(nvrtc, create, build, good, program, options):
+    """The PTX of a program that ptxas, which NVRTC runs for an sm_ architecture, refused: only a compute_ one ends before it."""
+    options = [option.replace(b'=sm_', b'=compute_') if option.startswith((b'--gpu-architecture=', b'-arch=')) else option
+               for option in options]
+    status, made = create(*program)
+    if status != good:
+        return ''
+    try:
+        if build(made, len(options), options)[0] != good:
+            return ''
+        status, size = nvrtc.nvrtcGetPTXSize(made)
+        text = bytearray(size)
+        return text.decode(errors='replace') if status == good and nvrtc.nvrtcGetPTX(made, text)[0] == good else ''
+    finally:
+        nvrtc.nvrtcDestroyProgram(made)
+
+
+def generated_lines(errors):
+    """The lines of the generated code around those that a compiler's errors name (EXCERPT), or ''. Only for a line that the
+    message itself shows to be the one meant: a CUDA line that it quotes, a PTX line that has every part of a name it quotes."""
+    import re
+    if GENERATED is None:
+        return ''
+    text, name, ptx = GENERATED
+    places, code = [], {'CUDA': text.split('\n')}
+    lines = errors.split('\n')
+    for index, line in enumerate(lines):
+        found = re.match(re.escape(name) + r'\((\d+)\): (?:catastrophic |fatal )?error\b', line)
+        quoted = next((one.strip() for one in lines[index + 1:] if one.strip()), '')
+        if found:
+            places.append(('CUDA', int(found[1]), lambda shown, quoted=quoted: bool(quoted) and shown.strip() == quoted))
+            continue
+        found = re.match(r'ptxas .*?\bline (\d+); (?:error|fatal)\b[^:]*:(.*)', line)
+        if found:
+            # ptxas leaves parts out of the instruction that it names: cp.async.bulk.tensor.multicast::cluster::32b.
+            names = [re.findall(r'\w+', one) for one in re.findall(r"'([^']+)'", found[2])]
+            places.append(('PTX', int(found[1]), lambda shown, names=names: any(
+                one and set(one) <= set(re.findall(r'\w+', shown)) for one in names)))
+    said, seen = '', set()
+    for language, number, meant in places:
+        if (language, number) in seen or len(seen) == EXCERPTS:
+            continue
+        if language not in code:
+            try:
+                code[language] = ptx().split('\n')
+            except Exception:
+                code[language] = []
+        rows = code[language]
+        if not 1 <= number <= len(rows) or not meant(rows[number - 1]):
+            continue
+        shown = []
+        for row in range(max(1, number - EXCERPT_AROUND), min(len(rows), number + EXCERPT_AROUND) + 1):
+            line = rows[row - 1].rstrip()
+            line = line if len(line) <= EXCERPT_LINE else line[:EXCERPT_LINE] + ' ...'
+            shown.append(f'{">" if row == number else " "} {row} | {line}')
+        one = EXCERPT.format(language=language, line=number, lines='\n'.join(shown))
+        if len(said) + len(one) > EXCERPT_CHARS:
+            break
+        seen.add((language, number))
+        said += one
+    return said
+
+
+def without_generated(text):
+    """text up to the generated lines that compiler_errors put behind a compiler's errors, for a place that has only a line."""
+    import re
+    return re.split(r'\n\n(?:CUDA|PTX) generated from the kernel, around line \d+ ', text, maxsplit=1)[0]
+
+
+def compiler_errors(text, keep, generated=True):
+    """error_lines, and behind them, unless not wanted, the generated lines that they name (generated_lines), in keep characters."""
+    errors = error_lines(text, keep)
+    shown = generated_lines(errors) if errors and generated else ''
+    if not shown or keep < 2 * len(shown):
+        return errors
+    return error_lines(text, keep - len(shown)) + shown
+
+
+def error_lines(text, keep):
     """What a compiler's output says about errors, in its own lines and at most keep characters: each error with its place,
     message, source line and notes, and the lines that belong to no diagnostic (the number of errors). Of several errors, or
     of one that is too long, the lines that are not indented come first, so that a cut leaves out source lines before it
