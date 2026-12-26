@@ -3573,7 +3573,7 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
     def test_a_kernel_is_recognised_by_its_content(self):
         from .core import defines_kernel
         for source in ('@txl.kernel()\ndef gemm(A, B):\n    pass\n', 'def make(): pass\ngemm = make(1)\n',
-                       'x = (\n\n@txl.kernel()\ndef gemm(A, B):\n    if\n', 'gemm = make(\n'):
+                       'x = (\n\n@txl.kernel()\ndef gemm(A, B):\n    if\n', 'gemm = make(\n', 'gemm: object = make(\n'):
             self.assertTrue(defines_kernel(source, 'gemm'), source)
         for source in ('import kernel\nkernel.gemm(1)\n', 'S = """\ndef gemm(A):\n    pass\n"""\n', 'def gemm_ref(A): pass\n',
                        'if x\n    gemm = 1\n', 'gemm == 1 1\n', 'def f():\n    def gemm(): pass\n', ''):
@@ -3639,35 +3639,42 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
 
         class Workspace:
             entry = 'gemm'
-            failing = ()
+            failing, cut = (), False
 
             async def files(self):
-                return [(f'/workspace/n{n}.py', 100. - n, 2 if n == 30 else 1) for n in range(60)]
+                return [(f'/workspace/n{n}.py', 100. - n, 2) for n in range(60)]
 
             async def read(self, path):
                 reads.append(path)
                 if path in self.failing or path.endswith('start_kernel.py'):
                     return None
-                lines = _numbered(f'import gemm  # {path}\n' * 9)
-                return (9, lines) if path != '/workspace/n1.py' else (900, lines)
+                lines = _numbered(f'import gemm  # {path}\n' * 9)  # the name, but no export
+                return (900 if self.cut and path == '/workspace/n1.py' else 9), lines
         checkpoint = Checkpoint(reattach='recent', state=True, state_record='v2')
         checkpoint.window_start = 0
         metadata = {'tirx_events': [{'costs': {'elapsed_seconds': 0.}, **self.event('ls')}]}
         material = await checkpoint.reattach_material(metadata, None, Workspace())
         self.assertEqual(len(reads), 1 + 10)  # the start kernel, then REATTACH_READS files
         self.assertEqual(len(set(reads)), len(reads))
-        self.assertEqual([path for path, *_ in material['files']], [f'/workspace/n{n}.py' for n in (0, 2, 3, 4, 5)])
+        self.assertEqual([path for path, *_ in material['files']], [f'/workspace/n{n}.py' for n in range(5)])
         # n1.py was cut to 9 of its 900 lines: the listing says that it has the export.
         real = Workspace.files
 
         async def files(self):
-            return [(path, at, 2 if path.endswith('/n1.py') else named) for path, at, named in await real(self)]
-        Workspace.files = files
+            return [(path, at, 2 if path[-6:] in ('/n0.py', '/n1.py') else 1) for path, at, _ in await real(self)]
+        Workspace.files, Workspace.cut = files, True
         for failing, note in ((), 'the last file you changed or checked that defines gemm; '), (
                 ('/workspace/n0.py',), 'changed or checked; '):  # n0.py, changed later, could not be read
             Workspace.failing = failing
             material = await checkpoint.reattach_material(metadata, None, Workspace())
             self.assertEqual(material['files'][0][:3], ('/workspace/n1.py', note, 900))
+
+        # Many newer files that only name the entry do not use up the reads.
+        async def files(self):
+            return [(path, at, 2 if path.endswith('/n1.py') else 1) for path, at, _ in (await real(self))[2:] + (await real(self))[1:2]]
+        Workspace.files, Workspace.failing = files, ()
+        material = await checkpoint.reattach_material(metadata, None, Workspace())
+        self.assertEqual(material['files'][0][0], '/workspace/n1.py')
 
     async def test_a_file_written_just_before_the_clock_restarts_is_recent(self):
         files = {'/workspace/helper.py': (9.9, 'x = 1\n'), '/workspace/old.py': (2, 'x = 2\n')}

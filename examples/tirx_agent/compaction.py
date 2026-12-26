@@ -1395,11 +1395,11 @@ class Checkpoint:
             shown.append(start[1])
         draft, unread = None, False
         for _, path, named in recent:
-            if named and workspace.entry:
+            if named == 2 and workspace.entry:
                 read = await read_once(path) if path != KERNEL else (len(own), own) if own is not None else None
                 if read is None:
                     unread = True  # it may be the last one: no later file is called so
-                elif read[1] not in shown and (named == 2 if len(read[1]) < read[0] else defines_kernel(
+                elif read[1] not in shown and (len(read[1]) < read[0] or defines_kernel(
                         '\n'.join(text for _, text in read[1]), workspace.entry)):
                     draft = path
                     break

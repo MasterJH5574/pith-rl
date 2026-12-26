@@ -1329,7 +1329,7 @@ def _exports(tree, entry):
 
 def export_line(entry):
     """The regular expression of a line that starts an export of `entry` (used with re.MULTILINE)."""
-    return rf'^(?:(?:async +)?def +{re.escape(entry)} *\(|{re.escape(entry)} *=(?!=))'
+    return rf'^(?:(?:async +)?def +{re.escape(entry)} *\(|{re.escape(entry)} *(?::[^=\n]*)?=(?!=))'
 
 
 def defines_kernel(source, entry):
