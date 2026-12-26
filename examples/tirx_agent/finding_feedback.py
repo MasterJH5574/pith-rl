@@ -277,16 +277,11 @@ def kind_class(kind):
     return next((cls for prefix, cls in KIND_PREFIXES if kind.startswith(prefix)), 'other')
 
 
-# The engine_error findings a CPU check grades (harness_check.diagnostic) are misaligned accesses and the
-# invalid instruction encodings of harness_check.KERNEL_ENGINE_ERRORS; only the first are about alignment.
-ALIGNMENT_ERROR = re.compile(r'requires [1-9]\d*-byte alignment on lane \d+$')
-
-
 def finding_class(record):
     """The NEXT_STEPS_BY_KIND class of a finding's record (None: other): its kind's, except that an engine_error
-    whose message is not a misaligned access is other."""
+    whose type (check_record's error) is not an alignment is other."""
     kind = record['kind'] if record else None
-    if kind == 'engine_error' and not ALIGNMENT_ERROR.search(record['raw']):
+    if kind == 'engine_error' and not str((record['evidence'].get('error') or {}).get('type')).startswith('misaligned'):
         return 'other'
     return kind_class(kind)
 
@@ -294,22 +289,17 @@ def finding_class(record):
 NEXT_STEPS_BY_KIND = {
     # check_record.order_step's text takes this one's place when the finding says which order is missing.
     'race': 'Two accesses to the same memory, at least one a write, are not ordered.',
-    'oob': 'An access at the reported line reaches outside its buffer. Check its index and the loop or '
-           'thread range that produces it against the buffer\'s shape.',
+    'oob': 'An access at the reported line is outside its memory.',
     'uninitialized': 'The kernel reads memory (the reported byte range) that nothing has written before the '
                      'read.',
     'deadlock': 'The kernel stops making progress: threads wait at a barrier or wait operation that is never '
-                'completed. Check that every thread expected at that wait reaches it and that every arrival '
-                'or transfer it waits for is issued.',
+                'completed.',
     'barrier': 'A barrier is used out of protocol (arrival counts, phases or initialization do not match how '
-               'it is waited on). Check its initialization count, the arrivals per phase and the phase each '
-               'wait expects at the reported lines.',
+               'it is waited on).',
     'divergence': 'An operation that every thread of a warp must execute together is reached by only part '
                   'of the warp.',
-    'launch': 'The launch configuration is invalid for this kernel (grid, block or shared-memory size). '
-              'Check the launch parameters against the kernel\'s requirements.',
-    'alignment': 'An access at the reported line is not aligned to its width. Check the address computation '
-                 'and the alignment of the buffer offset for that access.',
+    'launch': 'CUDA rejects the launch, so the kernel never runs.',
+    'alignment': 'The address of an access at the reported line does not have the required alignment.',
     'other': '',  # the finding's own message says all there is
 }
 REPORT_POINTER = ' The full report is in {path}.'
@@ -410,7 +400,7 @@ def shown_finding(finding, record, finding_chars, details):
     """Where a finding is and the checker's message, after what a race misses (a cut must not drop it): without the
     checker's internal ids, or, with details, as it is and followed by its details."""
     missing = say(record, 'missing')
-    message = f'{missing}: {record["raw"]}' if missing else record['raw']
+    message = f'{missing}: {record["raw"]}' if missing else say(record, 'message')
     if not details:
         return {'where': say(record, 'where'), 'message': clip_message(plain(message), finding_chars)}
     shown = {'where': say(record, 'where'), 'message': _clip(message, finding_chars)}

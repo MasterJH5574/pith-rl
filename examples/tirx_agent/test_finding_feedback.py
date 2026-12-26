@@ -610,7 +610,8 @@ class NextStepTests(unittest.TestCase):
                           ('warp_collective_divergence', 'divergence'), ('invalid_launch', 'launch'),
                           ('engine_error', 'alignment'), ('something_new', 'other')):
             self.assertEqual(ff.kind_class(kind), cls)
-            finding = {'kind': kind, 'message': 'warp 0 failed: load requires 4-byte alignment on lane 1'}
+            finding = {'kind': kind, 'message': 'warp 0 failed: load requires 4-byte alignment on lane 1',
+                       'details': {'error_type': 'misaligned_load'}}
             self.assertTrue(ff.finding_next_step('synccheck', [record(finding)]).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
 
     def test_only_the_proven_findings_are_shown_and_counted(self):
@@ -654,14 +655,12 @@ class NextStepTests(unittest.TestCase):
                             source=SOURCE)
         self.assertEqual(shown['details']['findings_total'], 2)
 
-    def test_an_engine_error_is_about_alignment_only_when_its_message_is(self):
-        for message, cls in (('warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:store '
-                              'active_mask:0xffffffff: vector store requires 16-byte alignment on lane 1', 'alignment'),
-                             ('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
-                              'other'),
-                             ('warp 0 failed: raw mxf8f6f4 A format 2 is reserved', 'other'), (None, 'other')):
-            with self.subTest(message=message):
-                finding = {'kind': 'engine_error', 'message': message}
+    def test_an_engine_error_is_about_alignment_only_when_its_type_is(self):
+        for error_type, cls in (('misaligned_store', 'alignment'), ('misaligned_copy', 'alignment'), ('invalid_descriptor', 'other'),
+                                (None, 'other')):
+            with self.subTest(error_type=error_type):
+                finding = {'kind': 'engine_error', 'message': 'vector store requires 16-byte alignment on lane 1',
+                           'details': {'error_type': error_type}}
                 self.assertEqual(ff.finding_class(record(finding)), cls)
                 self.assertTrue(ff.finding_next_step('racecheck', [record(finding)]).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
 
@@ -883,8 +882,8 @@ class EngineStopTests(unittest.TestCase):
                               'stage': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}}}
 
     def stop(self, message):
-        return ('racecheck stopped at an operation of the kernel (kernel.py:120 `statement_120 = 120`). The '
-                'checker reported: ' + message)
+        reason = message.split(': ')[-1]
+        return f'racecheck stopped with an error: st at line 120, position warp 6: {reason}'
 
     def test_a_gpu_failure_after_the_stop_names_it(self):
         cpu = {'correct': False, 'eligible': False, 'failure_kind': 'checker_execution', 'evaluated_by': 'cpu_gate',

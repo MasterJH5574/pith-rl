@@ -243,58 +243,73 @@ class SimulatorErrorTests(Checks):
         self.assertEqual(cr.clip_sentences(first + ' `c. ' + 'z' * 600, 700), f'{first} (more in next_step)')
         self.assertLessEqual(len(cr.clip_sentences('x' * 900, 700)), 700)
 
-    def test_scale_copies_that_differ(self):
-        raw = 'NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 5 failed: raw TCGEN block-scale replicas disagree'
-        printed = self.run_main('numsim', {'numsim': RuntimeError(raw)})[1]
+    def finding(self, reason, line=2, op='tirx.ptx.tcgen05_mma_ss', file='/workspace/kernel.py', **details):
+        source = {'op_name': op, 'source_span': {'kind': 'span', 'source_name': file, 'line': line}}
+        return {'status': 'error', 'kind': 'engine_error', 'message': f'warp 5 failed: {reason}', 'details': {
+            'reason': reason, 'operation': {'kernel_index': 0, 'global_warp_id': 5, 'per_warp_sequence': 7, 'source_op_id': 9,
+                                            'source': source}, **details}}
+
+    def test_every_error_has_one_form_without_what_is_unknown(self):
+        cell = lambda cta=0, lane=5: {'cta_in_cluster': cta, 'lane': lane, 'column': 64, 'byte': 0, 'value': 127}  # noqa: E731
+        away = 'the access is outside [0, 512)'
+        release = {'kernel_index': 0, 'source_op_id': 3, 'source': {'op_name': 'tirx.ptx.tcgen05_dealloc', 'source_span': {
+            'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 1}}}
         with self.tool() as tool:
-            text = f'{tool.REPLICAS_SEEN}\n{raw}'
-            self.assertTrue(printed['error'].startswith(text))
-            self.assertEqual((printed['reason'][:200], printed['failure_kind']), (text.replace('\n', ' ')[:200], 'checker_execution'))
-            self.assertIn('warp 5 failed', printed['reason'])
-            self.assertEqual(tool.failure({'tool': 'numsim'}, 'checker_execution', RuntimeError(raw))['error'], raw)  # the gate
+            cr = tool.check_record
+            kernel = tool.checked_kernel('x = 1\nmma(d, a, b)\n')
+            for finding, text in (
+                    (self.finding(away), f'tcgen05.mma at line 2, position warp 5: {away}'),
+                    (self.finding(away, subject={'operand': 'taddr'}, lane=3), f'tcgen05.mma at line 2, operand taddr, position warp 5, lane 3: {away}'),
+                    (self.finding(away, subject={'operand': 'A', 'index': 5, 'cells': [cell(), cell(lane=37)]}),
+                     f'tcgen05.mma at line 2, operand A, position warp 5, element 5, lane 5 column 64 byte 0 and lane 37 column 64 byte 0: {away}'),
+                    (self.finding(away, subject={'operand': 'B', 'index': 5, 'cells': [cell(), cell(cta=1)]}),
+                     f'tcgen05.mma at line 2, operand B, position warp 5, element 5, lane 5 column 64 byte 0 of CTA 0 and lane 5 column 64 byte 0 of CTA 1: {away}'),
+                    # A line of the library is not the kernel's.
+                    (self.finding(away, file='/opt/pipeline.py'), f'tcgen05.mma, position warp 5: {away}'),
+                    (self.finding('not allocated', released_by=release),
+                     'tcgen05.mma at line 2, position warp 5: not allocated; released by tcgen05_dealloc at line 1'),
+                    ({'message': 'warp 5 failed: ' + away, 'details': {'reason': away, 'operation': {'source': {
+                        'op_name': 'TensorMap', 'source_span': {'source_name': 'kernel.py', 'line': 1}}}, 'subject': {'operand': 'b_map'}}},
+                     f'TensorMap at line 1, operand b_map: {away}'),
+                    ({'message': away, 'details': {'reason': away}}, away)):
+                with self.subTest(text=text):
+                    self.assertEqual(cr.stopped_at(finding, kernel), text)
+                    self.assertEqual(cr.say(cr.finding_record(finding, kernel), 'message'), text)
+            self.assertEqual(cr.say(cr.finding_record(self.finding('x', released_by=release), kernel), 'where'),
+                             'kernel.py:2 `mma(d, a, b)` / release at kernel.py:1 `x = 1`')
 
-    def test_a_stopped_simulation_says_the_line_the_operand_and_the_cells(self):
+    def test_a_stopped_simulation_has_the_form(self):
         raw = 'NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 5 failed: '
-        cell = lambda cta=0, lane=5, value=127: {'cta_in_cluster': cta, 'lane': lane, 'column': 64, 'byte': 0, 'value': value}
-
-        def stopped(text, line=2, file='/workspace/kernel.py', **details):
-            error = RuntimeError(raw + text)
-            error.finding = {'status': 'error', 'kind': 'engine_error', 'message': text, 'details': {
-                'operation': {'kernel_index': 0, 'global_warp_id': 5, 'per_warp_sequence': 7, 'source_op_id': 9, 'source': {
-                    'op_name': 'tirx.ptx.tcgen05_mma_ss', 'source_span': {'kind': 'span', 'source_name': file, 'line': line}}}, **details}}
-            return error
-        replicas = 'raw TCGEN block-scale replicas disagree'
-        place = 'The simulation stopped with an error about the operation that warp 5 issued at kernel.py:2 `mma(d, a, b)`. '
-        copies = ('A block-scaled tcgen05.mma needs equal copies of each scale in tensor memory. Two copies of scale 5 of operand {} '
-                  'differ: {}.\n')
         source = 'x = 1\nmma(d, a, b)\n'
+        error = RuntimeError(raw + 'other')
+        error.finding = self.finding('other')
         with self.tool() as tool:
             tool.WARNINGS = []
-
-            def shown(error, kernel=None):
-                return tool.simulator_error(str(error), error, kernel or tool.checked_kernel(source))
-            one = stopped(replicas, subject={'operand': 'A', 'index': 5, 'cells': [cell(), cell(lane=37, value=0)]})
-            self.assertEqual(shown(one), place + copies.format('A', 'lane 5, column 64, byte 0 and lane 37, column 64, byte 0') + str(one))
-            two = stopped('raw TCGEN SFB copies disagree across CTAs', subject={
-                'operand': 'B', 'index': 5, 'cells': [cell(value=None), cell(cta=1, value=None)]})
-            self.assertEqual(shown(two), place + copies.format('B', 'lane 5, column 64, byte 0 in CTA 0 of the cluster and lane 5, column 64, '
-                                                                'byte 0 in CTA 1 of the cluster') + str(two))
-            # An error about no operand has its line; a line of the library is not the kernel's.
-            tmem = stopped('TMEM access columns [24944, 24948) are outside [0, 512)')
-            self.assertEqual(shown(tmem), f'{place.strip()}\n{tmem}')
-            result = tool.failure({'tool': 'numsim'}, 'checker_execution', tmem, source=source)
-            self.assertNotIn('records no kernel.py line', tool.with_facts(result, source + 'x["tcgen05.ld"]')['error'])
-            self.assertEqual(shown(stopped('other', file='/opt/pipeline.py')), raw + 'other')
-            self.assertIn(tool.REPLICAS_SEEN, shown(stopped(replicas)))
-            # run_kernel --cpu passes its own file.
+            text = 'tcgen05.mma at line 2, position warp 5: other'
+            self.assertEqual(tool.failure({'tool': 'numsim'}, 'checker_execution', error, source=source)['error'], text)
+            # What the check adds to the error stays.
+            self.assertEqual(tool.failure({'tool': 'numsim'}, 'checker_execution', error, f'{error}\nnote', source)['error'], f'{text}\nnote')
             kernel = tool.checked_kernel(source, '/workspace/x.py')
-            text = tool.file_named(shown(stopped('other', file='/workspace/x.py'), kernel), kernel.file)
-            self.assertEqual(text, f'The simulation stopped with an error about the operation that warp 5 issued at x.py:2 `mma(d, a, b)`.\n{raw}other')
+            error.finding = self.finding('other', file='/workspace/x.py')
+            self.assertEqual(tool.simulator_error(str(error), error, kernel), text)
             tool.WARNINGS = None  # the gate
-            self.assertEqual(tool.failure({'tool': 'racecheck'}, 'checker_execution', one, source=source)['error'], str(one))
-            # A checker that ended on the same error (synccheck, racecheck) uses the same record.
-            finding = one.finding
-            self.assertIn('Two copies of scale 5 of operand A differ', tool.check_record._error_seen(tool.check_record.finding_record(finding, tool.checked_kernel(source))))
+            self.assertEqual(tool.failure({'tool': 'racecheck'}, 'checker_execution', error, source=source)['error'], str(error))
+
+    def test_a_loop_that_reached_the_limit_names_its_line(self):
+        reason = "the loop did not end within 1000000 iterations, the simulator's own limit for one loop"
+        finding = self.finding('resource_limit', op=None, resource='native_loop_iterations', limit=1000000)
+        finding.update(status='incomplete', kind='analysis_incomplete', message=reason)
+        printed = self.run_main('synccheck', {'synccheck': {'verdict': 'incomplete', 'findings': [finding]}})[1]
+        self.assertEqual(printed['next_step'], f"line 2, position warp 5: {reason}. This is not evidence for or against the kernel's correctness.")
+
+    def test_a_read_of_unwritten_bytes_is_a_plain_observation(self):
+        message = 'register memory read [48, 48+4) from allocation#3 includes uninitialized byte 48, which nothing has written; the simulator used 0'
+        finding = {'status': 'review', 'kind': 'uninitialized_read', 'message': message, 'details': {
+            'kernel_index': 0, 'source_op_id': 9, 'global_warp_id': 5, 'space': 'register',
+            'source': {'op_name': 'tirx.ptx.tcgen05_mma_ss', 'source_span': {'source_name': 'kernel.py', 'line': 2}}}}
+        with self.tool() as tool:
+            cr = tool.check_record
+            self.assertEqual(cr.say(cr.finding_record(finding, tool.checked_kernel('')), 'message'), f'tcgen05.mma at line 2, position warp 5: {message}')
 
     def test_the_length_and_the_gate(self):
         with self.tool() as tool:

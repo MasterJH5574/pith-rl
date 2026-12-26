@@ -697,9 +697,12 @@ class If:
         past = start + ('out-of-bounds access: buffer physical_pointer: pointer byte range [1048576, 1048578) exceeds 1048576 bytes '
                         'on lane 1')
 
-        def check(tool, error, own=True, mode='numsim'):
+        def check(tool, error, own=True, mode='numsim', error_type='outside_memory'):
             params = [types.SimpleNamespace(name='Q', dtype='uint8', shape=(1 << 20,))]
-            stop = mock.Mock(side_effect=RuntimeError(error))
+            exc = RuntimeError(error)
+            exc.finding = {'status': 'error', 'kind': 'oob', 'message': error, 'details': {
+                'reason': error.removeprefix(start), **({'error_type': error_type} if error_type else {})}}
+            stop = mock.Mock(side_effect=exc)
             quiet = {name: mock.DEFAULT for name in ('validate', 'check_declared', 'check_expression_size', 'note_warnings',
                                                      'note_mbarriers', 'refuse_uncompilable', 'with_target_arch')}
             with tempfile.TemporaryDirectory() as directory, mock.patch.multiple(tool, **quiet), \
@@ -736,14 +739,14 @@ class If:
             for error in (*elements,
                           'runtime physical byte range [64, 68) is outside 64 bytes on lane 0',
                           'copy_async source index -4 is negative on lane 0', 'copy_async destination index -4 is negative on lane 0'):
-                self.assertEqual(check(tool, start + outside + 'buffer Q: ' + error)['failure_kind'], 'out_of_bounds')
+                self.assertEqual(check(tool, start + outside + 'buffer Q: ' + error, error_type='outside_array')['failure_kind'], 'out_of_bounds')
                 for buffer in ('', 'buffer physical_pointer: ', 'buffer keys: '):
-                    other = check(tool, start + outside + buffer + error)
+                    other = check(tool, start + outside + buffer + error, error_type='outside_array')
                     self.assertEqual(other['failure_kind'], 'checker_execution')
                     self.assertTrue(other['error'].endswith('\n' + tool.PERHAPS_SHARED))
                     # A kernel that indexes no shared memory by element, as every txl kernel: a thread's own array.
                     with mock.patch.object(tool, 'indexes_shared', lambda func: False):
-                        self.assertEqual(check(tool, start + outside + buffer + error)['failure_kind'],
+                        self.assertEqual(check(tool, start + outside + buffer + error, error_type='outside_array')['failure_kind'],
                                          'out_of_bounds' if error in elements else 'checker_execution')
             for found, expected in (([], False), ([('buffer_load', 'global'), ('func_call', None)], False),
                                     ([('buffer_load', 'global'), ('buffer_store', 'shared.dyn')], True), ([('tile_op', None)], True)):
@@ -756,7 +759,9 @@ class If:
             view = 'out-of-bounds access: pointer byte range [64, 68) is outside tvm_access_ptr range [0, 64) on lane 0'
             shared = ("out-of-bounds access: raw shared address 70000 (lane 0) exceeds allocation or does not name a declared shared-memory "
                       "view: the CTA's shared memory is bytes [0, 64) and the address is 69936 bytes past its end")
-            for other in (check(tool, start + view), check(tool, start + shared), check(tool, past, own=False), check(tool, past, mode='racecheck')):
+            self.assertEqual(check(tool, start + shared, error_type='outside_shared_memory')['failure_kind'], 'out_of_bounds')
+            for other in (check(tool, start + view, error_type='outside_declared_range'), check(tool, past, error_type=None),
+                          check(tool, past, own=False), check(tool, past, mode='racecheck')):
                 self.assertEqual(other['failure_kind'], 'checker_execution')
 
     def test_the_lines_of_a_tensor_memory_access_are_named(self):
@@ -834,7 +839,7 @@ class If:
             tool.settle = lambda *args: json.loads(json.dumps(incomplete))
             tool.main(['probe', str(kernel)], workspace=Path(directory), stdout=out)
             shown = json.loads(out.getvalue())
-            self.assertEqual((shown['next_step'], shown['report']['steps']['synccheck']['next_step']), (tool.COMPILES_STEP,) * 2)
+            self.assertEqual((shown['next_step'], shown['report']['steps']['racecheck']['next_step']), (tool.COMPILES_STEP,) * 2)
         for mode in ('synccheck', 'numsim'):
             for refused in (False, True):
                 with self.subTest(mode=mode, refused=refused), self.tool() as tool, tempfile.TemporaryDirectory() as directory:
@@ -909,14 +914,14 @@ class If:
 OPERATION = 'kernel:0/warp:4/seq:211/source:op:1048/loops:[op:5641@1] kind:Call active_mask:0x00000001: '
 
 
-def engine_error(message, status='error', kind='engine_error'):
+def engine_error(message, status='error', kind='engine_error', error_type=None):
     return {'status': status, 'id': f'racecheck:{kind}:0e6ee2a097e8428e', 'kind': kind, 'message': message,
-            'details': {'kind': kind, 'message': message}}
+            'details': {'kind': kind, 'message': message, **({'error_type': error_type} if error_type else {})}}
 
 
 class EngineErrorSideTests(HarnessTool):
-    """A NumSim engine_error proving the kernel breaks the PTX ISA is graded (checker_findings); any other
-    engine error leaves the kernel ungraded (checker_execution)."""
+    """A NumSim engine error whose type proves a defect of the kernel is graded (checker_findings); any other type, and an error
+    without one, leaves the kernel ungraded (checker_execution)."""
 
     def failure_kind(self, *findings, verdict='error'):
         with self.tool() as tool:
@@ -933,7 +938,7 @@ class EngineErrorSideTests(HarnessTool):
                 'warp 0 failed: raw mxf8f6f4 B format 7 is reserved',
                 'warp 3 failed: ' + OPERATION + 'raw TF32 scale-input-d is outside 0..=15']:
             with self.subTest(message=message):
-                self.assertEqual(self.failure_kind(engine_error(message)), 'checker_findings')
+                self.assertEqual(self.failure_kind(engine_error(message, error_type='invalid_descriptor')), 'checker_findings')
 
     def test_checker_side_engine_errors_stay_ungraded(self):
         for message in [
@@ -957,25 +962,34 @@ class EngineErrorSideTests(HarnessTool):
             with self.subTest(message=message):
                 self.assertEqual(self.failure_kind(engine_error(message)), 'checker_execution')
 
-    def test_only_the_whole_message_after_the_engine_prefix_counts(self):
-        ue8m0 = 'raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
-        for message in [ue8m0,  # no failed warp
-                        'warp 0 failed: buffer A: ' + ue8m0,  # another context
-                        'warp 0 failed: ' + ue8m0 + '; then the engine failed',
-                        'warp 0 failed: ' + ue8m0 + '\n',
-                        'warp 0 failed: internal error: ' + ue8m0,
-                        'warp 0 failed: raw mxf8f6f4 A format 1 is reserved',
-                        'warp 0 failed: raw mxf8f6f4 C format 2 is reserved',
-                        'warp 0 failed: raw mxf8f6f4 A format 27 is reserved',
-                        'warp 0 failed: raw TF32 scale-input-d is outside 0..=15 (engine limit)',
-                        'warp 0 failed: raw TF32 scale-input-dXis outside 0..=15']:
+    def test_the_text_of_an_error_proves_nothing(self):
+        for message, kind in (('raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits', 'engine_error'),
+                              ('load requires 4-byte alignment on lane 1', 'engine_error'),
+                              ('out-of-bounds access: pointer byte range [525312, 525316) exceeds 524288 bytes on lane 0', 'oob')):
             with self.subTest(message=message):
-                self.assertEqual(self.failure_kind(engine_error(message)), 'checker_execution')
+                self.assertEqual(self.failure_kind(engine_error('warp 0 failed: ' + message, kind=kind)), 'checker_execution')
+
+    def test_every_error_type_has_its_class(self):
+        # The types of the engine that the image pins (rl/numsim_finding_kinds.py). A type that the engine adds fails this test
+        # after the file is made again, until harness_check.ERROR_TYPES says what it proves.
+        types_ = json.loads((Path(__file__).parent / 'testdata/numsim_error_types.json').read_text())
+        with self.tool() as tool:
+            self.assertEqual(sorted(tool.ERROR_TYPES), types_)
+            self.assertLessEqual(set(tool.ERROR_TYPES.values()), {'proven', 'unproven', 'unfinished'})
+            for kind in ('oob', 'engine_error'):
+                for error_type, found in tool.ERROR_TYPES.items():
+                    self.assertEqual(tool.finding_class(engine_error('x', kind=kind, error_type=error_type)), found)
+                self.assertEqual(tool.finding_class(engine_error('x', kind=kind, error_type='a_new_type')), 'unclassified')
+                self.assertEqual(tool.finding_class(engine_error('x', kind=kind)), 'unfinished')
+                self.assertNotEqual(tool.finding_class(engine_error('x', kind=kind, status='review', error_type='outside_memory')), 'proven')
+        # The access is outside the CTA's whole shared memory: the GPU reports an illegal address (MXFP8 episode 14).
+        self.assertEqual(tool.ERROR_TYPES['outside_shared_memory'], 'proven')
+        self.assertEqual(tool.ERROR_TYPES['outside_declared_views'], 'unproven')
 
     def test_only_an_error_level_engine_error_counts(self):
         message = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
         # The same text under another kind, or not at error level, is not this engine error.
-        self.assertEqual(self.failure_kind(engine_error(message, status='review'),
+        self.assertEqual(self.failure_kind(engine_error(message, status='review', error_type='invalid_descriptor'),
                                            engine_error('warp 0 failed: engine fault')), 'checker_execution')
         self.assertEqual(self.failure_kind(engine_error(message, kind='native_execution_error')), 'checker_execution')
         self.assertEqual(self.failure_kind(engine_error(message, kind='data_race')), 'checker_findings')
@@ -1003,7 +1017,7 @@ class EngineErrorSideTests(HarnessTool):
     def test_an_incomplete_note_beside_a_typed_fault_does_not_void_it(self):
         # v12j gemm_mlp: synccheck reported an out-of-bounds load and, at incomplete level, analysis_incomplete.
         oob = engine_error('warp 95 failed: out-of-bounds access: pointer byte range [2097152, 2097168) exceeds '
-                           '2097152 bytes on lane 28', kind='oob')
+                           '2097152 bytes on lane 28', kind='oob', error_type='outside_memory')
         for kind in ('analysis_incomplete', 'poll_limit', 'native_loop_iteration_limit', 'warp_panicked'):
             with self.subTest(kind=kind):
                 note = engine_error('analysis incomplete', status='incomplete', kind=kind)
@@ -1048,28 +1062,17 @@ class EngineErrorSideTests(HarnessTool):
                 'not name a declared shared-memory view: the address is inside the CTA\'s shared memory (bytes [0, '
                 '196608)) but in no declared view']:
             with self.subTest(message=message):
-                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), 'checker_execution')
+                self.assertEqual(self.failure_kind(engine_error(message, kind='oob', error_type='outside_declared_views')), 'checker_execution')
                 with self.tool() as tool:  # it proves no defect, so the kernel goes on to the GPU tests
-                    self.assertEqual(tool.finding_class(engine_error(message, kind='oob')), 'unproven')
+                    self.assertEqual(tool.finding_class(engine_error(message, kind='oob', error_type='outside_declared_views')), 'unproven')
 
     def test_unsettled_oob_did_not_finish(self):
-        # Past the end of the CTA's shared memory (perhaps a hardware fault: the GPU tests settle it), the
-        # same message without the explanation, and a tvm_access_ptr range, whose message cannot tell
-        # whether the access also leaves the buffer.
-        for message in [
-                'warp 10 failed: ' + OPERATION + 'out-of-bounds access: raw shared address 233472 (lane 3) exceeds '
-                'allocation or does not name a declared shared-memory view: the CTA\'s shared memory is bytes [0, '
-                '196608) and the address is 36864 bytes past its end; the nearest declared view is bytes [163840, '
-                '196608), 32768 bytes long, and the address is 36864 bytes past its end',
-                'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
-                'not name a declared shared-memory view',
-                'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
-                'not name a declared shared-memory view; the nearest declared view is bytes [0, 64), 64 bytes long, '
-                'and the address is 18656 bytes past its end',
-                'warp 5 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [64, 80) is outside '
-                'tvm_access_ptr range [0, 64) on lane 7']:
-            with self.subTest(message=message):
-                oob = engine_error(message, kind='oob')
+        # A tvm_access_ptr range, whose error cannot tell whether the access also leaves the buffer; and one without a type.
+        message = ('warp 5 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [64, 80) is outside '
+                   'tvm_access_ptr range [0, 64) on lane 7')
+        for error_type in ('outside_declared_range', None):
+            with self.subTest(error_type=error_type):
+                oob = engine_error(message, kind='oob', error_type=error_type)
                 self.assertEqual(self.failure_kind(oob), 'checker_execution')
                 uninit = engine_error('x', status='review', kind='uninitialized_read')
                 self.assertEqual(self.failure_kind(uninit, oob), 'checker_execution')
@@ -1121,23 +1124,15 @@ class EngineErrorSideTests(HarnessTool):
                          [('data_race', True), ('uninitialized_read', None), ('uninitialized_read', None)])
 
     def test_hardware_oob_still_rejects(self):
-        for message in [
-                'warp 16199 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [525312, 525316) '
-                'exceeds 524288 bytes on lane 0',
-                'warp 46 failed: ' + OPERATION + 'out-of-bounds access: buffer element 32 (4 bytes) is outside 128 '
-                'bytes on lane 0',
-                'warp 4 failed: ' + OPERATION + 'out-of-bounds access: negative physical pointer byte offset -130304 '
-                'on lane 0',
-                # The bookkeeping text embedded in anything else is not that finding.
-                'warp 10 failed: out-of-bounds access: pointer byte range [0, 4) exceeds 2 bytes on lane 0; raw '
-                'shared address 1 exceeds allocation or does not name a declared shared-memory view',
-                'warp 10 failed: out-of-bounds access: raw shared address 18720 exceeds allocation\nor does not '
-                'name a declared shared-memory view',
-                'out-of-bounds access: raw shared address 18720 exceeds allocation or does not name a declared '
-                'shared-memory view',
-                None]:
+        for message, error_type in [
+                ('pointer byte range [525312, 525316) exceeds 524288 bytes on lane 0', 'outside_memory'),
+                ('buffer element 32 (4 bytes) is outside 128 bytes on lane 0', 'outside_array'),
+                ('negative physical pointer byte offset -130304 on lane 0', 'outside_memory'),
+                ("raw shared address 135244 exceeds allocation or does not name a declared shared-memory view: the CTA's shared "
+                 'memory is bytes [0, 135244) and the address is the first byte past its end on lane 4', 'outside_shared_memory')]:
             with self.subTest(message=message):
-                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), 'checker_findings')
+                found = engine_error(f'warp 46 failed: {OPERATION}out-of-bounds access: {message}', kind='oob', error_type=error_type)
+                self.assertEqual(self.failure_kind(found), 'checker_findings')
 
     def test_umbrella_kinds_alone_are_no_verdict(self):
         for kind in ('completion_source_operation_failed', 'completion_source_not_quiescent',
@@ -1238,13 +1233,15 @@ class EngineErrorSideTests(HarnessTool):
         import numsim_finding_kinds
         self.assertEqual(numsim_finding_kinds.finding_kinds(os.environ['TIRX_HARNESS_NUMSIM']),
                          json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
+        self.assertEqual(numsim_finding_kinds.error_types(os.environ['TIRX_HARNESS_NUMSIM']),
+                         json.loads((Path(__file__).parent / 'testdata/numsim_error_types.json').read_text()))
 
     def test_a_finding_without_a_status_is_error_level(self):
         # As the in-image gate tests build them (test_checker_diagnostics): no status field.
         message = ('warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:store active_mask:0xffffffff: '
                    'vector store requires 16-byte alignment on lane 1')
         misaligned = {'kind': 'engine_error', 'message': message,
-                      'details': {'operation': {'source': {'op_name': 'tirx.ptx.st_vec'}}}}
+                      'details': {'error_type': 'misaligned_store', 'operation': {'source': {'op_name': 'tirx.ptx.st_vec'}}}}
         with self.tool() as tool:
             for finding in (misaligned, {'kind': 'data_race', 'message': 'race'}):
                 result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}})
@@ -1254,21 +1251,22 @@ class EngineErrorSideTests(HarnessTool):
             self.assertEqual(result['failure_kind'], 'checker_execution')
 
     def test_typed_kernel_findings_are_still_graded(self):
-        for kind in ('oob', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
+        for kind in ('ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
                      'mbarrier_transaction_over_delivery', 'tma_shared_address_misaligned', 'data_race',
                      'tmem_access_outside_live_allocation', 'mbarrier_use_before_init', 'tcgen_live_allocations_at_exit'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.failure_kind(engine_error('defect', kind=kind)), 'checker_findings')
 
     def test_a_proven_defect_decides_beside_a_checker_side_error(self):
-        kernel = engine_error('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits')
+        kernel = engine_error('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
+                              error_type='invalid_descriptor')
         checker = engine_error('warp 7 failed: tcgen05.commit requires one issuing lane, got 2')
         self.assertEqual(self.failure_kind(checker, kernel), 'checker_findings')
         self.assertEqual(self.failure_kind(checker, checker), 'checker_execution')
 
     def test_unsupported_and_other_verdicts_are_unchanged(self):
         message = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
-        self.assertEqual(self.failure_kind(engine_error(message, status='incomplete'), verdict='incomplete'),
+        self.assertEqual(self.failure_kind(engine_error(message, status='incomplete', error_type='invalid_descriptor'), verdict='incomplete'),
                          'checker_unsupported')
         with self.tool() as tool:
             self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'error': message})['failure_kind'], 'checker_execution')
@@ -1373,26 +1371,23 @@ class WhereAndStopTests(HarnessTool):
                 result = {'tool': 'racecheck', 'failure_kind': 'checker_execution', 'report': {'findings': list(findings)}}
                 return tool.say(tool.stop_record(result, KERNEL_SOURCE), 'engine')
             stop = engine(anchored(rule), race)
-            self.assertEqual(stop, 'racecheck stopped at an operation of the kernel (kernel.py:5 `c = a + b`). The '
-                                   'checker reported: ' + rule)
-            # Legal PTX the engine does not model is stated as the checker's report, never as a rule.
-            commit = 'warp 0 failed: tcgen05.commit requires one issuing lane, got 2'
-            self.assertEqual(engine(anchored(commit)),
-                             'racecheck stopped at an operation of the kernel (no kernel.py line recorded for the '
-                             'operation; the finding is attributed to the whole kernel (kernel.py:1 `@kernel`), not to one '
-                             'statement). The checker reported: ' + commit)
+            self.assertEqual(stop, 'racecheck stopped with an error: line 5: mapa CTA rank is outside the active cluster')
+            # Legal PTX the engine does not model is stated as the checker's report, never as a rule. No part is known.
+            self.assertEqual(engine(anchored('warp 0 failed: tcgen05.commit requires one issuing lane, got 2')),
+                             'racecheck stopped with an error: tcgen05.commit requires one issuing lane, got 2')
             # A proven engine error (checker_findings) or a check without one: nothing.
-            proven = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
-            self.assertIsNone(engine(anchored(proven)))
+            proven = anchored('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits')
+            proven['details']['error_type'] = 'invalid_descriptor'
+            self.assertIsNone(engine(proven))
             result = {'tool': 'racecheck', 'failure_kind': 'checker_execution',
                       'report': {'verdict': 'error', 'summary': 'racecheck ERROR', 'findings': [anchored(rule), race]}}
             self.assertEqual(tool.with_facts(result, KERNEL_SOURCE)['report']['summary'],
                              'racecheck ERROR. ' + stop + '\n' + tool.INCOMPLETE)
             for text in (stop, check_record.ENGINE_STOP):
                 for word in ('breaks', 'rule', 'defect', 'not a', 'limit'):
-                    self.assertNotIn(word, text.replace(rule, ''))
+                    self.assertNotIn(word, text)
             # The class of every such kind is unchanged: the check did not finish.
-            for message in (rule, commit):
+            for message in (rule, 'warp 0 failed: tcgen05.commit requires one issuing lane, got 2'):
                 self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'report': {
                     'verdict': 'error', 'findings': [anchored(message)]}})['failure_kind'], 'checker_execution')
 
