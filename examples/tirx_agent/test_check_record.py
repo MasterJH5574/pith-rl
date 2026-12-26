@@ -138,15 +138,15 @@ class RecordTests(unittest.TestCase):
 
         def said(part, **details):
             return cr.say(cr.check_record(report(**details), cr.Kernel('')), part)
-        again = (' The checker ran the kernel again, with the lanes of a warp in turns; the second run has no result: it used more than '
-                 '1200 seconds of processor time.')
-        outcome = 'the second run has no result: it used more than 1200 seconds of processor time'
-        self.assertEqual(said('stop_reason', second_run=outcome + '.\ntraceback'), said('stop_reason') + again)
+        outcome = ('The simulator ran the kernel again, with the lanes of a warp in turns; that run has no result: it reached its '
+                   'limit of processor time.')
+        again = ' ' + outcome
+        self.assertEqual(said('stop_reason', second_run=outcome + '\ntraceback'), said('stop_reason') + again)
         plain, text = said('stop'), said('stop', second_run=outcome)
         self.assertIn('did not crash or reach a time or size limit', plain)
         self.assertNotIn('ran the kernel again', plain)
         self.assertIn(again + ' racecheck gives no verdict on it. The checker does not know whether', text)
-        self.assertNotIn('limit', text)  # it may have reached one
+        self.assertNotIn('did not crash or reach', text)  # it may have reached a limit
         self.assertEqual(said('stop', second_run=None), plain)
 
     def test_part_of_a_warp_that_waits_for_the_rest(self):

@@ -284,6 +284,10 @@ class PlaceTests(HarnessTool):
                     for form in (tool.POSITIONS, tool.POSITIONS_SOME):
                         text = tool.STEPS_SAID['simulating'] + form.format(places=tool._listed(said[:3]))
                         self.assertTrue(GATE_PLACE_LINE.fullmatch(f'tirx-gate-place racecheck {text}'), text)
+            tool.at('preparing', check='racecheck', iterations=True)  # the kernel's own Python can write the file
+            for written in (b'{"on": [[3, [[0, Infinity]]]]}', b'{"on": 5}', b'{"on": [[1e999, []]]}', b'\xff', b'[' * 4000):
+                os.pwrite(tool.PLACE, written + b'\n', 0)
+                tool.place()  # raises nothing
             for step in tool.STEPS_SAID.values():
                 self.assertTrue(GATE_PLACE_LINE.fullmatch(f'tirx-gate-place dump {step}'), step)
 

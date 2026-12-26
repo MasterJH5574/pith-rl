@@ -104,6 +104,11 @@ class ErrorStopTests(Checks):
         said = {'verified_refolded_loops': 0, 'ctas': "64 CTAs in the kernel's own launch grid; 2 of them were simulated, and every other "
                                                       'one is equivalent to one of these'}
         whole = {**report, 'analysis_normalization': {'verified_refolded_loops': 0}}
+        # A kernel that data steers passed on zeros, reduced, and then on random values, on every CTA.
+        both = {**report, 'analysis_normalization': {**report['analysis_normalization'], 'full_run_too': True}}
+        printed = self.run_main('synccheck', {'synccheck': both})[1]
+        self.assertEqual(printed['report']['analysis_normalization'],
+                         {'verified_refolded_loops': 0, 'ctas': "64 CTAs in the kernel's own launch grid, all of them simulated"})
         with mock.patch.object(Path, 'write_text', autospec=True, side_effect=Path.write_text) as write:
             printed = self.run_main('synccheck', {'synccheck': report})[1]
             probe = self.run_main('probe', {'dump': {'ok': True}, 'racecheck': whole, 'synccheck': report, 'numsim': {'ok': True}})[1]

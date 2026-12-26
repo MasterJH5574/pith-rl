@@ -94,7 +94,7 @@ def place():
         text = (POSITION if len(places) == 1 else POSITIONS if places == shown else POSITIONS_SOME).format(
             places=_listed(shown)) if places else ''
         return {'tool': tool, 'check': check, 'said': STEPS_SAID[step] + text}
-    except (OSError, TypeError, ValueError, KeyError, IndexError):
+    except Exception:  # the kernel's own Python can write the file
         return None
 
 
@@ -2310,6 +2310,10 @@ def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
         normalization.update(counts)
         return report
 
+    def every_cta():  # the second run is not reduced: with_grid must not say that only some CTAs were simulated
+        if normalization and 'checked_ctas' in normalization:
+            normalization['full_run_too'] = True
+
     passes = lambda report: diagnostic({'tool': mode, 'report': report})['failure_kind'] is None
     checked = lambda run: INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY
     runs = control_input_runs(func, spec, zeros)
@@ -2340,6 +2344,7 @@ def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
         second, why = in_time(lambda: full({**run[0], **values}), left)
         if second is None or not any(proven_defect(f) for f in second.get('findings') or []):
             return {**report, 'inputs': checked(run) + SECOND_RUN[why].format(data=data, names=names)}
+        every_cta()
         given = GIVEN.format(values=run[1]) if run[1] else ''
         return {**without_note(second), 'inputs': DATA_RUN.format(data=data, names=names, given=given, rest=zeroed)
                 + ZEROS_STOPPED.format(names=names)}
@@ -2367,6 +2372,7 @@ def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
         if not passes(report):
             return {**report, 'inputs': checked(run)}
     said = said(settled)
+    every_cta()
     # A second run that stopped shows neither that the writes of the first are always equal nor that they differ: no verdict.
     if not passes(second):
         found = any(proven_defect(finding) for finding in second.get('findings') or [])
@@ -3344,6 +3350,7 @@ def stop_text_growth(result):
 GRID = "{launched} CTAs in the kernel's own launch grid; {checked} of them {were} simulated, and every other one is equivalent to one of these"
 
 
+GRID_ALL = "{launched} CTAs in the kernel's own launch grid, all of them simulated"
 def with_grid(result):
     """The result with `ctas`, in words, for the two counts, in its report and in each probe step's."""
     report = result.get('report') if isinstance(result, dict) else None
@@ -3353,9 +3360,10 @@ def with_grid(result):
         report = {**report, 'steps': {name: with_grid(step) for name, step in report['steps'].items()}}
     counts = report.get('analysis_normalization')
     if isinstance(counts, dict) and {'checked_ctas', 'launched_ctas'} <= set(counts):
-        said = GRID.format(launched=counts['launched_ctas'], checked=counts['checked_ctas'], were='was' if counts['checked_ctas'] == 1 else 'were')
+        said = (GRID_ALL if counts.get('full_run_too') else GRID).format(
+            launched=counts['launched_ctas'], checked=counts['checked_ctas'], were='was' if counts['checked_ctas'] == 1 else 'were')
         report = {**report, 'analysis_normalization': {
-            **{k: v for k, v in counts.items() if k not in ('checked_ctas', 'launched_ctas')}, 'ctas': said}}
+            **{k: v for k, v in counts.items() if k not in ('checked_ctas', 'launched_ctas', 'full_run_too')}, 'ctas': said}}
     return {**result, 'report': report}
 
 
@@ -3640,7 +3648,7 @@ OWN_IMPORTS = frozenset(('__future__', 'collections', 'dataclasses', 'functools'
 OUTSIDE_NAMES = frozenset(('__import__', '__loader__', '__spec__', '__builtins__', 'compile', 'eval', 'exec', 'globals', 'hash',
                            'id', 'input', 'open', 'vars'))
 # The command's deadline, which differs in every command (cut_short), and what the shell itself changes.
-OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', PLACE_FILE, 'PWD', 'OLDPWD', 'SHLVL', '_'))
+OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', 'TIRX_TIMEOUT_LIMIT', PLACE_FILE, 'PWD', 'OLDPWD', 'SHLVL', '_'))
 IMPORT_FILES, IMPORT_BYTES = 100, 64 * 1024**2
 STEPS = None  # main's Steps while the model's own check runs in a sandbox with CHECK_REUSE; None in the CPU gate
 
@@ -3865,6 +3873,9 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
 def command(options, workspace, stdout, steps):
     """The command's exit code, its result printed and saved. steps: Steps, or None without CHECK_REUSE."""
     global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH, STEPS
+    left = min((left for _, left in timeouts()), default=None)
+    if left is not None:  # for the simulator's second run after a deadlock, like TIRX_COMMAND_LIMIT
+        os.environ['TIRX_TIMEOUT_LIMIT'] = f'{left:.0f} {time.time() + left:.0f}'
     KERNEL_FILE = Path(options.path).name
     KERNEL_PATH = None if KERNEL_FILE == 'kernel.py' else os.path.realpath(options.path)
     artifact = str(workspace / (options.mode + '-report.json'))

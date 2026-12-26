@@ -277,8 +277,7 @@ DEADLOCK_SEEN = "No thread can continue in the simulation: {warps} blocked in th
 # A SwiGLU episode took a deadlock for a limit of the checker and evaluated a kernel that then hung twice.
 DEADLOCK_UNDECIDED = UNDECIDED.replace('The tool did not crash.', 'The tool did not crash or reach a time or size limit.')
 # The checker runs a deadlock again in another order of a warp's lanes (tirx-harness second_run.py) and records why that run
-# did not settle it. It may have reached a limit, so DEADLOCK_UNDECIDED would be false beside it.
-SECOND_RUN = ' The checker ran the kernel again, with the lanes of a warp in turns; {outcome}.'
+# did not settle it, in a sentence. It may have reached a limit, so DEADLOCK_UNDECIDED would be false beside it.
 SECOND_RUN_KEPT = 300
 SECOND_RUN_UNDECIDED = UNDECIDED.replace('The tool did not crash. It', 'The checker')
 DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
@@ -929,7 +928,7 @@ def _blocked(one, named):
 
 def _deadlock_seen(record):
     again = (record['evidence']['deadlock']['second_run'] or '').partition('\n')[0][:SECOND_RUN_KEPT].rstrip('. ')
-    return _deadlock_waits(record) + (SECOND_RUN.format(outcome=again) if again else '')
+    return _deadlock_waits(record) + (f' {again}.' if again else '')
 
 
 def _deadlock_waits(record):

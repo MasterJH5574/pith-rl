@@ -19,6 +19,7 @@ And the process of its own that harness_check.py and run_kernel.py compile a ker
 end its process instead of raising an error, and the command then still says what happened.
 """
 import contextlib
+import functools
 import os
 import sys
 import time
@@ -448,7 +449,7 @@ def generated_code():
         ended = build(program, count, options)
         if ended[0] != good and made:
             text, name = (part.decode(errors='replace') if isinstance(part, bytes) else str(part) for part in made[:2])
-            GENERATED = text, name, lambda: _ptx(nvrtc, create, build, good, tuple(made), options)
+            GENERATED = text, name, functools.cache(lambda: _ptx(nvrtc, create, build, good, tuple(made), options))
         return ended
     nvrtc.nvrtcCreateProgram, nvrtc.nvrtcCompileProgram = created, built
     try:

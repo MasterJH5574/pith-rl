@@ -119,7 +119,10 @@ def mark_place():
     the process that outlives the checks, before the gate's limit and when the checks' process was killed."""
     where = harness_check.PLACE is not None and harness_check.place()
     if where and MARKS is not None:
-        os.write(MARKS, f'tirx-gate-place {where["check"]} {where["said"]}\n'.encode())
+        try:
+            os.write(MARKS, f'tirx-gate-place {where["check"]} {where["said"]}\n'.encode())
+        except OSError:  # the mark only says more; the gate goes on
+            pass
 
 
 def checks_and_diagnosis(path):
