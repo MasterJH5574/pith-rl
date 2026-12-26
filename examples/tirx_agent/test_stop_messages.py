@@ -83,6 +83,37 @@ class ErrorStopTests(Checks):
             report = {'verdict': 'error', 'findings': [error('completion_source_not_quiescent', message)]}
             self.assertIn(said, self.run_main('racecheck', {'racecheck': report})[1]['next_step'])
 
+    def test_copies_in_no_group_at_the_end_are_named_in_plain_words(self):
+        message = ('completion source mode-aware-completions failed: completion source async_groups is not quiescent at kernel exit: '
+                   + '; '.join(f'warp 0 lane {n} cp.async has 56 uncommitted issue(s)' for n in range(32)))
+        finding = {**error('completion_source_not_quiescent', message), 'details': {'error_type': None}}
+        said = ('The checker reported: the kernel ended with cp.async copies that no cp.async.commit_group followed (the first thread '
+                'listed: warp 0, lane 0, with 56 such copies). Where: no kernel.py line')
+        printed = self.run_main('synccheck', {'synccheck': {'verdict': 'error', 'findings': [finding]}})[1]
+        self.assertEqual((printed['status'], printed['failure_kind']), ('no verdict', 'checker_execution'))
+        self.assertIn('the checker stopped on an error that does not prove a defect. ' + said, printed['next_step'])
+        self.assertNotIn('quiescent', printed['reason'] + printed['next_step'])
+        pending = message.replace('56 uncommitted issue(s)', '1 execution batch(es) / 1 issue(s) pending full completion (...)')
+        printed = self.run_main('synccheck', {'synccheck': {'verdict': 'error', 'findings': [{**finding, 'message': pending}]}})[1]
+        self.assertIn('pending full completion', printed['next_step'])
+
+    def test_the_launch_grid_is_the_kernels_own(self):
+        # Causal prefill episode 19 read "checked_ctas":2,"launched_ctas":64 as a limit of the simulator.
+        report = {'verdict': 'clean', 'findings': [], 'analysis_normalization': {
+            'verified_refolded_loops': 0, 'checked_ctas': 2, 'launched_ctas': 64}}
+        said = {'verified_refolded_loops': 0, 'ctas': "64 CTAs in the kernel's own launch grid; 2 of them were simulated, and every other "
+                                                      'one is equivalent to one of these'}
+        whole = {**report, 'analysis_normalization': {'verified_refolded_loops': 0}}
+        with mock.patch.object(Path, 'write_text', autospec=True, side_effect=Path.write_text) as write:
+            printed = self.run_main('synccheck', {'synccheck': report})[1]
+            probe = self.run_main('probe', {'dump': {'ok': True}, 'racecheck': whole, 'synccheck': report, 'numsim': {'ok': True}})[1]
+        self.assertEqual(printed['report']['analysis_normalization'], said)
+        steps = probe['report']['steps']
+        self.assertEqual(steps['synccheck']['report']['analysis_normalization'], said)
+        self.assertEqual(steps['racecheck']['report']['analysis_normalization'], {'verified_refolded_loops': 0})
+        self.assertEqual([call.args[1] for call in write.call_args_list if '"checked_ctas"' in str(call.args[1])
+                          and call.args[0].parent.name == 'harness-reports'], [])
+
     def test_a_cut_list_of_findings_names_no_cause(self):
         # The finding left out may be the one that stopped the check, or one that proves a defect.
         for cut in ({'findings_truncated': True}, {'findings_total': 3}):

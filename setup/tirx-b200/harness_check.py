@@ -3086,6 +3086,27 @@ def stop_text_growth(result):
     return grown
 
 
+# A check of one CTA per class (checker_compat.representative_check) counts what it ran and what the kernel launches. A causal
+# prefill episode read "checked_ctas":2,"launched_ctas":64 as a limit of the simulator; 64 was its own launch grid, a quarter of
+# the CTAs that the task needs. The gate and the tools that read reports keep the two numbers.
+GRID = "{launched} CTAs in the kernel's own launch grid; {checked} of them {were} simulated, and every other one is equivalent to one of these"
+
+
+def with_grid(result):
+    """The result with `ctas`, in words, for the two counts, in its report and in each probe step's."""
+    report = result.get('report') if isinstance(result, dict) else None
+    if not isinstance(report, dict):
+        return result
+    if isinstance(report.get('steps'), dict):
+        report = {**report, 'steps': {name: with_grid(step) for name, step in report['steps'].items()}}
+    counts = report.get('analysis_normalization')
+    if isinstance(counts, dict) and {'checked_ctas', 'launched_ctas'} <= set(counts):
+        said = GRID.format(launched=counts['launched_ctas'], checked=counts['checked_ctas'], were='was' if counts['checked_ctas'] == 1 else 'were')
+        report = {**report, 'analysis_normalization': {
+            **{k: v for k, v in counts.items() if k not in ('checked_ctas', 'launched_ctas')}, 'ctas': said}}
+    return {**result, 'report': report}
+
+
 PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'inputs',
                 'analysis_normalization')
 
@@ -3653,6 +3674,7 @@ def emit(result, mode, workspace, label, stdout=None, checked=None):
     """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape). checked:
     the file and when its check started, which the report files say after the reason (mark_outdated). Returns the reason."""
     note = {'repeated': result.pop('repeated')} if 'repeated' in result else {}  # Steps.note
+    result = with_grid(result)
     whole = one_shape(result)
     said = {'checked': {'file': str(Path(checked[0]).resolve()), 'sha256': result['source_sha256'],
                         'at': checked[1]}} if checked and result['source_sha256'] else {}
