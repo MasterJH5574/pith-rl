@@ -172,8 +172,7 @@ REASONING_DROPPED = '[The reasoning of this turn was dropped at compaction.]\n'
 # turn without reasoning) instead of writing REASONING_DROPPED inside it, and the resume message says
 # so once (REASONING_DROPPED_NOTE), outside the assistant turn.
 COMPACTION_REASONING = ('marker', 'empty')
-REASONING_DROPPED_NOTE = ('The reasoning of the last turn kept below was removed at compaction; its tool call '
-                          'and result are unchanged.')
+REASONING_DROPPED_NOTE = 'The reasoning of the last turn kept below was removed at compaction.'
 CUT_MARK = '\n[... {n} tokens of this turn cut at compaction ...]\n'
 FALLBACK_HEADER = ('[Written by the controller: the summary request did not return a usable note ({reason}). '
                    'The tool calls of this episode so far, oldest first:]')
@@ -1201,8 +1200,9 @@ def _file_block(path, total, numbered, whole):
     """One restored file: a header line, then its lines, with a REATTACH_GAP marker for every run of
     lines not shown (not printed by the model's reads, or cut to fit)."""
     def render(kept):
-        what = (f'current content, all {total} lines' if whole else
-                f'current content of the lines you printed, of {total} lines')
+        what = (f'current content of lines you printed, {len(kept)} of {total} lines' if not whole else
+                f'current content, all {total} lines' if len(kept) == total else
+                f'current content, {len(kept)} of {total} lines')
         out, previous = [REATTACH_FILE.format(path=path, what=what)], 0
         for number, text in kept:
             if number > previous + 1:

@@ -28,7 +28,7 @@ def stated_routes(text, contract):
     """The contract's rules a guide's text states: its imports, the names, builtins, exceptions and launch fields
     it denies, and the place the full rules are."""
     text = ' '.join(text.split())
-    names = list(contract.IMPORTS - guides.UNLISTED_IMPORTS) + list(contract.EXIT_EXCEPTIONS) + list(contract.DENIED_BUILTINS)
+    names = [*(contract.IMPORTS - guides.UNLISTED_IMPORTS), *contract.EXIT_EXCEPTIONS, *contract.DENIED_BUILTINS, *contract.PARSER_NAMES, *contract.PARSED]
     for name in names:
         assert f'`{name}`' in text, name
     assert '__future__' not in text  # accepted, but it breaks @txl.kernel's annotations
@@ -115,6 +115,15 @@ class TaskGuideTests(unittest.TestCase):
                 self.assertIn('A kernel may encode any number of TMA tensor maps on the host, with no extra parameter: '
                               '`txl.cu_tensor_map_encode_tiled(...)`, or in the factory form '
                               '`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function).', text)
+
+    def test_the_guides_name_the_steps_of_a_probe_in_their_order(self):
+        source = (BASE / 'harness_check.py').read_text()
+        steps = ast.literal_eval(re.search(r'^PROBE_STEPS = (.+)$', source, re.M).group(1))
+        paths = [path for path in {*guides.outputs(), *(BASE / 'docs').glob('*.md')} if path.name != guides.NOTES_NAME]
+        for path in paths:
+            named = re.findall(r'harness_check\.py probe /workspace/kernel\.py` runs (.*?), stopping at the first failure',
+                               ' '.join(path.read_text().split()))
+            self.assertEqual([tuple(re.findall('`(.+?)`', text)) for text in named], [steps], path)
 
     def test_tensor_maps_are_accepted_as_the_factory_guides_say(self):
         contract()  # puts setup/tirx-b200 on the path

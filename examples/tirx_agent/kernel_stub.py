@@ -4,7 +4,7 @@ When on, the episode starts with /workspace/kernel.py holding only the task's en
 the @T.function form the task guide documents (or, with "txl", its @txl.kernel() form with one block of 32 threads): the allowlisted import, the decorated entry with
 the prompt's parameter names, shapes and dtypes, and a launch declaration with one block of one
 thread, the least that form requires. The body computes nothing. The prompt's "The workspace
-starts empty." becomes STUB_SENTENCE. The interfaces live in setup/tirx-b200/rl/kernel-stubs.json
+has no kernel.py." becomes STUB_SENTENCE. The interfaces live in setup/tirx-b200/rl/kernel-stubs.json
 and carry nothing the prompt does not state. The controller writes the stub with one sandbox
 command, as edit_file writes (edit_tool.py): the bytes travel as one base64 argument.
 """
@@ -16,7 +16,7 @@ import shlex
 SPECS = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/rl/kernel-stubs.json'
 KERNEL = '/workspace/kernel.py'
 START_COPY = '/workspace/start_kernel.py'  # a start-kernel variant's read-only copy (start_kernel.py)
-EMPTY_SENTENCE = 'The workspace starts empty.'
+EMPTY_SENTENCE = 'The workspace has no kernel.py.'
 STUB_SENTENCE = ('The workspace starts with /workspace/kernel.py holding only the required interface '
                  'and an empty body.')
 DTYPES = {'bfloat16', 'float32', 'int32', 'uint8'}

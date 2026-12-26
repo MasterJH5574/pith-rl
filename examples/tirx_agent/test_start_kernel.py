@@ -251,7 +251,7 @@ class PromptTests(unittest.TestCase):
 
     def test_stub_cannot_apply_to_a_variant(self):
         prompt = start_kernel.prompt('gemm_swiglu__start_best_2948674e', 180, 131072)
-        with self.assertRaisesRegex(ValueError, 'workspace starts empty'):
+        with self.assertRaisesRegex(ValueError, 'workspace has no kernel.py'):
             kernel_stub.stub_prompt(prompt)
 
 

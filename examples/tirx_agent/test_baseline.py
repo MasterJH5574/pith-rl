@@ -17,9 +17,10 @@ spec.loader.exec_module(api)
 
 class BaselineTests(unittest.TestCase):
     def test_default_prompt_matches_rc0_profile(self):
-        # Same neutral prompt, with the split API type named Function; it cites GEMM.md (image v10).
+        # Same neutral prompt, with the split API type named Function; it cites GEMM.md (image v10) and states the error the
+        # oracle allows.
         self.assertEqual(hashlib.sha256(task_prompt().encode()).hexdigest(),
-                         '3378dde110872e6c36d7d2509ff0d84c3de1f2879e95d110fd953e6773de6c91')
+                         '3cc8f2b9a60f14dcfd600f85cd8bf9a06140aae3eb204f26ef973ee73e316aeb')
         self.assertEqual(task_prompt(), api.task_prompt())
         self.assertEqual(DEFAULT_IMAGE, api.IMAGE)
 

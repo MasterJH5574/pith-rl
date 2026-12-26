@@ -312,7 +312,7 @@ NEXT_STEPS_BY_KIND = {
                  'and the alignment of the buffer offset for that access.',
     'other': '',  # the finding's own message says all there is
 }
-REPORT_POINTER = ' The full report is in {path}.'
+REPORT_POINTER = ' The saved report is in {path}.'
 # Without a report file: the command that shows the check's report.
 RECHECK = {'synccheck': ' python /opt/harness_check.py synccheck /workspace/kernel.py runs the same check.',
            'racecheck': ' python /opt/harness_check.py racecheck /workspace/kernel.py runs the same check.'}

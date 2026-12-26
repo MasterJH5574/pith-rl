@@ -16,6 +16,6 @@ instructions freely.
 
 Write /workspace/kernel.py exporting mxfp8_quantize(X,Q) in one of the accepted forms described in
 /opt/tirx-docs/MXFP8_QUANTIZE.md. That guide also describes the knowledge base and the checking
-tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace has no kernel.py.
 
 Budget: {max_turns} turns, {max_context} context tokens.
