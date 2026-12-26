@@ -288,10 +288,11 @@ MATRIX_OPS = ('tirx.ptx.ldmatrix', 'tirx.ptx.stmatrix', 'tirx.ptx_legacy.ldmatri
 
 def past_shared_end(message, op=None):
     """Whether an error proves an access at or past the end of the CTA's shared memory (PAST_SHARED_END). op: the operation's
-    TIRx name in a finding, '' when it names none: a tensor's declaration, which like isspacep resolves an address that the
-    kernel need not access. None: numsim's error, which never names one; there only lanes 0-7 count."""
+    TIRx name in a finding, '' when it names none: a tensor's declaration, which like isspacep and the encoding of a matrix
+    descriptor resolves an address that the kernel need not access. None: numsim's error, which never names one; there only
+    lanes 0-7 count."""
     found = PAST_SHARED_END_ERROR.search(message)
-    if not found or op is not None and (not op or 'isspacep' in op):
+    if not found or op is not None and (not op or 'isspacep' in op or op.endswith('.tcgen05_encode_matrix_descriptor')):
         return False
     return int(found['lane']) < 8 or op is not None and not op.startswith(MATRIX_OPS)
 
