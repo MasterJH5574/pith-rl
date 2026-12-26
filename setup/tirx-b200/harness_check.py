@@ -953,6 +953,24 @@ def note_mbarriers(func, path, source):
         return
 
 
+def note_groups(report, func):
+    """Say in each race of a cp.async copy that the traced kernel has no cp.async.commit_group, when that is so: such a copy is in no
+    group that cp.async.wait_group waits for. The checker's finding does not say whether, or where, a copy's group was closed."""
+    copies = [side for finding in report.get('findings') or [] if isinstance(finding, dict) and finding.get('kind') == 'data_race'
+              for side in map((finding.get('details') or {}).get, ('prior', 'current')) if isinstance(side, dict) and str(
+                  ((side.get('operation') or {}).get('source') or {}).get('op_name')).startswith('tirx.ptx.cp_async_c')]
+    if not copies:
+        return
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        names = {str(getattr(getattr(node, 'op', None), 'name', '')) for node in post_order_nodes(func.body)}
+    except Exception:
+        return
+    if 'tirx.ptx.cp_async_commit_group' not in names:
+        for side in copies:
+            side['kernel_commits_groups'] = False
+
+
 def registry_task():
     """The registry entry of this sandbox's TIRX_TASK."""
     task = os.environ.get('TIRX_TASK', '')
@@ -2365,6 +2383,7 @@ def check_registry_task(path, mode, spec):
             report = at_buffer_end(mode, func, spec, normalized, inputs, report, any(reached))
             report['analysis_normalization'] = normalization
             note_tensor_maps(report, func, path, source)
+            note_groups(report, func)
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
@@ -2834,6 +2853,7 @@ def check(path, mode, entry=None):
 # the other identity/status fields are never altered.
 LIST_KEPT = 50
 STRING_KEPT = 4096
+PROTECTED_KEPT = 1280  # above the longest text of check_record._order with its additions
 KEYS_KEPT = 200
 FALLBACK_FINDINGS = 5
 # proven_findings_total (diagnostic) is the CPU gate's count of a failed check's proven findings, which the
@@ -2860,7 +2880,7 @@ def _bound(value, keep=STRING_KEPT, items=LIST_KEPT, depth=0):
         # Short status fields are copied verbatim (a verdict is never altered); anything else is bounded.
         out = {k: value[k] for k in PROTECTED if k in value and (
             value[k] is None or isinstance(value[k], (bool, int, float))
-            or (isinstance(value[k], str) and len(value[k]) <= 1024))}
+            or (isinstance(value[k], str) and len(value[k]) <= PROTECTED_KEPT))}
         for index, (key, item) in enumerate(value.items()):
             if index >= KEYS_KEPT:
                 out['keys_total'] = len(value)

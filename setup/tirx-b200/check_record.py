@@ -265,6 +265,12 @@ BARRIER_SEEN = {event: (re.compile(pattern.replace('BARRIER', BARRIER_ID).replac
 OVERTAKEN_NEXT = ' If phase {h} completes first, this wait returns only after phase {next} has completed too.'
 BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
 REPORTED = 'The checker reported: {message}'
+# An error of the checker's own names, in plain words: "completion source async_groups is not quiescent at kernel exit: warp 0
+# lane 0 cp.async has 56 uncommitted issue(s); ..." told two grouped FP8 episodes nothing. An issue is one copy of one thread.
+OPEN_COPIES = re.compile(r'completion source async_groups is not quiescent at kernel exit: .*?warp (?P<warp>\d+) lane (?P<lane>\d+) '
+                         r'(?P<op>cp\.async(?:\.bulk)?) has (?P<count>\d+) uncommitted issue', re.S)
+OPEN_COPIES_SEEN = ('the kernel ended with {op} copies that no {op}.commit_group followed (the first thread listed: warp {warp}, '
+                    'lane {lane}, with {count} such {copies})')
 # The fact comes first: NVFP4 episodes 2 and 9 read "gives no verdict" and evaluated a kernel that then hung on the GPU.
 DEADLOCK_STOP = '{seen} {tool} gives no verdict on it. {undecided}'
 DEADLOCK_SEEN = "No thread can continue in the simulation: {warps} blocked in the kernel's own waits."
@@ -411,7 +417,9 @@ RACE_OPS = (('cp_async_bulk', 'cp.async.bulk'), ('cp_reduce_async_bulk', 'cp.red
             ('wgmma', 'wgmma.mma_async'), ('ldmatrix', 'ldmatrix'), ('stmatrix', 'stmatrix'), ('st', 'st'), ('ld', 'ld'))
 RACE_BULK = ('cp.async.bulk', 'cp.reduce.async.bulk')
 # How a thread waits until its own asynchronous operation has completed.
-RACE_DONE = {'cp.async': ' (cp.async.wait_group or cp.async.wait_all)',
+# wait_group waits only for closed groups: a window attention episode had the wait and no commit_group before it, read only
+# "cp.async.wait_group or cp.async.wait_all", and spent 78,000 tokens on the idea that the checker cannot count groups.
+RACE_DONE = {'cp.async': " (cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group)",
              'tcgen05.mma': ' (its tcgen05.commit signals an mbarrier)',
              'tcgen05.cp': ' (its tcgen05.commit signals an mbarrier)',
              'tcgen05.ld': ' (tcgen05.wait::ld)', 'tcgen05.st': ' (tcgen05.wait::st)',
@@ -421,7 +429,7 @@ RACE_DONE = {'cp.async': ' (cp.async.wait_group or cp.async.wait_all)',
 RACE_GROUP_DONE = ' (in the thread that issued it: cp.async.bulk.commit_group, then cp.async.bulk.wait_group)'
 RACE_FENCE = '`fence.proxy.async.shared::cta`'
 # Accesses of different proxies to shared memory: one order when one warp issued both, else both possible orders. The
-# model's command keeps a next step of up to 1,024 characters whole, so every text with its additions stays below that.
+# model's command keeps a next step of up to 1,280 characters whole, so every text with its additions stays below that.
 RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} ({pb} proxy), which the same warp issued '
                'later; it does not take a barrier or wait alone as one. An order it accepts{thread}: {order}. {missing}')
 # issued_first: the checker saw a synchronization that puts the issue of `prior` before `current` (race_shadow.rs), so the order
@@ -452,6 +460,9 @@ RACE_UNSYNCED = ('No synchronization between threads, such as a barrier or an mb
                  '{b}.')
 RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the missing order is from its completion{done}, not only from '
                    'its issue.')
+# The traced kernel has no commit_group at all (harness_check.note_groups): the only case that a finding proves.
+RACE_NO_GROUP = (' The kernel has no cp.async.commit_group, so this copy is in no group, and cp.async.wait_group does not wait '
+                 'for it.')
 RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier of one CTA orders only accesses of that CTA\'s threads; no '
                'barrier or mbarrier orders accesses of CTAs in different clusters.')
 RACE_SAME = 'Two threads write overlapping bytes with the same statement, and nothing orders the writes.'
@@ -493,7 +504,7 @@ def _race(finding, kernel, operations, places, loops_known):
         frames = operation.get('loop_frames')
         frames = [_dict(frame).get('iteration_ordinal') for frame in frames] if isinstance(frames, list) else None
         sides[key] = {'kind': kind if kind in ('read', 'write') else 'access', 'op': op,
-                      'grouped': op in RACE_BULK and 's2g' in name.split('_'),
+                      'grouped': op in RACE_BULK and 's2g' in name.split('_'), 'no_group': side.get('kernel_commits_groups') is False,
                       'proxy': bridge.get(f'{key}_proxy') or (cause[i + 1] if cause else None),
                       'space': side.get('space') or (spaces[i] if len(spaces) == 2 else None),
                       'warp': operation.get('global_warp_id', number[0]), 'seq': operation.get('per_warp_sequence', number[1])}
@@ -613,6 +624,8 @@ def _order(record):
         text = RACE_ACQUIRE
     else:
         return None
+    if any(side['no_group'] for side in pending):
+        text += RACE_NO_GROUP
     return text + (RACE_PAGE.format(page) if page else '')
 
 
@@ -697,10 +710,14 @@ def _error(finding, kernel, operations, places):
     released, at = _dict(details.get('released_by')), operation(own)
     # An operation that only the message names by its id.
     at['place'] = at['place'] or next((place for place in places if place['role'] != 'release'), None)
+    reason = (details['reason'] if recorded else ENGINE_ERROR_PREFIX.sub('', message, count=1)).strip()
+    copies = OPEN_COPIES.search(reason)
+    if copies:
+        reason = OPEN_COPIES_SEEN.format(**copies.groupdict(), copies='copy' if copies['count'] == '1' else 'copies')
     return {**at, 'operand': subject.get('operand'), 'index': subject.get('index'),
             'cells': [cell for cell in subject.get('cells') or [] if isinstance(cell, dict)],
             'warp': _int(own.get('global_warp_id')), 'lane': _int(details.get('lane')), 'type': details.get('error_type'),
-            'reason': (details['reason'] if recorded else ENGINE_ERROR_PREFIX.sub('', message, count=1)).strip(),
+            'reason': reason,
             'released_by': operation(released) if released else None, 'recorded': recorded}
 
 
