@@ -276,6 +276,11 @@ DEADLOCK_STOP = '{seen} {tool} gives no verdict on it. {undecided}'
 DEADLOCK_SEEN = "No thread can continue in the simulation: {warps} blocked in the kernel's own waits."
 # A SwiGLU episode took a deadlock for a limit of the checker and evaluated a kernel that then hung twice.
 DEADLOCK_UNDECIDED = UNDECIDED.replace('The tool did not crash.', 'The tool did not crash or reach a time or size limit.')
+# The checker runs a deadlock again in another order of a warp's lanes (tirx-harness second_run.py) and records why that run
+# did not settle it. It may have reached a limit, so DEADLOCK_UNDECIDED would be false beside it.
+SECOND_RUN = ' The checker ran the kernel again, with the lanes of a warp in turns; {outcome}.'
+SECOND_RUN_KEPT = 300
+SECOND_RUN_UNDECIDED = UNDECIDED.replace('The tool did not crash. It', 'The checker')
 DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
 DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
 # A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
@@ -744,7 +749,7 @@ def _deadlock(finding, warp, barrier):
             **({'latest': warp(latest.get('kernel_index'), None, latest.get('source_op_id'))['place']} if latest else {})}
     total = _int(details.get('blocked_group_count')) if groups is not None else None
     return {'warps': int(count[1]) if count else len(warps[1].split(',')) if warps else None, 'waits': list(waits.values()),
-            'groups': total}
+            'groups': total, 'second_run': details.get('second_run') if isinstance(details.get('second_run'), str) else None}
 
 
 def _wait(item, warp, barrier):
@@ -923,6 +928,11 @@ def _blocked(one, named):
 
 
 def _deadlock_seen(record):
+    again = (record['evidence']['deadlock']['second_run'] or '').partition('\n')[0][:SECOND_RUN_KEPT].rstrip('. ')
+    return _deadlock_waits(record) + (SECOND_RUN.format(outcome=again) if again else '')
+
+
+def _deadlock_waits(record):
     facts, named = record['evidence']['deadlock'], set()
     warps, groups = facts['warps'], facts['groups']
     seen = DEADLOCK_SEEN.format(warps=f'{warps} {"warp was" if warps == 1 else "warps were"}' if warps else 'the warps were')
@@ -1115,6 +1125,8 @@ def _stop(record):
     shape, seen, undecided = STOPS[record['stop']]
     if record['stop'] == 'limit':
         return _cause(record['finding'])
+    if record['stop'] == 'deadlock' and record['finding']['evidence']['deadlock']['second_run']:
+        undecided = SECOND_RUN_UNDECIDED
     return shape.format(tool=record['tool'], seen=seen(record['finding']), undecided=undecided)
 
 
