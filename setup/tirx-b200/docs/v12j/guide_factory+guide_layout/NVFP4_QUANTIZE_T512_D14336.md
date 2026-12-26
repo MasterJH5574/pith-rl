@@ -18,8 +18,7 @@ this order and writes only `Q`.
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
   `@txl.kernel()` kernel with the parameters above and returns that Kernel, which the evaluator compiles.
 
-Both forms accept only these module-level imports: `from __future__ import annotations`,
-`from tvm_tirx.backend.cuda.lang import SMEMPool`,
+Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
 `import math` and `import tirx_kernels.tirx_lite as txl`. Any other Python is accepted but the routes
 /opt/exploration_contract.py denies: other imports, and imports inside functions; names starting with `__`,

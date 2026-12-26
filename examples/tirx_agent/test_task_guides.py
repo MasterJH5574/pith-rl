@@ -28,9 +28,10 @@ def stated_routes(text, contract):
     """The contract's rules a guide's text states: its imports, the names, builtins, exceptions and launch fields
     it denies, and the place the full rules are."""
     text = ' '.join(text.split())
-    names = [*contract.IMPORTS, *contract.EXIT_EXCEPTIONS, *contract.DENIED_BUILTINS, *contract.PARSER_NAMES, *contract.PARSED]
+    names = [*(contract.IMPORTS - guides.UNLISTED_IMPORTS), *contract.EXIT_EXCEPTIONS, *contract.DENIED_BUILTINS, *contract.PARSER_NAMES, *contract.PARSED]
     for name in names:
         assert f'`{name}`' in text, name
+    assert '__future__' not in text  # accepted, but it breaks @txl.kernel's annotations
     assert '/opt/exploration_contract.py denies' in text
     assert 'The source is at most 100 KB' in text
 
