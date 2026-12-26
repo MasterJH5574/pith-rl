@@ -50,8 +50,9 @@ TOLERANCE = ('outputs: half the bfloat16 spacing + 2^-18 x (|BIAS| + sum |W e|) 
 SHORT, MOST = 4, 3
 # The timed case (the last): 0 to 4 tokens for each sequence, the same for every seed. They fill X.
 TIMED = np.random.default_rng(1).permutation(np.append(np.resize(np.arange(5), N - 3), (2, 2, 2)))
-# The visible case: 0 to 3 tokens but for one long sequence, 3889 in all, then rows of padding.
-MIXED = np.concatenate([[0], np.resize((1, 3, 0, 2, 0, 1), 1000), [1500], np.resize((3, 1, 0, 2, 0, 1), N - 1003), [0]])
+# The visible case: 0 to 3 tokens but for one long sequence, 4095 in all, then one row of padding: a read of two rows past
+# the last token leaves the buffer.
+MIXED = np.concatenate([[0], np.resize((1, 3, 0, 2, 0, 1), 1000), [1706], np.resize((3, 1, 0, 2, 0, 1), N - 1003), [0]])
 CHUNK = 256
 
 

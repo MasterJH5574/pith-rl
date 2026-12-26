@@ -74,6 +74,7 @@ EARLIER = {
     'top_k_top_p_fp32_b200_64_32000_v1': 'c364462b',
     'rope_kv_append_bf16_b200_32_8192_8_128_p64_v1': ('7ba894df', 'b1cba043', '0d35cf45'),
     'top_k_varlen_fp32_b200_64_65536_k2048_v1': 'f8cae3c4',
+    'causal_conv_silu_bf16_b200_32_16384_4096_w4_v1': 'a0049e85',
 }
 # Shown at their calibration time: the CPUs of the judge's host were saturated during most of their recorded requests,
 # which slows PyTorch on these tasks, while the calibration ran on an unloaded host.

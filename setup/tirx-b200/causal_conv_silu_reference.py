@@ -47,9 +47,9 @@ SHORT, MOST = 6, 200
 # The timed case (the last): the tokens of each sequence, the same for every seed. They fill X.
 TIMED = (1536, 1, 1324, 2, 129, 2047, 64, 3, 1724, 5, 1, 333, 4, 1624, 48, 7,
          1924, 1, 16, 450, 17, 2, 1544, 33, 256, 1, 511, 3, 1801, 1, 513, 459)
-# The visible case: 16344 tokens, then 40 rows of padding.
+# The visible case: 16383 tokens, then one row of padding: a read of two rows past the last token leaves the buffer.
 MIXED = (0, 4, 2255, 1, 129, 2047, 64, 3, 1724, 0, 0, 333, 2, 1624, 48, 7,
-         1924, 1, 16, 450, 17, 2, 1544, 33, 256, 5, 1535, 3, 1801, 1, 515, 0)
+         1924, 1, 16, 450, 17, 2, 1544, 33, 256, 5, 1535, 3, 1801, 1, 554, 0)
 CHUNK = 256
 
 
