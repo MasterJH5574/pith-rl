@@ -202,6 +202,39 @@ def _where(record):
             + (ANCHORED.format(what=ANCHORS[anchor['scope']], site=statement(anchor)) if anchor else ''))
 
 
+# ---- What a simulated run saw, whatever its verdict -------------------------------------------------
+# One sentence each, the same beside a pass, a wrong result, and a crash or hang on the GPU: what happened and where.
+REGISTER_NEVER_SET = 'The CPU simulation read a register that nothing had set, at {where}; it used 0.'
+OUTPUT_NEVER_WRITTEN = 'The check ran to its end, and no thread wrote to output {names}.'
+
+
+def register_reads(result, module):
+    """One uninitialized_read finding per operation that read a register nothing had set, of an ordinary simulation (its
+    NumSimResult, whose diagnostics name the operation by id; module: what was simulated, whose source_map has the lines)."""
+    found = {}
+    for item in getattr(result, 'diagnostics', None) or []:
+        if not (isinstance(item, dict) and item.get('kind') == 'uninitialized_read' and item.get('space') == 'register'):
+            continue
+        index, op = item.get('kernel_index'), item.get('source_op_id')
+        if (index, op) not in found:
+            entry = next((entry for entry in module.spec.kernels[index].source_map if entry.op_id == op), None) if op is not None else None
+            found[index, op] = {**{k: item.get(k) for k in ('status', 'kind', 'message')},
+                                'details': {**item, **({'source': entry.site()} if entry else {})}}
+    return list(found.values())
+
+
+def register_never_set(findings, kernel):
+    """REGISTER_NEVER_SET for the uninitialized_read findings of a register among these; None without one."""
+    findings = [f for f in findings or [] if isinstance(f, dict)]
+    reads = [f for f in findings if f.get('kind') == 'uninitialized_read' and _dict(f.get('details')).get('space') == 'register']
+    if not reads:
+        return None
+    operations = operation_lines(findings, kernel)
+    lines = list(dict.fromkeys(statement(place) for f in reads for place in _find_places(f, kernel, operations)[0]))
+    more = ' / other lines' if len(lines) > PLACES_SHOWN else ''
+    return REGISTER_NEVER_SET.format(where=' / '.join(lines[:PLACES_SHOWN]) + more if lines else NO_LINE)
+
+
 # ---- A check that ended at a barrier -------------------------------------------------------------
 # A barrier finding that the check does not take as proof (harness_check.ENGINE_INTERNAL_KINDS: the check ends without a
 # verdict) is a fact about the simulated kernel, not a failure of the tool. Its text says what the checker saw and at

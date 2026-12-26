@@ -291,6 +291,12 @@ def registry_buffers(entry, oracle):
     return [(name, *rest) for name, (_, *rest) in zip(entry['parameters'], oracle.BUFFERS, strict=True)]
 
 
+def output_names(entry, parameters):
+    """Those of a kernel's parameter names whose buffers the task has the kernel write: its outputs and the ones it updates."""
+    oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
+    return [name for name, (*_, role) in zip(parameters, registry_buffers(entry, oracle), strict=True) if role != 'input']
+
+
 def registry_case(entry):
     """The case of a task ({'parameters', 'oracle': {'module'}}): its oracle's numsim_case(), the
     buffers filled as the GPU worker fills them."""

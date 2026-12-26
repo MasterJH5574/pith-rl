@@ -2364,5 +2364,67 @@ class SameValueNoteTests(HarnessTool):
                 self.assertEqual((report['verdict'], report['findings'][0]['kind'], report['note']), ('incomplete', 'data_race', self.NOTE))
 
 
+class PlainObservationTests(HarnessTool):
+    """What a simulated run saw and does not decide by: an output that no thread wrote, a register that nothing had set."""
+    OUTPUT = 'The check ran to its end, and no thread wrote to output Q.'
+
+    def checked(self, mode, *runs, second=False, parameters=True):
+        """The printed result of a check whose simulated runs report these buffers as never written, in order (None: a run that
+        stopped). second: random data can steer the kernel, so it is checked twice."""
+        def report(names):
+            return {'verdict': 'incomplete' if names is None else 'clean', 'findings': [],
+                    'native': {'never_written_buffers': names} if names else {}}
+        left = iter(runs)
+        with self.tool() as tool, tempfile.TemporaryDirectory() as directory:
+            kernel, out = Path(directory) / 'kernel.py', io.StringIO()
+            kernel.write_text(GOOD)
+            run = lambda *_: types.SimpleNamespace(to_dict=lambda: report(next(left)))  # noqa: E731
+            sys.modules['tirx_harness'].racecheck = sys.modules['tirx_harness'].synccheck = run
+            zeros = lambda func, spec, inputs: [(inputs, None)]  # noqa: E731
+            with mock.patch.multiple(tool, control_input_runs=zeros, data_independent=lambda *_: (not second, None),
+                                     data_inputs=lambda func, spec, inputs, given: (dict(inputs), 'random values')):
+                tool.main([mode, str(kernel)], workspace=Path(directory), stdout=out)
+        self.assertEqual(list(left), [])
+        return json.loads(out.getvalue())
+
+    def test_an_output_that_no_thread_wrote(self):
+        for mode in ('racecheck', 'synccheck'):
+            with self.subTest(mode):
+                said, plain = self.checked(mode, ['X', 'Q']), self.checked(mode, ['X'])  # an input is never written
+                self.assertEqual(said['report'].pop('output_never_written'), self.OUTPUT)
+                self.assertEqual({**said, 'full_report': 0, 'archived_report': 0}, {**plain, 'full_report': 0, 'archived_report': 0})
+                self.assertEqual(said['status'], 'passed')
+
+    def test_it_is_said_only_if_every_run_ended_without_a_write(self):
+        self.assertIn('output_never_written', self.checked('racecheck', ['Q'], ['Q'], second=True)['report'])
+        for runs in ((['Q'], []), ([], ['Q']), (['Q'], None)):
+            with self.subTest(runs):
+                self.assertNotIn('output_never_written', self.checked('racecheck', *runs, second=True)['report'])
+        self.assertNotIn('output_never_written', self.checked('racecheck', None)['report'])
+
+    def test_a_result_cut_to_its_budget_keeps_them(self):
+        with self.tool() as tool:
+            report = {'verdict': 'review', 'output_never_written': self.OUTPUT, 'findings': [
+                {'status': 'review', 'kind': 'uninitialized_read', 'message': 'm' * 3000}] * 40}
+            for compact in (False, True):
+                self.assertEqual(tool.bound_result({'status': 'passed', 'report': report}, 4000, compact)['report']['output_never_written'], self.OUTPUT)
+
+    def test_a_register_beside_a_numsim_result(self):
+        read = {'kind': 'uninitialized_read', 'status': 'review', 'message': 'm', 'details': {'space': 'register', 'source': {
+            'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 1}}}}
+        for ok in (True, False):
+            with self.subTest(ok), self.tool() as tool, tempfile.TemporaryDirectory() as directory:
+                kernel, printed = Path(directory) / 'kernel.py', []
+                kernel.write_text(GOOD)
+                for reads in ({'register_reads': [read]}, {}):
+                    tool.run_numsim, out = (lambda *args: {'ok': ok, **reads}), io.StringIO()
+                    code = tool.main(['numsim', str(kernel)], workspace=Path(directory), stdout=out)
+                    printed.append((code, json.loads(out.getvalue())))
+                (code, said), plain = printed
+                self.assertRegex(said['report'].pop('register_never_set'),
+                                 r'^The CPU simulation read a register that nothing had set, at kernel\.py:1 `.*`; it used 0\.$')
+                self.assertEqual((code, said), plain)
+
+
 if __name__ == '__main__':
     unittest.main()

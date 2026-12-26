@@ -553,12 +553,22 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
     report['changed'] = [name for name in names if name in outputs and name in initial
                          and np.ascontiguousarray(outputs[name]).tobytes() != initial[name]]
     if result.diagnostics:
-        report['diagnostics'] = result.diagnostics
+        report['register_never_set'] = register_note(path, result, module)
+        report['diagnostics'] = [item for item in result.diagnostics
+                                 if not (report['register_never_set'] and isinstance(item, dict) and item.get('space') == 'register')]
     if checks:
         import tirx_harness
         report['checks'] = {mode: getattr(tirx_harness, mode)(simulated, dict(bound)).to_dict()
                             for mode in ('synccheck', 'racecheck')}
     return {name: outputs[name] for name in names if name in outputs}
+
+
+def register_note(path, result, module):
+    """check_record.register_never_set of a simulation, with the lines of the file at path."""
+    from check_record import register_never_set, register_reads
+    from harness_check import checked_kernel, file_named
+    kernel = checked_kernel(Path(path).read_text(), path)
+    return file_named(register_never_set(register_reads(result, module), kernel), kernel.file)
 
 
 def lowered(path, func, entry, names):
@@ -2261,6 +2271,8 @@ def main(argv=None, stdout=None):
                 [(name, shape, dtype) for name, shape, dtype, _ in report['parameters']], values, report['bound'], report['changed'], options.fill)
             if uniform:
                 printer.add(uniform)
+            if report.get('register_never_set'):
+                printer.add(f'  {report["register_never_set"]}')
             diagnostics = report.get('diagnostics', [])
             for item in diagnostics[:3]:
                 text = item.get('message', item) if isinstance(item, dict) else item

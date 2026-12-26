@@ -2041,7 +2041,7 @@ def run_numsim(case, func, normalized, inputs):
 
     Only output and inout buffers are read back; inputs are taken as unchanged (the GPU evaluation
     checks them). The simulator writes into the arrays it is given, so it gets copies: the report compares
-    the outputs, their padding included, with `before` as it was.
+    the outputs, their padding included, with `before` as it was. register_reads: check_record's, for register_never_set.
     """
     import numpy as np
     from tirx_harness.numsim import Engine, transpile
@@ -2051,8 +2051,11 @@ def run_numsim(case, func, normalized, inputs):
         host = array.view('uint16') if str(array.dtype) == 'bfloat16' else array
         inputs[name] = host.reshape(inputs[name].shape).copy()
     written = {name: buffer for name, (buffer, _, _, role) in zip(names, case.buffers) if role != 'input'}
-    result = Engine().run(transpile(normalized), inputs, outputs=list(written))
-    return case.report({buffer: np.asarray(result.outputs[name]) for name, buffer in written.items()})
+    module = transpile(normalized)
+    result = Engine().run(module, inputs, outputs=list(written))
+    reads = check_record.register_reads(result, module)
+    return {**case.report({buffer: np.asarray(result.outputs[name]) for name, buffer in written.items()}),
+            **({'register_reads': reads} if reads else {})}
 
 
 # The dtypes of an input that can steer a kernel: lengths, offsets, page numbers, group indices. An 8-bit input
@@ -2098,6 +2101,22 @@ def task_inputs(task, func, spec, zeros, short):
     if not given:
         return None
     return inputs, ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
+
+
+def never_written(report):
+    """The buffers that no thread wrote to in one run of a check, which the simulator names only for a whole launch that ended."""
+    return set((report.get('native') or {}).get('never_written_buffers') or ())
+
+
+def note_outputs(report, func, spec, unwritten):
+    """Put output_never_written in the report of a check that ran to its end, for the outputs that none of its runs wrote
+    (unwritten: never_written of each). A test kernel (--entry) has no outputs that the task names."""
+    if not unwritten or not spec['parameters'] or not finished_without_error(report):
+        return
+    from public_case import output_names
+    names = [name for name in output_names(spec, [str(param.name) for param in func.params]) if all(name in run for run in unwritten)]
+    if names:
+        report['output_never_written'] = check_record.OUTPUT_NEVER_WRITTEN.format(names=' and '.join(names))
 
 
 def finished_without_error(report):
@@ -2273,7 +2292,7 @@ def _forked(run, seconds):
         return json.loads(answer.read()), None
 
 
-def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
+def settle(mode, func, spec, normalized, zeros, normalization, reached=None, unwritten=None):
     """The report of synccheck or racecheck on a kernel, with the inputs it speaks for in `inputs`.
 
     The checks run a kernel on zeros and the task's integer inputs (control_input_runs). That settles a kernel in
@@ -2294,12 +2313,17 @@ def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
     kernel without a verdict: it is a race by the rules only if the values can differ, which nothing shows then.
 
     reached: a list that takes, for each set of runs, whether the one that settled it was the last, with the public case's
-    values (at_buffer_end)."""
+    values (at_buffer_end). unwritten: a list that takes never_written of each run."""
     import tirx_harness
 
     def full(inputs):  # on copies: the simulator writes into the arrays it is given
         copies = {name: array.copy() for name, array in inputs.items()}
-        return getattr(tirx_harness, mode)(normalized, copies).to_dict()
+        return noted(getattr(tirx_harness, mode)(normalized, copies).to_dict())
+
+    def noted(report):
+        if unwritten is not None:
+            unwritten.append(never_written(report))
+        return report
 
     def first(inputs):
         counts = {}
@@ -2308,7 +2332,7 @@ def settle(mode, func, spec, normalized, zeros, normalization, reached=None):
         if report is None or (unproven_writes(mode, report) and not independent):
             return full(inputs)
         normalization.update(counts)
-        return report
+        return noted(report)
 
     passes = lambda report: diagnostic({'tool': mode, 'report': report})['failure_kind'] is None
     checked = lambda run: INPUTS_CHECKED.format(values=run[1]) if run[1] else ZEROS_ONLY
@@ -2436,7 +2460,7 @@ def end_run_seconds(decides=False):
     return min(halves, default=END_RUN_LAST - (time.monotonic() - BEGAN))
 
 
-def at_buffer_end(mode, func, spec, normalized, zeros, report, reached):
+def at_buffer_end(mode, func, spec, normalized, zeros, report, reached, unwritten=None):
     """settle's report, or the error that the kernel makes where its buffers end (public_case.END_INPUTS).
 
     Only for synccheck, and only for a submission that passed on its task's short inputs: they end long before the buffers,
@@ -2462,6 +2486,8 @@ def at_buffer_end(mode, func, spec, normalized, zeros, report, reached):
     def said(text, **values):
         return {**report, 'inputs': report.get('inputs', '') + text.format(values=end[1], **values)}
     last, why = on(end[0])
+    if last is not None and unwritten is not None:
+        unwritten.append(never_written(last))
     if last is None:
         return said(END_NOT_RUN[why])
     if finished_without_error(last):
@@ -2598,9 +2624,10 @@ def check_registry_task(path, mode, spec):
             normalization['verified_refolded_loops'] = refolded
             at('preparing', iterations=check_record.loops_kept({'analysis_normalization': normalization}))
         if mode in ('synccheck', 'racecheck'):
-            reached = []
-            report = settle(mode, func, spec, normalized, inputs, normalization, reached)
-            report = at_buffer_end(mode, func, spec, normalized, inputs, report, any(reached))
+            reached, unwritten = [], []
+            report = settle(mode, func, spec, normalized, inputs, normalization, reached, unwritten)
+            report = at_buffer_end(mode, func, spec, normalized, inputs, report, any(reached), unwritten)
+            note_outputs(report, func, spec, unwritten)
             report['analysis_normalization'] = normalization
             note_tensor_maps(report, func, path, source)
             note_groups(report, func)
@@ -2608,6 +2635,9 @@ def check_registry_task(path, mode, spec):
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
                       'analysis_normalization': normalization}
+            seen = check_record.register_never_set(report.pop('register_reads', None), checked_kernel(source))
+            if seen:
+                report['register_never_set'] = seen
         else:
             stage = 'compile_error'
             report = dump_report(func, path)
@@ -3110,7 +3140,8 @@ KEYS_KEPT = 200
 FALLBACK_FINDINGS = 5
 # proven_findings_total (diagnostic) is the CPU gate's count of a failed check's proven findings, which the
 # evaluate result shows; it survives every bound, as the failure kind does.
-PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool', 'proven_findings_total', 'inputs')
+PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool', 'proven_findings_total', 'inputs',
+             'output_never_written', 'register_never_set')
 
 
 def _string(text, keep):
@@ -3360,7 +3391,7 @@ def with_grid(result):
 
 
 PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'inputs',
-                'analysis_normalization')
+                'output_never_written', 'analysis_normalization')
 
 
 # A check stopped_unproven has the error that stopped it and up to 65,536 notes from before it, the checker's cap: their
