@@ -31,7 +31,8 @@ ONE_START = {'top_k_top_p': ('top_k_top_p__start_slow_22103e2e', 2.5),
              'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5),
              'moe_routing': ('moe_routing__start_median_ef371d5b', 1.1)}
 # Tasks whose starts are successive versions of one design, slowest first: each is at least 1.2x faster than the one before.
-SUCCESSIVE = {'gdn_prefill': ['gdn_prefill__start_slow_f7006360', 'gdn_prefill__start_median_72030209']}
+SUCCESSIVE = {'gdn_prefill': ['gdn_prefill__start_slow_f7006360', 'gdn_prefill__start_median_72030209',
+                              'gdn_prefill__start_best_fe931422']}
 # The exact model-facing prompt of one variant at the v12q long-context budget.
 FP8_MEDIAN_PROMPT = """\
 Implement a dense FP8 GEMM with blockwise scales (DeepGEMM style) on B200 (sm_100a),
