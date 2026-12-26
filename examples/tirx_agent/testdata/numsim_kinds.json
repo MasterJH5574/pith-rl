@@ -36,6 +36,7 @@
 "full_launch",
 "integer",
 "invalid_launch",
+"lane_order_not_covered",
 "mbarrier_acquire_before_completion",
 "mbarrier_arrival_overflow",
 "mbarrier_arrive",

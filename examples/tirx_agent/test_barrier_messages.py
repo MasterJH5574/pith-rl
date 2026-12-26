@@ -177,7 +177,7 @@ class BarrierMessageTests(HarnessTool):
                 else:
                     self.assertIsNone(own, kind)
                 if kind == 'engine_error':
-                    self.assertTrue(shown.startswith('racecheck stopped at an operation of the kernel ('), shown)
+                    self.assertTrue(shown.startswith('racecheck stopped with an error: '), shown)
                 elif kind != 'uninitialized_read':  # a proven kind for the gate, which the grade never sees with this failure_kind
                     self.assertEqual(shown, own, kind)
             finding['kind'] = 'deadlock'
@@ -195,43 +195,8 @@ class BarrierMessageTests(HarnessTool):
                 self.assertIn('The checker reported: some new text. Where: no kernel.py line recorded', stop, kind)
                 self.assertEqual(stop, ff.no_verdict_stop({'racecheck': result}, SOURCE), kind)
 
-    ACCESS = ("warp 27 failed: out-of-bounds access: raw shared address {address} (lane 3) exceeds allocation or does not "
-              "name a declared shared-memory view: the CTA's shared memory is bytes [0, 98304) and the address is {past}; "
-              'the nearest declared view is `v` (declared at kernel.py:77) at bytes [65536, {end}), {size} bytes long, and '
-              'the address is {beside}')
-
-    def test_an_access_past_the_shared_memory_is_named(self):
-        operation = {'kernel_index': 0, 'global_warp_id': 27, 'source_op_id': 5, 'source': {
-            'source_op_id': 5, 'op_name': 'tirx.ptx.ldmatrix',
-            'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 50}}}
-        for address, past, end, beside, tail in (
-                (98304, 'the first byte past its end', 98304, 'the first byte past its end', '.'),
-                (98560, '256 bytes past its end', 81920, '16640 bytes past its end',
-                 '; the address is 16640 bytes past its end.')):
-            message = self.ACCESS.format(address=address, past=past, end=end, size=end - 65536, beside=beside)
-            finding = {'status': 'error', 'kind': 'oob', 'message': message, 'details': {'operation': operation}}
-            sha = hashlib.sha256(SOURCE.encode()).hexdigest()
-            result = {'source_sha256': sha, 'tool': 'synccheck', 'report': {
-                'verdict': 'error', 'summary': 'error: 1 finding(s)', 'findings': [finding]}}
-            seen = ('synccheck gives no verdict because of a shared-memory access in the simulated kernel. Lane 3 of warp 27 '
-                    f"at kernel.py:50 `line_50 = 50` accessed shared-memory address {address}. The CTA's shared memory is "
-                    f'bytes [0, 98304), so the address is {past}. The nearest declared view is `v` (declared at '
-                    f'kernel.py:77) at bytes [65536, {end}), {end - 65536} bytes long{tail} ')
-            with self.tool() as tool:
-                result.update(tool.diagnostic(result))
-                self.assertEqual((result['failure_kind'], result['proven_findings_total']), ('checker_findings', 1))
-                self.assertIsNone(self.own(tool, result))
-                # A reader without harness_check's classes says it of a record from before this was a proven defect.
-                old = {**result, 'failure_kind': 'checker_execution'}
-                self.assertEqual(ff.no_verdict_stop({'synccheck': old}, SOURCE), seen + cr.ACCESS_UNDECIDED)
-                # Another form of the message, or an access with a proven bound, keeps its text.
-                finding['message'] = message.split(':')[0] + ': out-of-bounds access: ' + (
-                    'pointer byte range [4, 8) is outside tvm_access_ptr range [0, 4) on lane 1')
-                self.assertIsNone(ff.no_verdict_stop({'synccheck': old}, SOURCE))
-
     def test_the_texts_give_no_advice(self):
-        text = ' '.join([cr.BARRIER_STOP, cr.UNDECIDED, *(t for _, t in cr.BARRIER_SEEN.values()), cr.ACCESS_STOP,
-                         cr.ACCESS_UNDECIDED, cr.ACCESS_SEEN, cr.ACCESS_VIEW, cr.ERROR_STOP, cr.ENGINE_STOP]).lower()
+        text = ' '.join([cr.BARRIER_STOP, cr.UNDECIDED, *(t for _, t in cr.BARRIER_SEEN.values()), cr.ERROR_STOP, cr.ENGINE_STOP]).lower()
         for word in ('reward', 'score', 'grade', 'expensive', 'slow', 'minutes', 'should', 'try', 'fix', 'instead'):
             self.assertIsNone(re.search(rf'\b{word}\b', text), word)
 

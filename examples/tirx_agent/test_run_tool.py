@@ -1431,9 +1431,13 @@ class LimitTest(unittest.TestCase):
     def test_a_simulator_error_reads_as_in_numsim(self):
         import types
         error = type('NumSimExecutionError', (RuntimeError,), {})('raw text')
-        checks = types.SimpleNamespace(simulator_error=lambda text: 'plain words\n' + text)
-        with mock.patch.dict(sys.modules, {'harness_check': checks}):
-            self.assertEqual(_module('run_kernel').explained(error, 'x.py'), 'plain words\nraw text')
+        checks = types.SimpleNamespace(simulator_error=lambda text, error, kernel: f'stopped at kernel.py:1 `{kernel.source}`\n' + text,
+                                       checked_kernel=lambda source, path: types.SimpleNamespace(source=source, file=Path(path).name),
+                                       file_named=lambda text, file: text.replace('kernel.py', file))
+        with mock.patch.dict(sys.modules, {'harness_check': checks}), tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'x.py'
+            path.write_text('a = 1')
+            self.assertEqual(_module('run_kernel').explained(error, path), 'stopped at x.py:1 `a = 1`\nraw text')
         with mock.patch.dict(sys.modules, {'harness_check': None}):  # the GPU side
             self.assertIs(_module('run_kernel').explained(error, 'x.py'), error)
 

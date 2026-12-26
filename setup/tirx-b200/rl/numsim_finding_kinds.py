@@ -68,5 +68,12 @@ def finding_kinds(root):
     return sorted(kinds)
 
 
+def error_types(root):
+    """The types of the engine's errors (error_types! in executor.rs), sorted."""
+    text = (Path(root) / 'engine-rs/src/executor.rs').read_text()
+    return sorted(re.findall(r'^    \w+ => "([a-z_]+)",$', text[text.index('\nerror_types! {'):].split('\n}', 1)[0], re.M))
+
+
 if __name__ == '__main__':
-    print(json.dumps(finding_kinds(sys.argv[1]), indent=0))
+    # numsim_finding_kinds.py NUMSIM [types]: testdata/numsim_kinds.json, or testdata/numsim_error_types.json
+    print(json.dumps((error_types if sys.argv[2:] == ['types'] else finding_kinds)(sys.argv[1]), indent=0))

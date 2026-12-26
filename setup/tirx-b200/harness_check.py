@@ -95,43 +95,35 @@ TASKS = Path('/opt/tirx-tasks')
 
 
 
-# NumSim's untyped engine errors (finding kind engine_error) that prove the kernel breaks the PTX ISA
-# whatever the checker's model: diagnostic grades them as checker findings, like a misaligned access.
-# Any other engine error stays checker_execution (not graded): the checker cannot model the kernel, or
-# the fault is the checker's own. Each pattern is the whole message of one engine site (tirx-harness
-# 0f9c751, numsim engine-rs/src/runtime/tcgen_ops.rs) with the rule it enforces for an sm_100a kernel:
-# the checks target the GPU evaluation's sm_100a, and the engine decodes every tcgen05 instruction with
-# its SM100 layout. Rules: PTX ISA 9.5.
-KERNEL_ENGINE_ERRORS = (
-    # decode_raw_tcgen_mxf8f6f4_instruction_descriptor: a .kind::mxf8f6f4 instruction descriptor with a
-    # reserved bit set (bits 0-1, 3 and 6 must be 0), a scale type other than UE8M0 (bit 23 must be 1;
-    # Table 52, and Table 48 lists only .ue8m0 scales for this kind) or K=64 (bit 31, valid only for
-    # sm_107f and later: section 9.7.18.4.2.1).
-    r'raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
-    # RawTcgenNarrowFormat::decode, for .kind::f8f6f4 and .kind::mxf8f6f4: an atype or btype field (bits
-    # 7-9, 10-12) holding 2, 6 or 7, which neither Table 51 nor Table 52 defines (E4M3 = 0, E5M2 = 1,
-    # E2M3 = 3, E3M2 = 4, E2M1 = 5).
-    r'raw mxf8f6f4 [AB] format [267] is reserved',
-    # The .kind::tf32 tcgen05.mma: scale-input-d above 15, outside the valid range [0, 15] of section
-    # 9.7.18.10.10.1.
-    r'raw TF32 scale-input-d is outside 0\.\.=15',
-)
-# What the engine puts before a warp's error: the failed warp, then the operation that raised it, if any.
-ENGINE_ERROR_PREFIX = (r'(?:warp \d+ failed: )+(?:kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] '
-                       r'kind:\w+ active_mask:0x[0-9a-fA-F]+: )?')
-KERNEL_ENGINE_ERROR = re.compile(ENGINE_ERROR_PREFIX + '(?:' + '|'.join(KERNEL_ENGINE_ERRORS) + ')')
-
-
-def kernel_engine_error(finding):
-    """Whether an error-level engine_error finding is one of KERNEL_ENGINE_ERRORS: its whole message is
-    that error after the engine's warp and operation prefix."""
-    return (finding.get('kind') == 'engine_error' and finding.get('status', 'error') == 'error'
-            and isinstance(finding.get('message'), str)
-            and KERNEL_ENGINE_ERROR.fullmatch(finding['message']) is not None)
+# What an engine error proves, by the type that the engine gives it (tirx-harness, engine-rs executor.rs error_types!; details.error_type
+# of a finding of kind oob or engine_error). An error without a type proves nothing: the check did not finish. So does a type that is
+# not here ('unclassified'), and test_harness_messages fails until it is placed. The classes are finding_class's.
+ERROR_TYPES = {
+    # The access leaves its parameter, the array it names, or the CTA's whole shared memory (GPU: illegal address, 700).
+    'outside_memory': 'proven', 'outside_array': 'proven', 'null_address': 'proven', 'outside_shared_memory': 'proven',
+    # Inside the CTA's shared memory but in no declared view: only the engine's own bookkeeping of views rejects it.
+    'outside_declared_views': 'unproven',
+    # Outside the extent of a tvm_access_ptr, which the engine tests before the buffer's own bound: whether the access also
+    # leaves the buffer is not known.
+    'outside_declared_range': 'unfinished',
+    'address_overflow': 'unfinished',  # the arithmetic of an address left the engine's integers
+    # Outside tensor memory, the cluster or what a TensorMap declares: not decided, no B200 test shows what each of these does.
+    'outside_tmem': 'unfinished', 'outside_tmem_region': 'unfinished', 'outside_cluster': 'unfinished', 'outside_tensor_map': 'unfinished',
+    'misaligned_load': 'proven', 'misaligned_store': 'proven',  # PTX ISA: an address must be a multiple of the access size
+    # Not decided: no B200 test shows that each of these faults.
+    'misaligned_atomic': 'unfinished', 'misaligned_copy': 'unfinished', 'misaligned_matrix_row': 'unfinished',
+    'misaligned_barrier': 'unfinished', 'misaligned_cache_range': 'unfinished', 'misaligned_descriptor': 'unfinished',
+    'misaligned_tensor_map': 'unfinished', 'misaligned_tma': 'unfinished', 'misaligned_tma_box': 'unfinished',
+    'misaligned_tmem': 'unfinished', 'misaligned_view': 'unfinished',
+    'tmem_not_allocated': 'unfinished', 'scale_copies_differ': 'unfinished',
+    # An instruction descriptor that PTX ISA 9.5 does not define for sm_100a: a reserved bit or format, a scale type other than UE8M0
+    # (Tables 48, 51 and 52), a scale-input-d above 15 (section 9.7.18.10.10.1).
+    'invalid_descriptor': 'proven',
+}
 
 
 # Finding kinds the checker reports for its own failure or an execution it could not classify, never as
-# evidence about the kernel: at any level, like an engine_error outside KERNEL_ENGINE_ERRORS, they mean the
+# evidence about the kernel: at any level, like an engine_error without a proven type, they mean the
 # check did not finish (finding_class 'unfinished'; checker_execution without a proven defect). tirx-harness 0f9c751: numsim/checker_report.py adds
 # native_execution_error for an error verdict without a typed finding, and execution_error for an engine
 # error without a kind; engine-rs executor.rs engine_error_kind names a Rust panic in a polled warp
@@ -143,12 +135,13 @@ def kernel_engine_error(finding):
 # AddressSpaceError) each mix kernel faults (a write to a read-only input, a cross-cluster shared access)
 # with the engine's internal ones (allocation bookkeeping, length mismatches), and the kind alone does not
 # tell which. value_analysis_incomplete (numsim value_analysis.py): the value analysis could not settle a
-# value.
+# value. lane_order_not_covered (checker_runner.py): the kernel ran to its end with the two sides of a waiting branch in turns, and
+# other orders were not checked.
 CHECKER_SIDE_KINDS = frozenset({
     'engine_error', 'native_execution_error', 'execution_error', 'warp_panicked', 'worker_failed',
     'duplicate_warp_id', 'warp_outside_topology', 'native_loop_iteration_limit', 'poll_limit',
     'transition_limit', 'analysis_incomplete', 'choice_prefix_replay_divergence', 'memory_error',
-    'address_space_error', 'value_analysis_incomplete'})
+    'address_space_error', 'value_analysis_incomplete', 'lane_order_not_covered'})
 
 
 # Finding kinds that never prove a defect, at any level: the checker's review-level reports (the kernel is
@@ -166,39 +159,6 @@ REVIEW_KINDS = frozenset({'uninitialized_read', 'alias_stale_read', 'tmem_lifeti
 # completion_source_* (a completion source's operation failed, or was not quiescent at exit) and
 # synchronization_collective_publication.
 UMBRELLA_KIND = re.compile(r'completion_source_\w*|synchronization_collective_publication')
-# oob findings that name no hardware bound (tirx-harness 0f9c751, numsim engine-rs/src/runtime/operand.rs
-# shared_address_cluster_offsets): a raw shared address inside the CTA's shared memory that no declared view
-# holds, which only the engine's own bookkeeping of views rejects. Older engines print the message without
-# the lane and the explanation. These do not prove a defect (finding_class 'unproven').
-BOOKKEEPING_OOB = (
-    r'raw shared address \d+ exceeds allocation or does not name a declared shared-memory view',
-    r"raw shared address \d+ \(lane \d+\) exceeds allocation or does not name a declared shared-memory view: the "
-    r"address is inside the CTA's shared memory \(bytes \[0, \d+\)\) but in no declared view"
-    r'(?:; the nearest declared view is bytes \[\d+, \d+\), \d+ bytes long, and the address is [^\n]*)?',
-)
-# A raw shared address at or past the end of the CTA's shared memory (operand.rs shared_address_miss). It proves a defect, as
-# "pointer byte range ... exceeds ... bytes" does for the same access through a pointer: the end is that of the whole
-# allocation, not of a view, and no memory of the kernel is there, whether or not the GPU faults. Except (past_shared_end):
-# ldmatrix and stmatrix take 8 row addresses per matrix, from lanes 0-7 for .x1 and 0-15 for .x2, and the engine also
-# resolves the addresses of the other lanes, which PTX lets be anything after sm_75.
-PAST_SHARED_END = (r"raw shared address \d+ \(lane (?P<lane>\d+)\) exceeds allocation or does not name a declared shared-memory view: the "
-                   r"CTA's shared memory is bytes \[0, \d+\) and the address is (?:the first byte|\d+ bytes) past its end")
-# oob findings the checker cannot settle, so the check did not finish (finding_class 'unfinished'): the same
-# raw shared address message in any other form (without the explanation, or of a lane whose address the
-# operation may ignore), and an access outside the range of its
-# tvm_access_ptr. That check (PhysicalPtr::lane_byte_offset, operand.rs:686-695) compares the access with
-# the tvm_access_ptr's declared extent and returns before the buffer's own bound is checked, and its
-# message carries no buffer size, so whether the access also leaves the physical buffer cannot be told.
-# Every other oob finding is a proven defect.
-UNSETTLED_OOB = (
-    r'raw shared address \d+(?: \(lane \d+\))? exceeds allocation or does not name a declared shared-memory '
-    r'view(?:[:;] [^\n]*)?',
-    r'pointer byte range \[-?\d+, -?\d+\) is outside tvm_access_ptr range \[-?\d+, -?\d+\) on lane \d+',
-)
-OOB_PREFIX = ENGINE_ERROR_PREFIX + r'out-of-bounds access: (?:buffer [^\s:]+: )?'
-BOOKKEEPING_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(BOOKKEEPING_OOB) + ')')
-PAST_SHARED_END_ERROR = re.compile(r'out-of-bounds access: (?:buffer [^\s:]+: )?' + PAST_SHARED_END)
-UNSETTLED_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(UNSETTLED_OOB) + ')')
 # The kinds of the NumSim engine (tirx-harness 0f9c751, every kind its kind functions, Python bridges and
 # Python modules name: rl/numsim_finding_kinds.py; examples/tirx_agent/testdata/numsim_kinds.json) fall in
 # exactly one of PROVEN_KINDS, ENGINE_INTERNAL_KINDS, REVIEW_KINDS, UMBRELLA_KIND, CHECKER_SIDE_KINDS,
@@ -272,56 +232,41 @@ GENERIC_KINDS = frozenset({
     'native_advisory', 'native_advisory_untyped', 'physical_race', 'protocol_error', 'sync_protocol_error'})
 
 
-def misaligned_access(finding):
-    """An engine_error naming a misaligned access by its matching emitted PTX memory operation: the engine's
-    validate_physical_access names the operation ("load", "store", "vector store" for st.v2/v4) and the lane
-    whose physical address is not a multiple of the access width."""
-    op = finding.get('details', {}).get('operation', {}).get('source', {}).get('op_name', '')
-    m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: (?:vector (?=store))?\1 requires [1-9]\d*-byte alignment on lane \d+', finding.get('message', ''))
-    return bool(finding.get('kind') == 'engine_error' and m and
-                op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
-
-
-# Operations that use the addresses of lanes 0-7 only, or not of every lane (PAST_SHARED_END).
+# Operations that use the addresses of lanes 0-7 only, or not of every lane (past_shared_end).
 MATRIX_OPS = ('tirx.ptx.ldmatrix', 'tirx.ptx.stmatrix', 'tirx.ptx_legacy.ldmatrix', 'tirx.ptx_legacy.stmatrix')
 
 
-def past_shared_end(message, op=None):
-    """Whether an error proves an access at or past the end of the CTA's shared memory (PAST_SHARED_END). op: the operation's
-    TIRx name in a finding, '' when it names none: a tensor's declaration, which like isspacep and the encoding of a matrix
-    descriptor resolves an address that the kernel need not access. None: numsim's error, which never names one; there only
-    lanes 0-7 count."""
-    found = PAST_SHARED_END_ERROR.search(message)
-    if not found or op is not None and (not op or 'isspacep' in op or op.endswith('.tcgen05_encode_matrix_descriptor')):
+def past_shared_end(details):
+    """Whether an error of type outside_shared_memory, by its recorded facts, proves an access past the end of the CTA's shared
+    memory. The end is that of the whole allocation, not of a view, and no memory of the kernel is there, whether or not the GPU
+    faults. But some operations only resolve the address: a tensor's declaration, which has no operation name, isspacep and the
+    encoding of a matrix descriptor. And ldmatrix and stmatrix take 8 row addresses per matrix, from lanes 0-7 for .x1 and 0-15
+    for .x2, while the engine also resolves those of the other lanes, which PTX lets be anything after sm_75."""
+    op = ((details.get('operation') or {}).get('source') or {}).get('op_name') or ''
+    if not op or 'isspacep' in op or op.endswith('.tcgen05_encode_matrix_descriptor'):
         return False
-    return int(found['lane']) < 8 or op is not None and not op.startswith(MATRIX_OPS)
+    return not op.startswith(MATRIX_OPS) or details.get('lane') in range(8)
 
 
 def finding_class(finding):
     """One finding's class: 'proven' (it proves a defect of the kernel), 'unproven' (a possible issue that
-    proves none: review level, REVIEW_KINDS, umbrella kinds, BOOKKEEPING_OOB), 'unfinished' (the checker
-    could not finish: an incomplete-level finding, a CHECKER_SIDE_KINDS finding at any level, an engine
-    error that is not a misaligned access or one of KERNEL_ENGINE_ERRORS, UNSETTLED_OOB) or 'unclassified'
-    (an error-level kind in no list, which counts as unfinished)."""
-    # A finding without a status is error level, as checker_report.py gives every finding one and the
-    # misaligned-access rule never required it.
+    proves none: review level, REVIEW_KINDS, umbrella kinds), 'unfinished' (the checker could not finish: an
+    incomplete-level finding, a CHECKER_SIDE_KINDS finding at any level) or 'unclassified' (an error-level kind or
+    type in no list, which counts as unfinished). An oob or engine_error has the class of its type (ERROR_TYPES; of
+    outside_shared_memory past_shared_end decides too), and without a type it is unfinished."""
+    # A finding without a status is error level, as checker_report.py gives every finding one.
     kind, status = str(finding.get('kind') or ''), finding.get('status', 'error')
-    message = finding.get('message') if isinstance(finding.get('message'), str) else ''
-    if kind == 'engine_error':
-        proven = status == 'error' and (misaligned_access(finding) or kernel_engine_error(finding))
-        return 'proven' if proven else 'unfinished'
+    details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
+    if kind in ('oob', 'engine_error') and status == 'error':
+        error_type = details.get('error_type')
+        if error_type == 'outside_shared_memory' and not past_shared_end(details):
+            return 'unfinished'
+        return ERROR_TYPES.get(error_type, 'unclassified') if error_type else 'unfinished'
     if (status == 'incomplete' or kind in CHECKER_SIDE_KINDS or kind in ENGINE_LIMIT_KINDS
             or kind in ENGINE_INTERNAL_KINDS):
         return 'unfinished'
     if status != 'error' or kind in REVIEW_KINDS or UMBRELLA_KIND.fullmatch(kind):
         return 'unproven'
-    if kind == 'oob':
-        if BOOKKEEPING_OOB_ERROR.fullmatch(message):
-            return 'unproven'
-        source = ((finding.get('details') or {}).get('operation') or {}).get('source') or {}
-        if past_shared_end(message, str(source.get('op_name') or '')):
-            return 'proven'
-        return 'unfinished' if UNSETTLED_OOB_ERROR.fullmatch(message) else 'proven'
     if kind in GENERIC_KINDS:
         return 'unfinished'
     return 'proven' if kind in PROVEN_KINDS else 'unclassified'
@@ -421,10 +366,8 @@ MISALIGNED_TENSOR_STEP = ('The check did not run the kernel: a tensor starts at 
                           'its element size. An access to such an element faults on the GPU.')
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict: diagnostic) says what they are.
-PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker does not count as proof, such as a '
-                             'read of bytes nothing wrote before it (uninitialized_read); by themselves they fail '
-                             'neither this check nor evaluate, whose GPU tests decide. Such an access can be '
-                             'intended, for example padding that is read and then discarded. ' + PASSED_STEP)
+PASSED_WITH_FINDINGS_STEP = ('The findings are observations that prove no defect; by themselves they fail neither this check '
+                             'nor evaluate. ' + PASSED_STEP)
 
 
 # The model's own check of a small test kernel (main's --entry NAME, never the CPU gate's or the GPU
@@ -439,9 +382,11 @@ NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffe
                   'dump, synccheck, racecheck or probe for a test kernel')
 
 
-def checked_kernel(source):
-    """The file that main checks, for the records of its report."""
-    return Kernel(source, KERNEL_FILE, KERNEL_PATH, MBARRIERS)
+def checked_kernel(source, path=None):
+    """The file that main checks, or that at path, for the records of its report."""
+    if path is None:
+        return Kernel(source, KERNEL_FILE, KERNEL_PATH, MBARRIERS)
+    return Kernel(source, Path(path).name, None if Path(path).name == 'kernel.py' else os.path.realpath(path))
 
 
 def stop_record(result, source=''):
@@ -481,6 +426,7 @@ def with_next_steps(result, entry=None, source=''):
             result['reason'] = check_record.clip_sentences(' '.join(say(stop, 'stop_reason').split()), EXPLAINED_CHARS)
         if result.pop('entry_refused', False) and not entry:
             result['next_step'] += TEST_KERNEL_STEP
+        say_compiler_answer(result)
     return result
 
 
@@ -2336,30 +2282,30 @@ def check_declared(func, spec):
 # numsim's error for a raw pointer past the end of a buffer names neither: two GDN prefill episodes read
 # "buffer physical_pointer: pointer byte range [16777216, 16777220) exceeds 16777216 bytes".
 PAST_BUFFER = re.compile(r'buffer physical_pointer: pointer byte range \[\d+, \d+\) exceeds (\d+) bytes')
-PAST_PARAMETERS = ('The error records no kernel.py line and no buffer name. If the buffer is a parameter, it is one '
-                   'with exactly {size} bytes: {names}.')
+PAST_PARAMETERS = ('The error records no {missing}. If the buffer is a parameter, it is one with exactly {size} bytes: {names}.')
 
 
-def past_parameters(error, inputs):
-    """PAST_PARAMETERS for that error, from the arrays the kernel ran on; None when no parameter has the size."""
+def names_place(exc, source=''):
+    """Whether the engine recorded the kernel line of the error that stopped a simulation."""
+    recorded = getattr(exc, 'finding', None)
+    return bool(recorded and check_record.finding_record(recorded, checked_kernel(source))['places'])
+
+
+def past_parameters(error, inputs, placed=False):
+    """PAST_PARAMETERS for that error, from the arrays the kernel ran on; None when no parameter has the size. placed: names_place."""
     found = PAST_BUFFER.search(error)
     names = [name for name, array in inputs.items() if found and array.nbytes == int(found[1])]
-    return PAST_PARAMETERS.format(size=found[1], names=', '.join(names)) if names else None
+    return PAST_PARAMETERS.format(missing='buffer name' if placed else 'kernel.py line and no buffer name', size=found[1], names=', '.join(names)) if names else None
 
 
-# numsim's errors for an access outside a buffer, which prove it on the inputs of its case. These are measured on the whole
-# memory: a pointer counts from the start of its parameter, or of the CTA's shared memory whichever array it was formed from
+# The types of numsim's errors for an access outside a buffer, which prove it on the inputs of its case. The first are measured on the
+# whole memory: a pointer counts from the start of its parameter, or of the CTA's shared memory whichever array it was formed from
 # (engine-rs operand.rs canonicalize_pointer_buffer), so a step from one shared array into its neighbour gives none of them.
-OUTSIDE_MEMORY = re.compile(
-    r'out-of-bounds access: (?:buffer [^\s:]+: )?(?:pointer byte range \[\d+, \d+\) exceeds \d+ bytes'
-    r'|negative physical pointer byte offset -\d+|(?:remote )?shared physical byte range \[\d+, \d+\) exceeds allocation \d+ bytes(?: on target CTA \d+)?)(?: on)? lane \d+')
-# These are measured from the array that the access names. In shared memory the address can be inside a neighbour from the
-# same pool, which the GPU allows, so they prove an error only for an array that the message names as a parameter, and for
-# an element where the kernel reads and writes none of shared memory by index: the array is then thread-local or a parameter.
-OUTSIDE_AN_ARRAY = re.compile(
-    r'out-of-bounds access: (?:buffer (?P<name>[^\s:]+): )?(?:(?P<element>buffer element \d+ \(\d+ bytes\) is outside \d+ bytes'
-    r'|negative buffer index -\d+)|runtime physical byte range \[\d+, \d+\) is outside \d+ bytes'
-    r'|copy_async (?:source|destination) index -\d+ is negative) on lane \d+')
+OUTSIDE_MEMORY = ('outside_memory', 'outside_shared_memory')
+# outside_array is measured from the array that the access names. In shared memory the address can be inside a neighbour from the
+# same pool, which the GPU allows, so it proves an error only for an array that the message names as a parameter, and for an
+# element where the kernel reads and writes none of shared memory by index: the array is then thread-local or a parameter.
+ARRAY_NAMED = re.compile(r'out-of-bounds access: (?:buffer (?P<name>[^\s:]+): )?(?P<element>buffer element |negative buffer index )?')
 PERHAPS_SHARED = ('The access is outside the array it was addressed from. The error does not say that this array is a parameter; if it '
                   "is a shared-memory array, the address can still be inside the CTA's shared memory.")
 
@@ -2375,13 +2321,16 @@ def indexes_shared(func):
         return True
 
 
-def outside_access(error, inputs, func):
+def outside_access(exc, inputs, func):
     """(whether numsim's error proves an access outside a parameter or outside the CTA's shared memory, PERHAPS_SHARED for
     one that it does not prove, else None)."""
-    array = OUTSIDE_AN_ARRAY.search(error)
-    proven = OUTSIDE_MEMORY.search(error) is not None or past_shared_end(error) or array is not None and (
-        array['name'] in inputs or array['element'] is not None and not indexes_shared(func))
-    return proven, PERHAPS_SHARED if array and not proven else None
+    recorded = getattr(exc, 'finding', None) or {}
+    error_type = (recorded.get('details') or {}).get('error_type')
+    if error_type != 'outside_array':
+        return error_type in OUTSIDE_MEMORY and finding_class(recorded) == 'proven', None
+    array = ARRAY_NAMED.search(str(exc))
+    proven = array is not None and (array['name'] in inputs or array['element'] is not None and not indexes_shared(func))
+    return proven, None if proven else PERHAPS_SHARED
 
 
 def check_registry_task(path, mode, spec):
@@ -2423,18 +2372,73 @@ def check_registry_task(path, mode, spec):
         else:
             stage = 'compile_error'
             report = dump_report(func)
+            COMPILED.add(source)
         result = {**identity, 'report': report}
-        return {**diagnostic(result), **result}
+        result = {**diagnostic(result), **result}
+        return with_compiler_answer(result, func, source, spec, path) if mode in ('synccheck', 'racecheck') else result
     except Exception as exc:
         said = explain(source, entry, parameters, stage, exc, path=path)
         proven, note = False, None
         if mode == 'numsim' and stage == 'checker_execution':
-            proven, note = outside_access(str(exc), inputs, func)
-            note = note or past_parameters(str(exc), inputs)
-        result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said), exc)
+            proven, note = outside_access(exc, inputs, func)
+            note = note or past_parameters(str(exc), inputs, names_place(exc, source))
+        result = with_checked_inputs(failure(identity, stage, exc, f'{said}\n{note}' if note else said, source), exc)
         if proven and WARNINGS is not None:  # only the model's own check: no evaluation runs numsim
             result.update(stage=mode, failure_kind='out_of_bounds')
+        from tirx_harness.numsim import UnsupportedTIRxError
+        unsupported = stage == 'checker_execution' and isinstance(exc, UnsupportedTIRxError)
+        return with_compiler_answer(result, func, source, spec, path) if unsupported else result
+
+
+# A checker reports what its simulator does not take, whether the kernel or the simulator is at fault. TIRx decides which:
+# an argument that TIRx refuses is the kernel's error, one that it compiles is a gap of the simulator. A blockwise FP8 episode
+# spent 17,000 tokens on "NumSim does not yet support ... invalid dtype combination ... A=e4m3", a name that TIRx takes.
+REFUSED = 'The kernel does not compile, whatever the simulator supports: {error}'
+REFUSED_STEP = ('Compiling the kernel to CUDA and PTX failed, which is an error in the kernel. {tool} also stopped, at an operation '
+                'or argument that its simulator does not take.')
+COMPILES_STEP = ('The kernel compiles, so TIRx accepts the operation or argument that the reason names; the simulator does not support '
+                 'it. The CPU analysis is incomplete, which is not evidence of a wrong result.')
+COMPILED = set()  # the sources that this command has compiled
+
+
+def with_compiler_answer(result, func, source, spec, path):
+    """The result of a check that met something its simulator does not support, with `compiles`: True, or what the compiler said
+    when it refused the kernel (compile_error's text). Only the model's own check; status and failure kind stay."""
+    if WARNINGS is None or result.get('failure_kind') != 'checker_unsupported' or misaligned_tensor(result) or (
+            'error' not in result and not met_unsupported(result['report'])):
         return result
+    if source not in COMPILED:
+        try:
+            compile_kernel(func)
+        except TVMCompileError as exc:
+            return {**result, 'compiles': explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path)}
+        except Exception:  # not the compiler's answer
+            return result
+        COMPILED.add(source)
+    return {**result, 'compiles': True}
+
+
+def met_unsupported(report):
+    """Whether a check stopped at something that its simulator does not support, not at a limit or an open question."""
+    return any(isinstance(f, dict) and (f.get('details') or {}).get('reason') == 'native_frontend_unsupported'
+               for f in report.get('findings') or [])
+
+
+def say_compiler_answer(result):
+    """The result with next_step, and reason or error, from `compiles`, which is taken off."""
+    answer = result.pop('compiles', None)
+    if answer is True:
+        result['next_step'] = COMPILES_STEP
+    elif answer:
+        said = REFUSED.format(error=answer)
+        result['next_step'] = REFUSED_STEP.format(tool=result['tool'])
+        if 'error' in result:
+            result['error'] = f'{said}\n{result["error"]}'[:4000]
+        else:
+            short = ' '.join(said.split())
+            short = short if len(short) <= EXPLAINED_CHARS else ' '.join(said.split('\n', 1)[0].split())
+            result['reason'] = clip(short, EXPLAINED_CHARS)
+    return result
 
 
 # The GPU evaluation compiles every candidate for B200 (dump_report's target).
@@ -2571,16 +2575,12 @@ ERROR_KEPT = 4000
 ERROR_CUT = '\n... [{count} characters left out] ...\n'
 
 
-# Four blockwise FP8 episodes looked for this check in the engine's source (raw_tcgen05_mxf8_scale_values).
-REPLICAS = re.compile(r'raw TCGEN block-scale replicas disagree')
-REPLICAS_SEEN = ('A block-scaled tcgen05.mma read the TMEM copies of one scale byte, and two copies differ. The simulator does '
-                 'not report which scale (A or B), which cells or which kernel line.')
-
-
-def simulator_error(error):
-    """A checker's error text for the model's own check: a deadlock (deadlock_text) or REPLICAS in plain words first, and the
-    start and the end of a long one."""
-    found = deadlock_text(error) or (REPLICAS_SEEN if REPLICAS.search(error) else None)
+def simulator_error(error, exc=None, kernel=None):
+    """A checker's error text for the model's own check: a deadlock (deadlock_text) in plain words first, or the error that the
+    engine recorded with the exception in the form of every error (check_record.stopped_at), and the start and the end of a long one."""
+    recorded, found = getattr(exc, 'finding', None), deadlock_text(error)
+    if recorded and not found:
+        error = error.replace(str(exc), check_record.stopped_at(recorded, kernel or checked_kernel('')))
     text = f'{found}\n{error}' if found else error
     if len(text) <= ERROR_KEPT:
         return text
@@ -2598,7 +2598,7 @@ def deadlock_text(error):
     return say(check_record.finding_record({'kind': 'deadlock', 'message': error}, checked_kernel('')), 'deadlock')
 
 
-def failure(identity, stage, exc, message=None):
+def failure(identity, stage, exc, message=None, source=''):
     # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
     violations = getattr(exc, 'violations', ()) if stage == 'source_contract' else ()
     if isinstance(exc, ModuleRefused):
@@ -2610,7 +2610,7 @@ def failure(identity, stage, exc, message=None):
     # A name hint (explain, NAME_HINT) leads the error; a long error keeps it and its last characters.
     head = error.split('\n', 1)[0] if 'did you mean' in error.split('\n', 1)[0] else ''
     if WARNINGS is not None and stage == 'checker_execution':
-        error = simulator_error(error)
+        error = simulator_error(error, exc, checked_kernel(source))
     error = error if len(error) <= 4000 else (head + '\n' + error[-(3999 - len(head)):] if head else error[-4000:])
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
               'error': error}
@@ -2815,6 +2815,7 @@ def check(path, mode, entry=None):
         # The last step that did not pass is the probe's result: an earlier one had no verdict.
         result = next((one for one in reversed(steps.values()) if one['status'] != 'passed'), result)
         return {**{k: result[k] for k in ('status', 'stage', 'failure_kind')},
+                **({'compiles': result['compiles']} if 'compiles' in result else {}),
                 'source_sha256': result['source_sha256'], 'tool': mode,
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
                            'steps': steps, 'scope': 'CPU compile/checker probe of a test kernel; no numerical check'
@@ -2995,15 +2996,16 @@ KERNEL_PATH = None  # its path, when the name is another: a span of the library'
 KERNEL_PLACE = re.compile(r'(?<![\w/.-])kernel\.py(?=:\d)|(?<=\bno )kernel\.py(?= line recorded)')
 
 
-def file_named(node):
-    """A result, or a text of it, with KERNEL_FILE as the file of its line numbers. The checker's own details stay."""
-    if KERNEL_FILE == 'kernel.py':
+def file_named(node, file=None):
+    """A result, or a text of it, with file (KERNEL_FILE) as the file of its line numbers. The checker's own details stay."""
+    file = file or KERNEL_FILE
+    if file == 'kernel.py':
         return node
     if isinstance(node, dict):
-        return {k: v if k == 'details' else file_named(v) for k, v in node.items()}
+        return {k: v if k == 'details' else file_named(v, file) for k, v in node.items()}
     if isinstance(node, list):
-        return [file_named(value) for value in node]
-    return KERNEL_PLACE.sub(lambda _: KERNEL_FILE, node) if isinstance(node, str) else node
+        return [file_named(value, file) for value in node]
+    return KERNEL_PLACE.sub(lambda _: file, node) if isinstance(node, str) else node
 
 
 def with_where(result, source):
@@ -3024,7 +3026,7 @@ def with_where(result, source):
             record = check_record.finding_record(finding, kernel, operations)
             cause = say(record, 'cause')
             return {**{k: finding[k] for k in ('status', 'kind') if k in finding}, 'where': say(record, 'where'),
-                    **({'cause': cause} if cause else {}), **finding}
+                    **({'cause': cause} if cause else {}), **finding, **({'message': say(record, 'message')} if finding.get('message') else {})}
         report['findings'] = [located(f) if isinstance(f, dict) else f for f in findings]
     return result
 
@@ -3151,7 +3153,8 @@ def reason_of(result):
             return clip(f'{name}: {reason}', len(name) + 2 + len(reason) if whole else REASON_CHARS)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
-        reason = result['error'].strip()
+        # An error without a full stop ends before our sentence, which stands on a line of its own there.
+        reason = re.sub(rf'(?<=[\w)\]])\n(?={re.escape(INCOMPLETE)})', '. ', result['error'].strip())
         if result.get('failure_kind') in ('source_contract', 'trace_error', 'compile_error'):
             # A longer text with a rule, up to there; without one its first line, which a compiler's output may follow.
             said = ' '.join(reason.split())

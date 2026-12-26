@@ -280,7 +280,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
 
     def test_synccheck_also_runs_where_the_buffers_end(self):
         public_case = importlib.import_module('public_case')
-        oob = 'error', [{'kind': 'oob', 'status': 'error', 'message': 'a read past K'}]
+        oob = 'error', [{'kind': 'oob', 'status': 'error', 'message': 'a read past K', 'details': {'error_type': 'outside_memory'}}]
         unproven = 'review', [{'kind': 'uninitialized_read', 'status': 'review'}]
         self.assertEqual(set(public_case.END_INPUTS), {'gdn_prefill', 'kda_prefill'})
         for task, ends in public_case.END_INPUTS.items():
