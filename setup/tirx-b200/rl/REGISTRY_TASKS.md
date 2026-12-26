@@ -553,9 +553,11 @@ December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does n
   applied twice or as divisors, subnormal codes flushed or read as normal, dropped signs, E5M2 or int8 codes, and
   neighbouring elements exchanged.
 - The Torch baseline decodes the pages with `torch.float8_e4m3fn` inside the timed part, as a kernel has to.
-- The control is `rl/controls/paged_gqa_decode.py` with the decoding added and up to four pages loaded ahead by TMA. One
-  CTA has a whole sequence, so the longest one bounds its time: 3604 positions of 512 bytes, about 34 us at one SM's share
-  of 8 TB/s (all 31744 positions of the timed case: 8 us).
+- The control splits the sequences: clusters of four CTAs, 128 CTAs in all, each cluster for one KV head of a long and a
+  short sequence, paired by rank on the GPU, and a merge of the partial softmax results over the cluster. In the timed
+  case every CTA has 15 or 16 pages. Until December 26 one CTA had a whole sequence: 132.5 us on B200, for 3604
+  positions in the longest one. FlashInfer 0.6.18 takes 64.0 us, with the lengths, the split and the scales
+  prepared on the host. Reading all 31744 positions of the timed case at 8 TB/s takes 8 us.
 
 Block-sparse attention (`block_sparse_attention`, `block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1`,
 active December 24): the attention of video diffusion models. 8160 BF16 tokens, 8 heads of dimension 128, no causal mask; each

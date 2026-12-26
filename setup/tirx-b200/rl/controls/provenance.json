@@ -215,8 +215,8 @@
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "paged_gqa_decode_fp8kv": {
-    "sha256": "b316192c43a3e782d51ce6904e68901dd7e787aaac836d2832da967bcb145973",
-    "source": "rl/controls/paged_gqa_decode.py for an E4M3 cache: TMA loads up to four pages ahead into shared memory, codes are converted to BF16 (cvt.rn.bf16x2.e4m3x2) and widened to FP32, and the two scales go into the queries and the output",
+    "sha256": "2d1e197734eb32f85e69c078d8a8b5dd50978755bcf8354c11f6b20353ef5450",
+    "source": "Written for the task in TIRx-lite after rl/controls/paged_gqa_decode.py: a cluster of four CTAs splits the pages of two sequences, paired by length on the GPU, for one KV head; TMA streams keys, then values, through shared memory; all scores come before the weights, codes are converted with cvt.rn.bf16x2.e4m3x2, and the CTAs' partial softmax results are merged over shared::cluster loads",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "block_sparse_attention": {
