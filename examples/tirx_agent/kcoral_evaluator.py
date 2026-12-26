@@ -746,21 +746,30 @@ def _enqueue(tickets, key=None):
     os.makedirs(tickets, exist_ok=True)
     key = time.time_ns() if key is None else key
     name = f'{key:020d}-{socket.gethostname()}-{os.getpid()}-{threading.get_ident()}'
-    kept = _free_ticket(tickets)
+    try:
+        kept = _free_ticket(tickets)
+    except OSError:
+        kept = None  # a kept ticket that this node cannot open
     if kept:
         handle, hidden = kept
-    else:
-        hidden = os.path.join(tickets, '.' + name)
-        handle = open(hidden, 'w')
+        try:
+            os.rename(hidden, os.path.join(tickets, name))
+            return name, handle
+        except OSError:
+            handle.close()  # a new ticket may still be possible
+        except BaseException:
+            handle.close()
+            raise
+    hidden = os.path.join(tickets, '.' + name)
+    handle = open(hidden, 'w')
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
         os.rename(hidden, os.path.join(tickets, name))
     except BaseException:
-        if not kept:
-            try:
-                os.unlink(hidden)
-            except OSError:
-                pass
+        try:
+            os.unlink(hidden)
+        except OSError:
+            pass
         handle.close()
         raise
     return name, handle

@@ -562,6 +562,9 @@ CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limi
 MEMORY_EXCEEDED_V10 = 'The CPU safety checks ran out of memory while analyzing this kernel.'
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 CHECKER_LIMIT = 'The CPU safety checker reached its own limit ({limit}) before it finished the analysis.'
+# The checker ran the kernel to its end, but proves only the order it used (checker_runner.py, lane_order_not_covered).
+LANE_ORDER = ('The CPU safety checker ran the kernel to its end, but a wait inside a branch{where} is signalled by other lanes of '
+              'the same warp. It checked the order in which both sides of the branch take turns, not the other orders.')
 # A gate run that crashed, whose repeat gave no verdict either (checked_evaluator._ungraded_retry,
 # report['retry_outcome']): what happened to each run, under every message version. The failure_kind and
 # grade are those of the first run.
@@ -591,6 +594,13 @@ def evaluate_messages(config):
     if version not in EVALUATE_MESSAGES:
         raise ValueError(f'evaluate_messages must be one of {list(EVALUATE_MESSAGES)}, not {version!r}')
     return version
+
+
+def lane_order_only(check):
+    """Whether all that kept a CPU check from a verdict is an order of lanes that it did not check."""
+    findings = [f for f in ((check.get('report') or {}).get('findings') or [])
+                if isinstance(f, dict) and (f.get('status') == 'incomplete' or f.get('kind') == 'analysis_incomplete')]
+    return bool(findings) and all(f.get('kind') == 'lane_order_not_covered' for f in findings)
 
 
 def unsupported_operation(check):
@@ -767,7 +777,7 @@ def unfinished_reason(report, messages, message=None):
     stopped = report.get('cpu_checks_stopped') or {'unfinished': [
         name for name, check in (report.get('cpu_checks') or {}).items()
         if isinstance(check, dict) and check.get('failure_kind') in ('checker_execution', 'checker_unsupported')
-        and not feedback.open_findings(check)]}
+        and not feedback.open_findings(check) and not lane_order_only(check)]}
     if stopped['unfinished'] and message == UNGRADED['checker_execution']:
         message = ''  # which one says it
     return (message + ''.join(text.format(names=' and '.join(stopped[key])) for key, text in (
@@ -858,6 +868,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                     for f, found in zip(writes[:FINDINGS_SHOWN], feedback.records(check, writes[:FINDINGS_SHOWN], source))]
             elif unsupported and unsupported.get('reason') == 'resource_limit':
                 shown['message'] = CHECKER_LIMIT.format(limit=unsupported.get('limit', 'resource_limit')) + NOT_GRADED
+                details['unsupported'] = unsupported
+            elif unsupported and lane_order_only(check):
+                shown['message'] = LANE_ORDER.format(
+                    where=f" at {unsupported['line']}" if unsupported.get('line') else '') + NOT_GRADED
                 details['unsupported'] = unsupported
             elif unsupported:
                 shown['message'] = UNSUPPORTED.format(

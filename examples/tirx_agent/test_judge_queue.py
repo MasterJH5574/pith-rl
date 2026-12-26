@@ -112,6 +112,23 @@ class QueueOrderTests(unittest.TestCase):
             self.assertEqual(self.served_order(waiters), ['retry', 'short', 'long'])
         self.assertEqual({os.stat(os.path.join(tickets, name)).st_ino for name in os.listdir(tickets)}, inodes)
 
+    def test_a_kept_ticket_that_cannot_be_renamed_is_replaced(self):
+        from .kcoral_evaluator import FREE_TICKET, _enqueue
+        with tempfile.TemporaryDirectory() as tickets:
+            kept = os.path.join(tickets, FREE_TICKET + 'x')
+            open(kept, 'w').close()
+            rename = os.rename
+
+            def stale(source, target):
+                if source == kept:
+                    raise FileNotFoundError(errno.ENOENT, 'stale entry')
+                rename(source, target)
+            with patch('examples.tirx_agent.kcoral_evaluator.os.rename', stale):
+                name, handle = _enqueue(tickets)
+            self.addCleanup(handle.close)
+            self.assertEqual(set(os.listdir(tickets)), {name, os.path.basename(kept)})
+            self.assertTrue(os.path.samestat(os.fstat(handle.fileno()), os.stat(os.path.join(tickets, name))))
+
     def test_an_arrival_time_ticket_sorts_among_shifted_ones(self):
         # Queued last with no shift, an older client's request still goes before a long one queued
         # earlier: their keys differ by the long one's shift.

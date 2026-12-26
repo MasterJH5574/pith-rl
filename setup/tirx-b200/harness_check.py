@@ -350,8 +350,8 @@ NEXT_STEPS = {
     'checker_findings': 'The check failed because a finding proves a defect in the kernel.',
     'checker_execution': 'The check reached no verdict: it neither clears the kernel nor proves a defect.',
     'missing_file': NO_FILE_STEP,
-    'out_of_bounds': "On the inputs of this case the kernel accessed memory outside a parameter, a thread's own array or the "
-                     "CTA's shared memory, which is an error in the kernel. numsim stopped there and compared no outputs.",
+    'out_of_bounds': "On the inputs of this case the kernel accessed memory outside a parameter, a thread's own array, the "
+                     "CTA's shared memory or its tensor memory, which is an error in the kernel. numsim stopped there and compared no outputs.",
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
                           'for each output, the failed elements per axis, a sample of them and, in still_initial, how '
                           'many of them hold the same bytes as before the launch, with what that means, and in '
@@ -432,14 +432,14 @@ def with_next_steps(result, entry=None, source=''):
 
 # numsim's error for a tcgen05 access outside the tensor memory names a warp and no line (an MXFP8 episode searched the
 # instruction encodings for two turns; the address had been overwritten in shared memory).
-TMEM_OUTSIDE = re.compile(r'tcgen05\.access\[.*?TMEM access columns \[\d+, \d+\) are outside \[0, \d+\)', re.S)
+TMEM_OUTSIDE = re.compile(r'TMEM access columns \[\d+, \d+\) are outside \[0, \d+\)')
 TMEM_ACCESSES = 'The error records no kernel.py line. The kernel names tcgen05 operations that access tensor memory at {lines}'
 TMEM_SHOWN = 6
 
 
 def tmem_accesses(error, source):
     """TMEM_ACCESSES for that error: the source lines with a tcgen05 ld, st, cp or mma, else None."""
-    if not TMEM_OUTSIDE.search(error):
+    if not TMEM_OUTSIDE.search(error) or re.search(r'\bline \d+', error):
         return None
     lines = [f'line {n}: `{uncommented(line).strip()[:120]}`' for n, line in enumerate(source.splitlines(), 1)
              if re.search(r'\btcgen05\.(?:ld|st|cp|mma)\b', uncommented(line))]

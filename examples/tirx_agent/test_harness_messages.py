@@ -845,7 +845,10 @@ class If:
                              'that access tensor memory at line 2: `_MMA = "tcgen05.mma.x"`; line 3: `txl.ptx["tcgen05.cp.y"](`\n'
                              + tool.INCOMPLETE)
             self.assertIn('` and 2 more\n', shown(error, 'x["tcgen05.ld"]\n' * 8))
-            for other in ((error, ''), (error.replace('TMEM access columns', 'other'), source)):
+            recorded = 'tcgen05.access, position warp 16: TMEM access columns [24944, 24948) are outside [0, 512)'
+            self.assertIn('at line 2: `_MMA', shown(recorded, source))  # the form of an error with recorded facts
+            for other in ((error, ''), (error.replace('TMEM access columns', 'other'), source),
+                          (recorded.replace('access,', 'access at line 9,'), source)):
                 self.assertNotIn('records no kernel.py line', shown(*other))
 
     def test_a_python_operator_on_a_runtime_value_is_named(self):

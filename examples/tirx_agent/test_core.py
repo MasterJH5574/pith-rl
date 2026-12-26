@@ -16,7 +16,7 @@ from .compaction import (FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE
                          fallback_note, prompt_version, state_block, unusable)
 from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
                    bounded_process, check_report, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
-                   tool_result)
+                   tool_result, unfinished_reason)
 
 
 class Tokenizer:
@@ -744,6 +744,19 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown['message'], 'The CPU safety checker reached its own limit (backtrack_nodes: 100000) before '
                          'it finished the analysis. This is a limit of the evaluation system, not a defect found in the '
                          'kernel. The kernel was not graded.')
+
+    def test_an_order_of_lanes_that_was_not_checked_is_no_unsupported_operation(self):
+        finding = {'status': 'incomplete', 'kind': 'lane_order_not_covered', 'message': 'other orders were not checked',
+                   'details': {'kind': 'lane_order_not_covered', 'source_anchor': self.FRONTEND['details']['source_anchor']}}
+        said = ('The CPU safety checker ran the kernel to its end, but a wait inside a branch at kernel.py:27 is signalled by other '
+                'lanes of the same warp. It checked the order in which both sides of the branch take turns, not the other orders.')
+        report = self.unsupported_report(finding)
+        shown = tool_result(report, 3, None, messages='v10')
+        self.assertEqual((shown['status'], shown['message']), ('not_graded', said + ' This is a limit of the evaluation system, not '
+                         'a defect found in the kernel. The kernel was not graded.'))
+        reason = unfinished_reason(report, 'v10')
+        self.assertEqual(reason, said)  # and not "synccheck did not finish"
+        self.assertIn('did not finish', unfinished_reason(self.unsupported_report(self.UNBOUND), 'v10'))
 
     def test_v10_shows_the_compile_failure_of_an_unsupported_kernel(self):
         from .performance_reward import failure_credit
