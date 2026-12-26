@@ -552,11 +552,14 @@ class RunKernelCheckTest(unittest.TestCase):
     def test_certain_failures(self):
         cases = {
             ('--set', 'X=np.arange(32).reshape(4, 8)'):
-                'run_kernel: Parameter X has shape (8, 4); the value given has shape (4, 8)',
+                'run_kernel: Parameter X is declared float32[8, 4]; the value given has shape (4, 8)',
             ('--set', 'X=np.zeros((8, 4)) +'): "run_kernel: --set X= 'np.zeros((8, 4)) +': SyntaxError",
-            ('--set', 'Z=1'): 'run_kernel: k has no parameter Z; its parameters: X, Y, n',
-            ('--set', 'n=np.ones(3)'): 'run_kernel: Parameter n is a scalar; got an array of shape (3,)',
-            ('--expect', 'n=1'): 'run_kernel: --expect n: not a tensor parameter; they are: X, Y',
+            ('--set', 'Z=1'): 'run_kernel: k has no parameter Z; its parameters: X: float32[8, 4], Y: bfloat16[8, 4], n: int32 (a scalar)',
+            ('--set', 'X=np.arange(9).reshape(8, 4)'):
+                "run_kernel: --set X= 'np.arange(9).reshape(8, 4)': ValueError: cannot reshape array of size 9 into shape (8,4). "
+                'The parameter: X: float32[8, 4]',
+            ('--set', 'n=np.ones(3)'): 'run_kernel: Parameter n is declared int32, a scalar; got an array of shape (3,)',
+            ('--expect', 'n=1'): 'run_kernel: --expect n: not a tensor parameter; they are: X: float32[8, 4], Y: bfloat16[8, 4]',
             ('--expect', 'Y=Z * 2'): "run_kernel: --expect Y= 'Z * 2': NameError: name 'Z' is not defined",
             ('--set', 'X=np.ones((8, 4))', '--expect', 'Y=np.ones((3, 3))'):
                 '--expect Y: expected shape (3, 3), output shape (8, 4)',
@@ -602,10 +605,10 @@ class RunKernelCheckTest(unittest.TestCase):
             given = ('--set', 'X=helper.x')
             for argv, expected in {
                     ('--set', 'X=helper.small()'):
-                        'run_kernel: Parameter X has shape (8, 4); the value given has shape (2, 4)',
+                        'run_kernel: Parameter X is declared float32[8, 4]; the value given has shape (2, 4)',
                     ('--set', 'X=helper.fails()'): "run_kernel: --set X= 'helper.fails()': IndexError: index 9 is out of",
-                    ('--set', 'c=helper.small()', '--set', 'X=c'): 'run_kernel: k has no parameter c; its parameters: X, Y, n',
-                    (*given, '--expect', 'Z=1'): 'run_kernel: --expect Z: not a tensor parameter; they are: X, Y',
+                    ('--set', 'c=helper.small()', '--set', 'X=c'): 'run_kernel: k has no parameter c; its parameters: X: float32[8, 4], Y: bfloat16[8, 4], n: int32 (a scalar)',
+                    (*given, '--expect', 'Z=1'): 'run_kernel: --expect Z: not a tensor parameter; they are: X: float32[8, 4], Y: bfloat16[8, 4]',
                     (*given, '--expect', 'Y=helper.small()'): '--expect Y: expected shape (2, 4), output shape (8, 4)',
                     (*given, '--expect', 'Y=X +'): "run_kernel: --expect Y= 'X +': SyntaxError: invalid syntax",
                     (*given, '--show', 'open("a")', '--show', 'Y[9]'): "run_kernel: --show 'Y[9]': IndexError",

@@ -8,7 +8,9 @@ import json
 from pathlib import Path
 import re
 import shlex
+import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -265,7 +267,7 @@ ORDERS = {
         'tcgen05.mma (async proxy); a barrier, a wait or a proxy fence alone may not be enough. The write by cp.async may have been '
         'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
-        'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
+        "its copies have finished (cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group), then "
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
         'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
         'then `fence.proxy.async.shared::cta`, then the write.'
@@ -275,7 +277,7 @@ ORDERS = {
         'tcgen05.mma (async proxy); a barrier, a wait or a proxy fence alone may not be enough. The write by cp.async may have been '
         'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
-        'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
+        "its copies have finished (cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group), then "
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
         'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
         'then `fence.proxy.async.shared::cta`, then the write.'
@@ -283,13 +285,13 @@ ORDERS = {
     'copy not finished':
         'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed '
         'by then; a barrier between threads does not wait for that. The missing order is from its completion '
-        '(cp.async.wait_group or cp.async.wait_all) to the read by ldmatrix. cp.async.mbarrier.arrive signals to an '
+        "(cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group) to the read by ldmatrix. cp.async.mbarrier.arrive signals to an "
         "mbarrier that a thread's cp.async copies have finished."
         + DOCS + 'mbarrier.md.',
     'read, then copy':
         'No synchronization between threads, such as a barrier or an mbarrier signal and wait, orders the read by '
         'ldmatrix and the write by cp.async. cp.async is asynchronous: if it comes first, the missing order is from '
-        'its completion (cp.async.wait_group or cp.async.wait_all), not only from its issue.'
+        "its completion (cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group), not only from its issue."
         + DOCS + 'mbarrier.md.',
     'store, then tcgen05.cp':
         'The checker found no order from the write by st (generic memory proxy) to the read by tcgen05.cp (async '
@@ -310,15 +312,16 @@ ORDERS = {
     'copy issued first, mma read recorded first':
         'The checker found no order from the write by cp.async (generic memory proxy) to the read by tcgen05.mma '
         '(async proxy), which the same warp issued later; it does not take a barrier or wait alone as one. An '
-        'order it accepts, in the thread of the write: wait until its copies have finished (cp.async.wait_group '
-        'or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then synchronize with the thread that '
+        'order it accepts, in the thread of the write: wait until its copies have finished (cp.async.wait_all, or '
+        "cp.async.wait_group after the cp.async.commit_group that closes the copy's group), then "
+        '`fence.proxy.async.shared::cta`, then synchronize with the thread that '
         'issues tcgen05.mma. The finding does not say which step is missing. A fence executed before the copies '
         'have finished does not cover them.'
         + DOCS + 'memory_proxies.md.',
     'copy issued first, read recorded first':
         'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed '
         'by then; a barrier between threads does not wait for that. The missing order is from its completion '
-        '(cp.async.wait_group or cp.async.wait_all) to the read by ldmatrix. cp.async.mbarrier.arrive signals to an '
+        "(cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group) to the read by ldmatrix. cp.async.mbarrier.arrive signals to an "
         "mbarrier that a thread's cp.async copies have finished."
         + DOCS + 'mbarrier.md.',
     'one copy, two lanes':
@@ -333,7 +336,7 @@ ORDERS = {
         'tcgen05.mma (async proxy); a barrier, a wait or a proxy fence alone may not be enough. The write by cp.async may have been '
         'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
-        'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
+        "its copies have finished (cp.async.wait_all, or cp.async.wait_group after the cp.async.commit_group that closes the copy's group), then "
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
         'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
         'then `fence.proxy.async.shared::cta`, then the write.'
@@ -347,6 +350,25 @@ class RaceOrderTests(HarnessTool):
         for case, text in ORDERS.items():
             with self.subTest(case=case):
                 self.assertEqual(order(RACES[case]), text)
+
+    def test_a_copy_of_a_kernel_that_closes_no_group(self):
+        # Window attention episode 15 had the wait and no commit_group before it; its copy's race did not say so.
+        races, said = ['read, then copy', 'copy not finished', 'global store, load'], []
+        nodes = lambda *names: [types.SimpleNamespace(op=types.SimpleNamespace(name=name)) for name in names]
+        frontend = types.ModuleType('tirx_harness.numsim.transpiler.native_frontend')
+        frontend.post_order_nodes = lambda body: body
+        packages = {name: types.ModuleType(name) for name in ('tirx_harness', 'tirx_harness.numsim', 'tirx_harness.numsim.transpiler')}
+        with self.tool() as tool, mock.patch.dict(sys.modules, {**packages, frontend.__name__: frontend}):
+            for body in (nodes('tirx.ptx.cp_async_cg'), nodes('tirx.ptx.cp_async_bulk_commit_group'),
+                         nodes('tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_commit_group')):
+                report = {'findings': copy.deepcopy([RACES[case] for case in races])}
+                tool.note_groups(report, types.SimpleNamespace(body=body))
+                said.append([order(finding) for finding in report['findings']])
+        with_groups = [ORDERS[case] for case in races]
+        self.assertEqual(said[2], with_groups)
+        for texts in said[:2]:
+            self.assertEqual([text.replace(cr.RACE_NO_GROUP, '') for text in texts], with_groups)
+            self.assertEqual([cr.RACE_NO_GROUP in text for text in texts], [True, True, False])
 
     def test_without_details_the_message_decides(self):
         for case, finding in RACES.items():
@@ -429,11 +451,14 @@ class RaceOrderTests(HarnessTool):
             'proxy_bridge': {'prior_proxy': proxy(prior), 'current_proxy': proxy(current)}}})
 
     def test_the_models_command_never_cuts_a_text(self):
-        # harness_check._bound keeps a next_step whole up to 1,024 characters.
+        # harness_check._bound keeps a next_step whole up to 1,280 characters, also in a kernel that closes no group.
         plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
         other = {'kind': 'data_race', 'message': 'some new text'}
         for case, finding in RACES.items():
-            self.assertLessEqual(len(step([finding, other], plain)), 1024, case)
+            finding = copy.deepcopy(finding)
+            for side in map((finding.get('details') or {}).get, ('prior', 'current')):
+                side['kernel_commits_groups'] = False
+            self.assertLessEqual(len(step([finding, other], plain)), 1280, case)
 
     def test_two_warps_that_the_checker_saw_synchronized_have_one_order(self):
         def flagged(case, warp=None):

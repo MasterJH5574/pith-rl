@@ -339,6 +339,25 @@ def parameters(func):
     return found
 
 
+def declared(params):
+    """'X: float32[8, 4], n: int32 (a scalar)': the declarations of these parameters, as --task-case lists the task's."""
+    return ', '.join(f'{name}: {dtype}{" (a scalar)" if shape is None else list(shape)}' for name, shape, dtype in params)
+
+
+def require_names(entry, params, names):
+    """RunError when a name is no parameter of the kernel."""
+    unknown = sorted(set(names) - {name for name, _, _ in params})
+    if unknown:
+        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {declared(params)}')
+
+
+def require_tensor(name, params):
+    """RunError when --expect names no tensor parameter of the kernel."""
+    tensors = [param for param in params if param[1] is not None]
+    if name not in [tensor[0] for tensor in tensors]:
+        raise RunError(f'--expect {name}: not a tensor parameter; they are: {declared(tensors) or "none"}')
+
+
 def valued(value):
     """A value as expressions and prints read it. np.savez keeps no ml_dtypes type, so a bfloat16 array comes
     back from a .npz as raw 2-byte elements (|V2): those are read as bfloat16; other raw bytes as uint8 rows."""
@@ -369,13 +388,13 @@ def to_storage(name, shape, dtype, value, raw):
                        'holds no numbers')
     if shape is None:
         if array.ndim:
-            raise RunError(f'Parameter {name} is a scalar; got an array of shape {array.shape}')
+            raise RunError(f'Parameter {name} is declared {dtype}, a scalar; got an array of shape {array.shape}')
         logical = logical_dtype(dtype)
         return int(array.item()) if logical is not None and logical.kind in 'iub' else float(array.item())
     if array.ndim == 0:
         array = np.full(shape, array.item())
     if tuple(array.shape) != shape:
-        raise RunError(f'Parameter {name} has shape {shape}; the value given has shape {tuple(array.shape)}')
+        raise RunError(f'Parameter {name} is declared {dtype}{list(shape)}; the value given has shape {tuple(array.shape)}')
     if raw:
         if array.dtype.itemsize != storage.itemsize:
             raise RunError(f'--raw {name}: the array has itemsize {array.dtype.itemsize}, '
@@ -501,9 +520,7 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
     report['entry'] = entry
     params = parameters(func)
     names = [name for name, _, _ in params]
-    unknown = sorted(set(inputs) - set(names))
-    if unknown:
-        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    require_names(entry, params, inputs)
     for name in raw:
         if name not in names:
             raise RunError(f'--raw {name}: {entry} has no such parameter')
@@ -1081,14 +1098,27 @@ def compile_stage(options, stdout):
     entry, func = noted_load(options.file, options.entry)
     params = parameters(func)
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
-    try:
-        executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
-    except Exception as error:
-        print(f'run_kernel: {entry} did not compile: {type(error).__name__}: {compile_text(str(error))}', file=stdout)
+    out, tools = Path(options.out), shared()
+
+    def build():
+        try:
+            executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+        except Exception as error:
+            return f'{type(error).__name__}: {compile_text(str(error))}'
+        out.mkdir(parents=True, exist_ok=True)
+        executable.export_library(str(out / 'kernel.so'))
+        return None
+
+    if hasattr(tools, 'in_own_process'):  # the compiler can end its process instead of raising an error
+        try:
+            refused = tools.in_own_process(build, func, options.file)
+        except tools.CompilerCrashed as crash:
+            refused = str(crash)
+    else:
+        refused = build()
+    if refused is not None:
+        print(f'run_kernel: {entry} did not compile: {refused}', file=stdout)
         return COMPILE_FAILED
-    out = Path(options.out)
-    out.mkdir(parents=True, exist_ok=True)
-    executable.export_library(str(out / 'kernel.so'))
     (out / 'kernel.json').write_text(json.dumps({'entry': entry, 'parameters': params}))
     print(f'compiled {entry}', file=stdout)
     return 0
@@ -1137,10 +1167,7 @@ def compiled_signature(options):
 def host_values(options, entry, params, values, fill):
     """{parameter: its host array or scalar} to launch with; done before the GPU is taken."""
     np = _numpy()
-    names = [name for name, _, _ in params]
-    unknown = sorted(set(values) - set(names))
-    if unknown:
-        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    require_names(entry, params, values)
     total = sum(storage_dtype(dtype).itemsize * int(np.prod(shape)) for _, shape, dtype in params if shape)
     if total > MAX_BYTES:
         raise RunError(f'The parameters take {total / 1024**2:.0f} MiB; the limit is {MAX_BYTES // 1024**2} MiB')
@@ -1635,15 +1662,9 @@ def _check_syntax(options):
 
 def _check_names(options, entry, params):
     """RunError when --set or --expect names no parameter that it can take."""
-    names = [name for name, _, _ in params]
-    unknown = sorted({assignment(text, '--set')[0] for text in options.assignments} - set(names))
-    if unknown:
-        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
-    tensors = [name for name, shape, _ in params if shape is not None]
+    require_names(entry, params, {assignment(text, '--set')[0] for text in options.assignments})
     for text in options.expect:
-        name = assignment(text, '--expect')[0]
-        if name not in tensors:
-            raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(tensors) or "none"}')
+        require_tensor(assignment(text, '--expect')[0], params)
 
 
 def _check_expression(expression, values, what):
@@ -1822,7 +1843,13 @@ def _check_steps(options, signature=None):
             raise RunError(f'--inputs {options.inputs}: {error}') from None
     for text in options.assignments:
         name, expression = assignment(text, '--set')
-        values[name] = _check_expression(expression, values, f'--set {name}=')
+        try:
+            values[name] = _check_expression(expression, values, f'--set {name}=')
+        except RunError as error:
+            if signature is None:
+                raise
+            of = declared([param for param in signature[1] if param[0] == name])
+            raise RunError(f'{error}. The parameter: {of}') from None
     if unloaded is not None:
         raise unloaded
     if not values and not options.expect and not options.show and not options.save_only:
@@ -1835,10 +1862,7 @@ def _check_steps(options, signature=None):
         raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
     entry, params = signature
     # host_values: the parameters, then each value as it is copied to the GPU.
-    names = [name for name, _, _ in params]
-    unknown = sorted(set(values) - set(names))
-    if unknown:
-        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    require_names(entry, params, values)
     total = sum(storage_dtype(dtype).itemsize * int(np.prod(shape)) for _, shape, dtype in params if shape)
     if total > MAX_BYTES:
         raise RunError(f'The parameters take {total / 1024**2:.0f} MiB; the limit is {MAX_BYTES // 1024**2} MiB')
@@ -1874,8 +1898,7 @@ def _check_steps(options, signature=None):
         raise _Undecided('the parameters before the launch') from None
     for text in options.expect:
         name, expression = assignment(text, '--expect')
-        if name not in outputs:
-            raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
+        require_tensor(name, params)
         try:
             expected = _check_expression(expression, before, f'--expect {name}=')
         except _Undecided:
@@ -2269,8 +2292,7 @@ def main(argv=None, stdout=None):
             printer.add(CASE_NOT_COMPARED)
         for text in options.expect:
             name, expression = assignment(text, '--expect')
-            if name not in outputs:
-                raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
+            require_tensor(name, [(output, np.shape(array), array.dtype) for output, array in outputs.items()])
             compare(printer, name, outputs[name], evaluate(expression, {**given, **before}, f'--expect {name}='),
                     options.atol, options.rtol)
         for expression in options.show:

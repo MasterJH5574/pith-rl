@@ -156,7 +156,7 @@ def identity(oracle, oracle_name, source):
             'arch': 'sm_100a', 'baseline': 'Torch reference; correctness independently checked on CPU'}
 
 
-# A failure that names the build environment, not the kernel (a copy of cpu_gate.ENVIRONMENT_ERRORS,
+# A failure that names the build environment, not the kernel (a copy of harness_check.ENVIRONMENT_ERRORS,
 # which test_device_compile keeps equal): CUDA headers, the CUDA toolkit, a missing tool or package,
 # or NVRTC itself failing without a source diagnostic.
 ENVIRONMENT_ERRORS = re.compile(

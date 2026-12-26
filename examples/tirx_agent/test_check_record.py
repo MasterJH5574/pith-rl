@@ -130,6 +130,25 @@ class RecordTests(unittest.TestCase):
                       '(recorded: the last completed phase has value 0, with 1 of 1 arrivals and 64 of 64 transaction bytes; no arrive '
                       'since then for the next phase, which has value 1).', said(blocked_group_count=1, blocked_groups=[done]))
 
+    def test_a_second_run_without_a_result_says_why(self):
+        def report(**details):
+            return {'tool': 'racecheck', 'status': 'failed', 'failure_kind': 'checker_execution', 'report': {'verdict': 'error', 'findings': [{
+                'kind': 'deadlock', 'status': 'error', 'message': 'executor deadlock after 9 polls; 2 blocked warps and 2 synchronization waits',
+                'details': {'stuck': {'in_this_order': False, 'reason': 'r'}, **details}}]}}
+
+        def said(part, **details):
+            return cr.say(cr.check_record(report(**details), cr.Kernel('')), part)
+        again = (' The checker ran the kernel again, with the lanes of a warp in turns; the second run has no result: it used more than '
+                 '1200 seconds of processor time.')
+        outcome = 'the second run has no result: it used more than 1200 seconds of processor time'
+        self.assertEqual(said('stop_reason', second_run=outcome + '.\ntraceback'), said('stop_reason') + again)
+        plain, text = said('stop'), said('stop', second_run=outcome)
+        self.assertIn('did not crash or reach a time or size limit', plain)
+        self.assertNotIn('ran the kernel again', plain)
+        self.assertIn(again + ' racecheck gives no verdict on it. The checker does not know whether', text)
+        self.assertNotIn('limit', text)  # it may have reached one
+        self.assertEqual(said('stop', second_run=None), plain)
+
     def test_part_of_a_warp_that_waits_for_the_rest(self):
         # The engine's run of the two sides of a waiting branch in turns: the text of numsim's error (BlockedOperation's Display).
         def said(awaited):

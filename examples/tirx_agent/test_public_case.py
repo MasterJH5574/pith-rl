@@ -750,7 +750,7 @@ class CompareStageTests(unittest.TestCase):
             compiled = Path(directory) / 'compiled'
             compiled.mkdir()
             (compiled / 'kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': [['X', [4, 8], 'float32']]}))
-            for value, error in (('np.ones((8, 4))', 'has shape (4, 8); the value given has shape (8, 4)'),
+            for value, error in (('np.ones((8, 4))', 'is declared float32[4, 8]; the value given has shape (8, 4)'),
                                  ("np.array(['a'])", 'holds no numbers')):
                 done = subprocess.run([sys.executable, str(BASE / 'run_kernel.py'), '--stage', 'run', '--wait-go',
                                        '--compiled', str(compiled), 'k.py', '--set', f'X={value}'],

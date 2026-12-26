@@ -69,6 +69,7 @@ if __name__ == '__main__':
 
 import argparse
 import ast
+import builtins
 import contextlib
 import hashlib
 import importlib.util
@@ -758,7 +759,7 @@ def refuse_uncompilable(func, path, source):
                                      name=str(node.op.name).removeprefix('tirx.ptx.'))
         elif any(str(getattr(getattr(node, 'op', None), 'name', '')) == 'prim.fma' for node in nodes):
             try:  # a compiler that has CUDA code for it lets the kernel through
-                compile_kernel(func)
+                compile_apart(func, path)
             except TVMCompileError as error:
                 refused = unresolved_cause(source, str(error), only='prim.fma')
     except Exception:
@@ -951,6 +952,24 @@ def note_mbarriers(func, path, source):
         MBARRIERS.update(mbarrier_sites(post_order_nodes(func.body), path, source))
     except Exception:
         return
+
+
+def note_groups(report, func):
+    """Say in each race of a cp.async copy that the traced kernel has no cp.async.commit_group, when that is so: such a copy is in no
+    group that cp.async.wait_group waits for. The checker's finding does not say whether, or where, a copy's group was closed."""
+    copies = [side for finding in report.get('findings') or [] if isinstance(finding, dict) and finding.get('kind') == 'data_race'
+              for side in map((finding.get('details') or {}).get, ('prior', 'current')) if isinstance(side, dict) and str(
+                  ((side.get('operation') or {}).get('source') or {}).get('op_name')).startswith('tirx.ptx.cp_async_c')]
+    if not copies:
+        return
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        names = {str(getattr(getattr(node, 'op', None), 'name', '')) for node in post_order_nodes(func.body)}
+    except Exception:
+        return
+    if 'tirx.ptx.cp_async_commit_group' not in names:
+        for side in copies:
+            side['kernel_commits_groups'] = False
 
 
 def registry_task():
@@ -1439,7 +1458,34 @@ REJECTIONS_SHOWN = 3
 MORE_REJECTIONS = '  ... {count} more candidate form{s} not shown{why}'
 MORE_MISSING = ', each missing required modifiers'
 OPERAND_COUNT = re.compile(r'expects (\d+) operand\(s\).*, got (\d+)')
+# TIRx lists every operand of a form, also those that the call's modifiers leave out: "expects 4 operand(s) (dst_mem,
+# src_mem, cp_size, src_size, cache_policy), got 5". Such a slot has its number of values computed from the modifiers.
+OPERAND_LIST = re.compile(r'(\w+) expects (\d+) operand\(s\) \(([^()]*)\), got \d+')
+OPERANDS_LEFT_OUT = '; not counted, because other modifiers than this call\'s add {them}: {names}'
 MISSING_MODIFIERS = re.compile(r'missing required modifier\(s\): (.*)')
+
+
+def counted_operands(row):
+    """A rejection whose list of operands holds more than it counts, with the operands that do not count named apart;
+    unchanged when the instruction's table does not say which they are."""
+    found = OPERAND_LIST.search(row)
+    if not found:
+        return row
+    names = found[3].split(', ')
+    over = sum(int(name.rstrip(']').partition('[')[2] or 1) for name in names) - int(found[2])
+    if over <= 0:
+        return row
+    try:
+        from tvm_tirx.backend.cuda.ptx.table import TABLE
+        by_modifiers = {slot.name for slot in TABLE[found[1]].operands if callable(getattr(slot, 'lanes', None))}
+    except Exception:
+        return row
+    left_out = [name for name in names if name in by_modifiers]
+    if len(left_out) != over:
+        return row
+    listed = ', '.join(name for name in names if name not in left_out)
+    text = found[0].replace(found[3], listed) + OPERANDS_LEFT_OUT.format(them='it' if over == 1 else 'them', names=', '.join(left_out))
+    return row[:found.start()] + text + row[found.end():]
 
 
 def rejection_rank(reason):
@@ -1461,9 +1507,7 @@ def closest_rejections(message):
         return message
     rows = tail.split('\n')
     count = next((i for i, row in enumerate(rows) if not row.startswith('  ')), len(rows))
-    listed, rest = rows[:count], rows[count:]
-    if len(listed) < 2:
-        return message
+    listed, rest = list(map(counted_operands, rows[:count])), rows[count:]
     ranked = sorted(listed, key=lambda row: rejection_rank(row))
     shown, hidden = ranked[:REJECTIONS_SHOWN], ranked[REJECTIONS_SHOWN:]
     if hidden:
@@ -2365,13 +2409,14 @@ def check_registry_task(path, mode, spec):
             report = at_buffer_end(mode, func, spec, normalized, inputs, report, any(reached))
             report['analysis_normalization'] = normalization
             note_tensor_maps(report, func, path, source)
+            note_groups(report, func)
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
                       'analysis_normalization': normalization}
         else:
             stage = 'compile_error'
-            report = dump_report(func)
+            report = dump_report(func, path)
             COMPILED.add(source)
         result = {**identity, 'report': report}
         result = {**diagnostic(result), **result}
@@ -2403,14 +2448,17 @@ COMPILED = set()  # the sources that this command has compiled
 
 def with_compiler_answer(result, func, source, spec, path):
     """The result of a check that met something its simulator does not support, with `compiles`: True, or what the compiler said
-    when it refused the kernel (compile_error's text). Only the model's own check; status and failure kind stay."""
+    when it refused the kernel (compile_error's text). Only the model's own check; status and failure kind stay, and so does the
+    whole result where the compiler gave no answer: a missing compiler file or memory is no error of the kernel."""
     if WARNINGS is None or result.get('failure_kind') != 'checker_unsupported' or misaligned_tensor(result) or (
             'error' not in result and not met_unsupported(result['report'])):
         return result
     if source not in COMPILED:
         try:
-            compile_kernel(func)
+            compile_apart(func, path)
         except TVMCompileError as exc:
+            if ENVIRONMENT_ERRORS.search(str(exc)):
+                return result
             return {**result, 'compiles': explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path)}
         except Exception:  # not the compiler's answer
             return result
@@ -2541,6 +2589,46 @@ def compile_kernel(func):
         raise error from exc
 
 
+def compile_apart(func, path, read=lambda executable: None):
+    """read(compile_kernel(func)), which JSON holds, for the model's own check: compiled in a process of its own
+    (endless_iteration.in_own_process), so that a compiler that ends its process is a TVMCompileError with the reason, and
+    what the check has found is kept. The CPU gate has processes of its own (cpu_gate.preflight)."""
+    if WARNINGS is None:
+        return read(compile_kernel(func))
+    try:
+        return endless_iteration.in_own_process(lambda: read(compile_kernel(func)), func, path)
+    except endless_iteration.CompilerCrashed as crash:
+        error = TVMCompileError(str(crash))
+    except endless_iteration.ChildFailed as failed:
+        own = {kind.__name__: kind for kind in (TVMCompileError, ModuleRefused)}
+        error = (own.get(failed.name) or getattr(builtins, failed.name, RuntimeError))(failed.text)
+        error.__cause__ = failed
+    error.func = func  # for scope_cause
+    raise error
+
+
+# A compile failure that names the build environment, not the kernel: CUDA headers, the CUDA
+# toolkit, a missing tool or package, or NVRTC itself failing without a source diagnostic. The GPU
+# evaluation's own prepare step may well succeed, so such a failure is never the kernel's error.
+ENVIRONMENT_ERRORS = re.compile(
+    r'Cannot find CUDA (?:headers|path)|cuda-bindings. package is not available'
+    r'|Failed to (?:create NVRTC program|get (?:CUBIN|PTX)(?: size)?)'
+    r'|NVRTC compilation failed(?: \(couldn.t get log\))?: (?:\S*NVRTC_ERROR|-?\d)'
+    r'|NVRTC_ERROR_(?:OUT_OF_MEMORY|PROGRAM_CREATION_FAILURE|BUILTIN_OPERATION_FAILURE|INTERNAL_ERROR)'
+    r'|cannot open source file|catastrophic error|nvcc: (?:not found|command not found)'
+    r'|No such file or directory|Permission denied|out of memory|Cannot allocate memory'
+    r'|empty result is generated'
+    # A failed allocation, only as a line of its own: a real compile error may quote these words.
+    r'|(?m:^(?:InternalError: )?std::bad_alloc$|^memory allocation of \d+ bytes failed$)',
+    re.IGNORECASE)
+
+
+def crash_cause(path):
+    """Why the compiler ends its process on this kernel (endless_iteration.select_cause), else None: for the CPU gate."""
+    spec = registry_task()
+    return endless_iteration.select_cause(load_kernel(path, entry=spec['entry'], parameters=tuple(spec['parameters'])), path)
+
+
 def compile_check(path):
     """The kernel loaded and compiled as the GPU evaluation's prepare step does (load_kernel, then
     tvm.compile for sm_100a), and nothing else: no PTX/CUDA dump, no checker."""
@@ -2558,15 +2646,18 @@ def compile_check(path):
     return {**identity, 'status': 'passed', 'stage': 'compile', 'failure_kind': None}
 
 
-def dump_report(func):
+def dump_report(func, path):
     from tirx_harness.dump_kernel import dump_module
-    executable = compile_kernel(func)
-    dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+
+    def read(executable):
+        dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+        return {'ok': dump.ok, 'errors': list(dump.errors), 'cuda': str(dump.cuda), 'ptx': str(dump.ptx)}
+    dump = compile_apart(func, path, read)
     files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
-    write_dump({name: str(getattr(dump, suffix)) for suffix, name in zip(('cuda', 'ptx'), dump_files())})
-    errors = [endless_iteration.compiler_errors(text, STRING_KEPT) or text for text in dump.errors]
-    return {'ok': dump.ok, 'errors': errors, **({'compiler_output': dump.errors} if errors != dump.errors else {}), **files,
-            'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
+    write_dump({name: dump[suffix] for suffix, name in zip(('cuda', 'ptx'), dump_files())})
+    errors = [endless_iteration.compiler_errors(text, STRING_KEPT) or text for text in dump['errors']]
+    return {'ok': dump['ok'], 'errors': errors, **({'compiler_output': dump['errors']} if errors != dump['errors'] else {}), **files,
+            'has_tcgen05_mma': 'tcgen05.mma' in dump['ptx']}
 
 
 # NumSim's error of a deadlock lists every blocked warp and wait, so its last 4,000 characters begin inside one of them:
@@ -2834,6 +2925,7 @@ def check(path, mode, entry=None):
 # the other identity/status fields are never altered.
 LIST_KEPT = 50
 STRING_KEPT = 4096
+PROTECTED_KEPT = 1280  # above the longest text of check_record._order with its additions
 KEYS_KEPT = 200
 FALLBACK_FINDINGS = 5
 # proven_findings_total (diagnostic) is the CPU gate's count of a failed check's proven findings, which the
@@ -2860,7 +2952,7 @@ def _bound(value, keep=STRING_KEPT, items=LIST_KEPT, depth=0):
         # Short status fields are copied verbatim (a verdict is never altered); anything else is bounded.
         out = {k: value[k] for k in PROTECTED if k in value and (
             value[k] is None or isinstance(value[k], (bool, int, float))
-            or (isinstance(value[k], str) and len(value[k]) <= 1024))}
+            or (isinstance(value[k], str) and len(value[k]) <= PROTECTED_KEPT))}
         for index, (key, item) in enumerate(value.items()):
             if index >= KEYS_KEPT:
                 out['keys_total'] = len(value)
@@ -3064,6 +3156,27 @@ def stop_text_growth(result):
     if result.get('failure_kind') == 'checker_findings' and isinstance(result.get('next_step'), str):
         grown += max(0, _size(result['next_step']) - _size(NEXT_STEPS['checker_findings']))
     return grown
+
+
+# A check of one CTA per class (checker_compat.representative_check) counts what it ran and what the kernel launches. A causal
+# prefill episode read "checked_ctas":2,"launched_ctas":64 as a limit of the simulator; 64 was its own launch grid, a quarter of
+# the CTAs that the task needs. The gate and the tools that read reports keep the two numbers.
+GRID = "{launched} CTAs in the kernel's own launch grid; {checked} of them {were} simulated, and every other one is equivalent to one of these"
+
+
+def with_grid(result):
+    """The result with `ctas`, in words, for the two counts, in its report and in each probe step's."""
+    report = result.get('report') if isinstance(result, dict) else None
+    if not isinstance(report, dict):
+        return result
+    if isinstance(report.get('steps'), dict):
+        report = {**report, 'steps': {name: with_grid(step) for name, step in report['steps'].items()}}
+    counts = report.get('analysis_normalization')
+    if isinstance(counts, dict) and {'checked_ctas', 'launched_ctas'} <= set(counts):
+        said = GRID.format(launched=counts['launched_ctas'], checked=counts['checked_ctas'], were='was' if counts['checked_ctas'] == 1 else 'were')
+        report = {**report, 'analysis_normalization': {
+            **{k: v for k, v in counts.items() if k not in ('checked_ctas', 'launched_ctas')}, 'ctas': said}}
+    return {**result, 'report': report}
 
 
 PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'inputs',
@@ -3633,6 +3746,7 @@ def emit(result, mode, workspace, label, stdout=None, checked=None):
     """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape). checked:
     the file and when its check started, which the report files say after the reason (mark_outdated). Returns the reason."""
     note = {'repeated': result.pop('repeated')} if 'repeated' in result else {}  # Steps.note
+    result = with_grid(result)
     whole = one_shape(result)
     said = {'checked': {'file': str(Path(checked[0]).resolve()), 'sha256': result['source_sha256'],
                         'at': checked[1]}} if checked and result['source_sha256'] else {}

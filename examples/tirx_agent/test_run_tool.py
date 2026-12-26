@@ -2232,7 +2232,7 @@ class RawInputTest(unittest.TestCase):
     def test_shape_and_other_types_are_refused_with_the_reason(self):
         np, bf16, refused = self.np, self.ml.bfloat16, self.kernel.RunError
         X = self.loaded(X=np.ones((4, 8), dtype=bf16))['X']
-        with self.assertRaisesRegex(refused, r'has shape \(8, 4\); the value given has shape \(4, 8\)'):
+        with self.assertRaisesRegex(refused, r'declared bfloat16\[8, 4\]; the value given has shape \(4, 8\)'):
             self.kernel.to_storage('X', (8, 4), 'bfloat16', X, False)
         with self.assertRaisesRegex(refused, r'declared float32; the array given has dtype \|V2'):
             self.kernel.to_storage('X', (4, 8), 'float32', X, False)
