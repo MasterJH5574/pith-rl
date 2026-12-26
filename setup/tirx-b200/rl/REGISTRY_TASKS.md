@@ -542,7 +542,7 @@ December 24): the 2048 largest of up to 65536 FP32 scores in each of 64 rows, as
 - The scores steer the kernel, so synccheck and racecheck need the run on the public case's data (`training_hold`).
 
 Paged decode over an FP8 KV cache (`paged_gqa_decode_fp8kv`, `paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1`,
-December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does not apply; step 5 remains.
+December 24, active December 26): `paged_gqa_decode` with K and V in E4M3.
 - One FP32 scale for the keys and one for the values, which multiply, as FlashInfer's paged decode takes them (`k_scale`,
   `v_scale`). FlashInfer also has scales per head as an option; the task does not use them.
 - Shapes, page table, lengths, cases and tolerance are `paged_gqa_decode`'s, whose oracle module it imports: a change of
@@ -555,7 +555,7 @@ December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does n
 - The Torch baseline decodes the pages with `torch.float8_e4m3fn` inside the timed part, as a kernel has to.
 - The control splits the sequences: clusters of four CTAs, 128 CTAs in all, each cluster for one KV head of a long and a
   short sequence, paired by rank on the GPU, and a merge of the partial softmax results over the cluster. In the timed
-  case every CTA has 15 or 16 pages. Until December 26 one CTA had a whole sequence: 132.5 us on B200, for 3604
+  case every CTA has 15 or 16 pages. It takes 30.8 us. Until December 26 one CTA had a whole sequence: 132.5 us on B200, for 3604
   positions in the longest one. FlashInfer 0.6.18 takes 64.0 us, with the lengths, the split and the scales
   prepared on the host. Reading all 31744 positions of the timed case at 8 TB/s takes 8 us.
 
@@ -584,7 +584,7 @@ until synccheck and racecheck run on its lists and its first 20 rollouts are in.
   64). The kernel library's three block-sparse kernels follow the same shapes: the closest (vsa, blk64) has this layout
   and 64-token key blocks, but 64-row query blocks and one length for all lists. None has 128 rows by 64 tokens with
   offsets, a partial last block and empty lists; a port has to change these.
-- Calibration: PENDING. One request each gave 61.2 us and, for the second shape, 75.0 us. The matrix products of the
+- The control takes 61.0 us and, for the second shape, 75.0 us. The matrix products of the
   timed lists are 25.0 GFLOP, 11 us at the 2243 TFLOP/s of `tcgen05` in BF16; reading Q, K and V and writing O takes
   about 29 us.
 - The PyTorch form is FlexAttention with the lists as its block mask, compiled as a whole: three kernels and no wait for
@@ -714,9 +714,9 @@ The GEMM entries must stay identical.
 
 Times of the new tasks (December 26, nine judge requests of each shape, all correct; a wrong kernel of each shape was refused). The
 control is the reference of every one: causal_conv_silu n2048_t4096_c5376_w4 61.07 us, block_sparse_attention 61.04 us and
-t16380_h4_d128 75.02 us, video_qkv_projection 51.98 us, gemm_bf16_nvfp4 35.10 us and m128_n17920_k5120 51.58 us, gemm_bf16_fp8 35.23 us.
+t16380_h4_d128 75.02 us, video_qkv_projection 51.98 us, gemm_bf16_nvfp4 35.10 us and m128_n17920_k5120 51.58 us, gemm_bf16_fp8 35.23 us,
+paged_gqa_decode_fp8kv 30.82 us (30.67 to 31.06).
 The best correct PyTorch forms of the two compressed-weight GEMMs take 60.8 us (NVFP4) and 72.6 us (FP8), of which kernels run for
 34 us and 26 us. The requests ran on a tree whose oracles, workers, controls and timer have this tree's bytes, but with gate11's other
 judge files (task_worker.py, measure_launcher.py, staged_measure.py, public_case.py and the contract files), so record_calibration.py
-accepted them there and refuses them here; the entries were carried over. paged_gqa_decode_fp8kv stays `cpu_only`: the control takes
-132.5 us, FlashInfer 63.95 us after a plan on the host that the task asks of the kernel, and the reference is not decided.
+accepted them there and refuses them here; the entries were carried over.

@@ -301,6 +301,12 @@
    "timing_sha256": "bd72a1519f6f633d",
    "control_sha256": "1d292291d286d49b",
    "library_forms": {}
+  },
+  "paged_gqa_decode_fp8kv": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "2d1e197734eb32f8",
+   "library_forms": {}
   }
  }
 }

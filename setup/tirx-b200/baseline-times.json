@@ -491,6 +491,17 @@
    "calibration_ms": 32.463,
    "calibration_requests": 3
   },
+  "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1": {
+   "baseline_ms": 6.0671,
+   "baseline_from": "all requests",
+   "requests": 9,
+   "p10_ms": 5.2232,
+   "p90_ms": 9.414,
+   "min_ms": 5.2232,
+   "max_ms": 9.414,
+   "calibration_ms": 6.0671,
+   "calibration_requests": 9
+  },
   "rope_kv_append_bf16_b200_32_8192_8_128_p64_v1": {
    "baseline_ms": 0.48651,
    "baseline_from": "all requests",

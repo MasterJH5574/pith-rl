@@ -626,7 +626,7 @@ class PagedGqaDecodeB64Tests(PagedGqaDecodeTests):
 class PagedGqaDecodeFp8KvTests(PagedGqaDecodeTests):
     """paged_gqa_decode's kernels on a cache they decode first, and the mistakes the decoding adds."""
     TASK = 'paged_gqa_decode_fp8kv'
-    ACTIVE = False
+    ACTIVE = True
     ACCEPTED = {**PagedGqaDecodeTests.ACCEPTED, 'values_scaled_in_bf16': {'bf16_scaled': 'V'}}
     REJECTED = {**PagedGqaDecodeTests.REJECTED,
                 'scales_ignored': ({'k_scale': 'one', 'v_scale': 'one'}, ['random', 'far_apart_scales']),
