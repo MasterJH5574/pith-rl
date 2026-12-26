@@ -41,6 +41,32 @@ GATE_DURATIONS = {'slurm_step_wait': ('sandbox_enter_start', 'worker_started'),
                   'total': ('call_start', 'exit_done')}
 
 
+# cpu_gate.mark_place's: the check that ran and what it was doing (harness_check.STEPS_SAID, simulated_places). The kernel's
+# Python can write such a line too, so it is taken only in this form, which holds nothing but the gate's words and numbers.
+_LINES = r'\d+(?:(?:, \d+)* and \d+)?'
+_ITERATIONS = r'\d+(?: to \d+)?(?:(?:, \d+(?: to \d+)?)* and \d+(?: to \d+)?)?'
+_LOOPS = rf'(?:innermost )?loops? at lines? {_LINES}(?:, iterations? {_ITERATIONS} counting from 0)?'
+_PLACE = rf'line \d+(?: \((?:called at line \d+(?:; {_LOOPS})?|{_LOOPS})\))?'
+GATE_PLACE_LINE = re.compile(
+    r'tirx-gate-place (racecheck|synccheck|dump) (was loading the kernel, which traces it|had loaded the kernel and was preparing '
+    r'the check|was compiling the kernel to CUDA and PTX|was generating and compiling the program that simulates the kernel|was '
+    r'simulating the kernel|had simulated the kernel and was working on the result)'
+    rf'(; (?:among )?the last recorded positions? (?:is|are) {_PLACE}(?:(?:, {_PLACE})? and {_PLACE})?)?', re.ASCII)
+PLACE_CHARS = 700
+
+
+def split_gate_place(stderr):
+    """(stderr without the gate's marks of a place, {check: what it was doing} of the last one)."""
+    rest, found = [], {}
+    for line in stderr.splitlines(keepends=True):
+        match = GATE_PLACE_LINE.fullmatch(line.rstrip('\n')) if len(line) <= PLACE_CHARS else None
+        if match:
+            found = {match[1]: match[2] + (match[3] or '')}
+        else:
+            rest.append(line)
+    return ''.join(rest), found
+
+
 def split_gate_timing(stderr):
     """Remove the gate command's own timing marks, so reports see the checker's stderr unchanged.
 
@@ -195,7 +221,7 @@ def _require_prebuilt(env, runtime):
 
 def _stopped_checks(result, repeat=False):
     """{'cpu_checks_stopped': {'unfinished': [...], 'not_started': [...]}} of a gate run that reached no verdict: the
-    check that its last mark names, or, where the gate ended by itself, those that ran out of memory; {} when unknown.
+    check that its last mark names, with what it was doing (`place`) if the gate said it, or, where the gate ended by itself, those that ran out of memory; {} when unknown.
     repeat: the repeat of a run that crashed, which may have started a check that this one did not reach."""
     names = [name for name in CHECK_MARKS.values() if name]
     if result.returncode == 0:
@@ -209,7 +235,9 @@ def _stopped_checks(result, repeat=False):
     begun = [CHECK_MARKS[mark] for mark in getattr(result, 'check_marks', None) or ()]
     if not begun or begun[-1] is None:
         return {}
-    return {'cpu_checks_stopped': {'unfinished': begun[-1:], 'not_started': [] if repeat else names[names.index(begun[-1]) + 1:]}}
+    place = (getattr(result, 'check_place', None) or {}).get(begun[-1])
+    return {'cpu_checks_stopped': {'unfinished': begun[-1:], 'not_started': [] if repeat else names[names.index(begun[-1]) + 1:],
+                                   **({'place': place} if place else {})}}
 
 
 def _checker_crash(result):
@@ -841,7 +869,8 @@ class CheckedEvaluator:
                             {key: checked.get(key) for key in ('stdout_bytes', 'stdout_limit',
                                                                 'stderr_bytes', 'stderr_limit')},
                             checked['stdout'], checked['stderr'])
-                    stderr, marks = split_gate_timing(checked['stderr'])
+                    stderr, place = split_gate_place(checked['stderr'])
+                    stderr, marks = split_gate_timing(stderr)
                     timing.update(marks)
                     code = 124 if checked['timed_out'] else checked['exit_code']
                     marks = getattr(env, 'timing', None)
@@ -852,6 +881,7 @@ class CheckedEvaluator:
                     result = subprocess.CompletedProcess([], 124 if killed else code,
                         checked['stdout'].decode(errors='replace'), stderr)
                     result.check_marks = [name for name in CHECK_MARKS if name in timing]
+                    result.check_place = place
                     if killed:
                         result.budget_kill = killed
                         timing['budget_kill'] = killed

@@ -20,6 +20,9 @@ import hashlib, os, signal
 from pathlib import Path
 def bound_result(item, budget): return item
 def compile_check(path): raise AssertionError('not reached')
+PLACE = None
+def keep_place(): pass
+def say_place_before(limit, say): return lambda: None
 def refuse_uncompilable(func, path, source): pass
 def failure(identity, stage, exc, message=None):
     return {**identity, 'status': 'failed', 'stage': stage, 'failure_kind': stage, 'error': message or str(exc)}
