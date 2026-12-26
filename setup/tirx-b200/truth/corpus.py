@@ -63,11 +63,10 @@ def one_bar(count):
 CORPUS = {
     'correct': dict(
         source=HEAD + one_bar(64) + WAIT, checks=CLEAN, kind=None, cause='The kernel is correct.'),
-    # The checker's own fault: its simulator does not build for a pool that allocates nothing.
     'correct_empty_pool': dict(
         source=HEAD + POOL + '''    txl.ptx.ld.global_.f32(v, X.ptr_to([t]))
     txl.ptx.st.global_.f32(Y.ptr_to([t]), v)
-''', checks=UNFINISHED, kind=None, cause='The kernel is correct.'),
+''', checks=CLEAN, kind=None, cause='The kernel is correct.'),
     'race_no_barrier': dict(
         source=HEAD + POOL + '''    buf = pool.alloc([64], "float32")
     txl.ptx.ld.global_.f32(v, X.ptr_to([t]))

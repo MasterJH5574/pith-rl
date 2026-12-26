@@ -885,6 +885,7 @@ class If:
             kernel.write_text(GOOD)
             tool.dump_report, tool.compile_kernel = (lambda func: {'ok': True}), None
             tool.settle = lambda *args: json.loads(json.dumps(incomplete))
+            tool.run_numsim = lambda *args: {'ok': True}
             tool.main(['probe', str(kernel)], workspace=Path(directory), stdout=out)
             shown = json.loads(out.getvalue())
             self.assertEqual((shown['next_step'], shown['report']['steps']['racecheck']['next_step']), (tool.COMPILES_STEP,) * 2)
@@ -947,6 +948,8 @@ class If:
         # One neutral sentence, true for every check that did not finish (an unsupported operation, an
         # engine failure, an unclassified finding, an oob the GPU tests settle).
         self.assertEqual(tool.INCOMPLETE, 'The CPU check did not reach a verdict on this kernel.')
+        stopped = {'tool': 'numsim', 'failure_kind': 'checker_execution', 'error': f'st at line 7: null\n{tool.INCOMPLETE}'}
+        self.assertEqual(tool.reason_of(stopped), f'st at line 7: null. {tool.INCOMPLETE}')
 
     def test_dynamic_parameter_shape_is_named_with_the_task_shape(self):
         self.shapes = [[Var()], [8650752]]

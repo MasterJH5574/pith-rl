@@ -2561,8 +2561,7 @@ def simulator_error(error, exc=None, kernel=None):
     engine recorded with the exception in the form of every error (check_record.stopped_at), and the start and the end of a long one."""
     recorded, found = getattr(exc, 'finding', None), deadlock_text(error)
     if recorded and not found:
-        form = check_record.stopped_at(recorded, kernel or checked_kernel(''))
-        error = error.replace(str(exc), form if form.endswith('.') else form + '.')  # a sentence of ours follows
+        error = error.replace(str(exc), check_record.stopped_at(recorded, kernel or checked_kernel('')))
     text = f'{found}\n{error}' if found else error
     if len(text) <= ERROR_KEPT:
         return text
@@ -3135,7 +3134,8 @@ def reason_of(result):
             return clip(f'{name}: {reason}', len(name) + 2 + len(reason) if whole else REASON_CHARS)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
-        reason = result['error'].strip()
+        # An error without a full stop ends before our sentence, which stands on a line of its own there.
+        reason = re.sub(rf'(?<=[\w)\]])\n(?={re.escape(INCOMPLETE)})', '. ', result['error'].strip())
         if result.get('failure_kind') in ('source_contract', 'trace_error', 'compile_error'):
             # A longer text with a rule, up to there; without one its first line, which a compiler's output may follow.
             said = ' '.join(reason.split())
