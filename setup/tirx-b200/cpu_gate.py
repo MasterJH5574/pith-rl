@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import traceback
-from harness_check import bound_result, check, compile_check
+from harness_check import ENVIRONMENT_ERRORS, bound_result, check, compile_check, crash_cause
 
 # Output is bounded by construction (harness_check.bound_result): the worker captures at most
 # 1,000,000 bytes of the gate's stdout and 16,000 of its stderr, and more is an infrastructure error.
@@ -141,22 +141,6 @@ def checks_and_diagnosis(path):
     return bounded(checks)
 
 
-# A compile failure that names the build environment, not the kernel: CUDA headers, the CUDA
-# toolkit, a missing tool or package, or NVRTC itself failing without a source diagnostic. The GPU
-# evaluation's own prepare step may well succeed, so such a failure is never the kernel's error.
-ENVIRONMENT_ERRORS = re.compile(
-    r'Cannot find CUDA (?:headers|path)|cuda-bindings. package is not available'
-    r'|Failed to (?:create NVRTC program|get (?:CUBIN|PTX)(?: size)?)'
-    r'|NVRTC compilation failed(?: \(couldn.t get log\))?: (?:\S*NVRTC_ERROR|-?\d)'
-    r'|NVRTC_ERROR_(?:OUT_OF_MEMORY|PROGRAM_CREATION_FAILURE|BUILTIN_OPERATION_FAILURE|INTERNAL_ERROR)'
-    r'|cannot open source file|catastrophic error|nvcc: (?:not found|command not found)'
-    r'|No such file or directory|Permission denied|out of memory|Cannot allocate memory'
-    r'|empty result is generated'
-    # A failed allocation, only as a line of its own: a real compile error may quote these words.
-    r'|(?m:^(?:InternalError: )?std::bad_alloc$|^memory allocation of \d+ bytes failed$)',
-    re.IGNORECASE)
-
-
 def compiler_diagnosis(compiled):
     """Only a verified compiler diagnosis is promoted: the kernel failing to build for the GPU
     (harness_check.TVMCompileError: tvm.compile, or NVRTC on the CUDA source tvm.compile left
@@ -171,6 +155,15 @@ def compiler_diagnosis(compiled):
         compiled.get('compiler') == 'tvm'
         or bool(re.fullmatch(r'Unknown threadscope [\w.]+', error)
                 and 'thread_storage_scope.h' in compiled.get('traceback', ''))))
+
+
+def known_cause(path):
+    """What in the kernel makes the compiler crash, on a line of its own, where harness_check knows it; '' otherwise."""
+    try:
+        cause, _ = in_child(crash_cause, path)
+    except Exception:
+        cause = None
+    return f'\n{cause}' if cause else ''
 
 
 def preflight(path):
@@ -190,7 +183,7 @@ def preflight(path):
     elif compile_signum in CRASH_SIGNALS:
         said = {'error': f'Loading and compiling the kernel for sm_100a as the GPU evaluation does (tvm.compile) '
                          f'crashed (signal {compile_signum}), as the CPU checks did (signal {signum}): no kernel '
-                         'binary can be built from these bytes.'}
+                         'binary can be built from these bytes.' + known_cause(path)}
     else:
         raise ChildKilled(signum)
     sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()

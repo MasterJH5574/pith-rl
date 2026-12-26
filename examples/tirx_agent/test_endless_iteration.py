@@ -8,7 +8,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 from . import enroot_worker, gpu_run, run_tool, test_harness_messages as harness_messages
 
@@ -230,6 +232,60 @@ class CompilerErrorTests(unittest.TestCase):
             self.assertGreater(len(said), 2990)
             self.assertTrue(said.startswith('NVRTC compilation failed:\n' + first), said[:80])
             self.assertTrue(said.endswith(' characters left out] ...\n' + text.splitlines()[-1]), said[-120:])
+
+
+class CompilerCrashTests(unittest.TestCase):
+    """run_kernel.py's compile of a kernel on which the compiler ends its process instead of raising an error."""
+
+    def compile(self, compiled):
+        """(exit code, what is printed) of the compile stage; compiled: the body of tvm.compile."""
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = Path(directory), Path(directory) / 'out'
+            (root / 'tvm_tirx').mkdir()
+            (root / 'tvm_tirx/__init__.py').write_text(
+                'import os, types\ntarget = types.SimpleNamespace(Target=dict)\nIRModule = dict\n'
+                'class Built:\n    def export_library(self, path): open(path, "w").write("so")\n'
+                f'def compile(module, target):\n    {compiled}\n')
+            (root / 'tvm_tirx/tirx.py').write_text('')
+            code = ('import resource, sys, types; resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); '
+                    f'sys.path[:0] = [{str(BASE)!r}, {directory!r}]\n'
+                    'import run_kernel as r\nr.noted_load = lambda path, entry: ("k", None)\nr.parameters = lambda func: []\n'
+                    f'sys.exit(r.compile_stage(types.SimpleNamespace(task_case=False, file="k.py", entry=None, out={str(out)!r}), sys.stdout))')
+            done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=60)
+            return done, sorted(path.name for path in out.glob('*'))
+
+    def test_the_command_says_what_ended_the_compiler(self):
+        done, files = self.compile('os.write(2, b"terminate called\\n"); os.abort()')
+        self.assertEqual((done.returncode, done.stdout, files), (3, 'run_kernel: k did not compile: The compiler ended with SIGABRT '
+                         'instead of a message. It printed: terminate called\n', []), done.stderr)
+        done, files = self.compile('raise ValueError("no code for it")')
+        self.assertEqual((done.returncode, done.stdout, files),
+                         (3, 'run_kernel: k did not compile: ValueError: no code for it\n', []), done.stderr)
+        done, files = self.compile('return Built()')
+        self.assertEqual((done.returncode, done.stdout, files), (0, 'compiled k\n', ['kernel.json', 'kernel.so']), done.stderr)
+
+    def test_a_select_on_an_integer_is_named_with_its_line(self):
+        tools = harness_messages.load(BASE / 'endless_iteration.py', 'tools_under_test')
+
+        def make(kind, handle, line=None, **fields):
+            node = type(kind, (), {'__chandle__': lambda self: handle})()
+            node.loc = types.SimpleNamespace(source_name=types.SimpleNamespace(name=path), start_line=line) if line else None
+            node.__dict__.update(fields)
+            return node
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'k.py')
+            Path(path).write_text('a = 1\nr = txl.if_then_else(s, a, b)  # pick\nc = 2\n')
+            for ty, op in (('int32', 'prim.if_then_else'), ('bool', 'prim.if_then_else'), ('int32', 'prim.exp')):
+                select = make('Call', 1, op=types.SimpleNamespace(name=op), args=[types.SimpleNamespace(ty=ty)])
+                other, statement = make('Bind', 2, line=3), make('Bind', 3, line=2)
+                below = {id(other): [other], id(statement): [select, statement]}
+                body = object()
+                below[id(body)] = [select, other, statement]
+                with self.subTest(ty=ty, op=op), mock.patch.object(tools, 'nodes_below', lambda root: iter(below[id(root)])):
+                    said = tools.select_cause(types.SimpleNamespace(body=body), path)
+                    self.assertEqual(said, 'A select in the kernel has a condition of type int32; line 2 uses its value: '
+                                     '`r = txl.if_then_else(s, a, b)`. The compiler takes only a bool condition.'
+                                     if (ty, op) == ('int32', 'prim.if_then_else') else None)
 
 
 if __name__ == '__main__':

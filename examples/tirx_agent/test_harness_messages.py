@@ -365,7 +365,7 @@ class MessageTests(HarnessTool):
         """(exit code, printed result, saved report) of the model's command."""
         with tempfile.TemporaryDirectory() as directory, self.tool(task) as tool:
             workspace, out = Path(directory), io.StringIO()
-            tool.dump_report = lambda func: {'ok': True}
+            tool.dump_report = lambda func, path: {'ok': True}
             tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('x', [8], 'float32')])
             (workspace / 'kernel.py').write_text(source)
             code = tool.main([argv[0], str(workspace / 'kernel.py'), *argv[1:]], workspace, out)
@@ -390,7 +390,7 @@ class MessageTests(HarnessTool):
     def test_a_report_says_what_it_checked_and_a_later_check_marks_it_outdated(self):
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
             workspace, out = Path(directory), io.StringIO()
-            tool.dump_report = lambda func: {'ok': True}
+            tool.dump_report = lambda func, path: {'ok': True}
             tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('X', [8], 'float32')])
             kernel, other = workspace / 'kernel.py', workspace / 'mini.py'
 
@@ -479,7 +479,7 @@ class MessageTests(HarnessTool):
         said, output = error + count, f'{warnings}{error}{warnings}{count}\n'
         nvcc = '#include <cuda/barrier>\n' * 300 + '\nCompilation error:\n' + output
 
-        def refuse(func):
+        def refuse(func, path):
             raise tool.TVMCompileError(nvcc)
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
             workspace, whole = Path(directory), nvcc[:4000]
@@ -487,7 +487,7 @@ class MessageTests(HarnessTool):
             self.assertNotIn('error: ', whole)
             for mode in ('dump', 'probe'):
                 for dump, error in ((refuse, 'Compilation error:\n' + said), (
-                        lambda func: {'ok': False, 'errors': [said], 'compiler_output': [output]}, None)):
+                        lambda func, path: {'ok': False, 'errors': [said], 'compiler_output': [output]}, None)):
                     tool.dump_report, out = dump, io.StringIO()
                     self.assertEqual(tool.main([mode, str(workspace / 'kernel.py')], workspace, out), 1)
                     printed, saved = json.loads(out.getvalue()), json.loads((workspace / f'{mode}-report.json').read_text())
@@ -517,7 +517,7 @@ class MessageTests(HarnessTool):
             tool.compile_kernel = lambda func: None
             for errors, shown in (([text, 'other'], [said, 'other']), (['other'], ['other']), ([], [])):
                 module.dump_module = lambda *args, **kwargs: types.SimpleNamespace(ok=False, errors=errors, cuda='c', ptx=None)
-                report = tool.dump_report(None)
+                report = tool.dump_report(None, None)
                 self.assertEqual((report['errors'], report.get('compiler_output')), (shown, errors if errors != shown else None))
 
     def test_a_failed_dump_leaves_no_files_of_an_earlier_source(self):
@@ -525,12 +525,12 @@ class MessageTests(HarnessTool):
             workspace, files = Path(directory), ('kernel.cuda', 'kernel.ptx')
             (workspace / 'kernel.py').write_text(GOOD)
 
-            def dump(func):
+            def dump(func, path):
                 for name in files:
                     (workspace / name).write_text('code')
                 return {'ok': True}
 
-            def refuse(func):
+            def refuse(func, path):
                 raise tool.TVMCompileError('no code')
 
             def run(mode):
@@ -552,14 +552,14 @@ class MessageTests(HarnessTool):
                 # A dump that wrote its files, which a dump beside it then removed, does not say that it wrote none.
                 tool.dump_report = dump
                 run('dump')
-                tool.dump_report = lambda func: (dump(func), tool.remove_dump(workspace))[0]
+                tool.dump_report = lambda func, path: (dump(func, path), tool.remove_dump(workspace))[0]
                 self.assertNotIn('dump_files', run(mode))
 
     def test_a_dump_is_named_after_the_file_it_checked(self):
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
             workspace = Path(directory)
 
-            def dump(func):
+            def dump(func, path):
                 for name in tool.dump_files():
                     (workspace / name).write_text(tool.KERNEL_FILE)
                 return {'ok': True}
@@ -908,7 +908,7 @@ class If:
         with self.tool() as tool, tempfile.TemporaryDirectory() as directory:  # a probe has compiled the kernel already
             kernel, out = Path(directory) / 'kernel.py', io.StringIO()
             kernel.write_text(GOOD)
-            tool.dump_report, tool.compile_kernel = (lambda func: {'ok': True}), None
+            tool.dump_report, tool.compile_kernel = (lambda func, path: {'ok': True}), None
             tool.settle = lambda *args: json.loads(json.dumps(incomplete))
             tool.run_numsim = lambda *args: {'ok': True}
             tool.main(['probe', str(kernel)], workspace=Path(directory), stdout=out)
@@ -927,7 +927,7 @@ class If:
 
                     def stopped(*args, **kwargs):
                         raise sys.modules['tirx_harness.numsim'].UnsupportedTIRxError(text)
-                    tool.compile_kernel = compile_kernel
+                    tool.compile_apart = lambda func, path: compile_kernel(func)
                     tool.settle = lambda *args: json.loads(json.dumps(incomplete))
                     tool.run_numsim = stopped
                     self.assertEqual(tool.main([mode, str(kernel)], workspace=Path(directory), stdout=out), 1)
@@ -944,9 +944,63 @@ class If:
                         self.assertIn('NumSim does not yet support', shown['reason'])
                         self.assertEqual(shown['next_step'], tool.COMPILES_STEP)
 
+    def test_a_compiler_that_ends_its_process_is_a_compile_error_with_what_it_printed(self):
+        sys.modules.setdefault('tirx_harness.dump_kernel', types.SimpleNamespace(dump_module=None))
+        self.addCleanup(sys.modules.pop, 'tirx_harness.dump_kernel', None)
+        cause = 'A select in the kernel has a condition of type int32.'
+        for known, said in ((None, 'The compiler ended with SIGABRT instead of a message. It printed: terminate called'),
+                            (cause, 'The compiler ended with SIGABRT instead of a message.\n' + cause)):
+            with self.subTest(known=known), self.tool() as tool, tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(tool.endless_iteration, 'select_cause', lambda func, path: known):
+                def compile_kernel(func):
+                    os.write(2, b'terminate called\n')
+                    os.abort()
+                kernel, out = Path(directory) / 'kernel.py', io.StringIO()
+                kernel.write_text(GOOD)
+                tool.compile_kernel = compile_kernel
+                self.assertEqual(tool.main(['dump', str(kernel)], workspace=Path(directory), stdout=out), 1)
+                shown = json.loads(out.getvalue())
+                self.assertEqual((shown['status'], shown['failure_kind']), ('failed', 'compile_error'), shown)
+                self.assertEqual(' '.join(shown['reason'].split()), ' '.join(said.split()))
+                # A check that met something the simulator does not take keeps its result, with this answer.
+                tool.WARNINGS, tool.COMPILED = [], set()
+                result = {'tool': 'racecheck', 'failure_kind': 'checker_unsupported', 'error': 'not supported'}
+                spec = {'entry': 'k', 'parameters': ()}
+                self.assertEqual(tool.with_compiler_answer(result, 'func', GOOD, spec, kernel), {**result, 'compiles': said})
+
+    def test_a_compile_that_fails_for_want_of_a_file_is_no_answer_about_the_kernel(self):
+        result = {'tool': 'racecheck', 'failure_kind': 'checker_unsupported', 'error': 'not supported'}
+        with self.tool() as tool:
+            for text in ('Cannot find CUDA headers in /usr/local/cuda. Searched in: [].', 'InternalError: std::bad_alloc'):
+                def compile_kernel(func):
+                    raise tool.TVMCompileError(text)
+                tool.WARNINGS, tool.compile_kernel = [], compile_kernel
+                self.assertEqual(tool.with_compiler_answer(result, None, GOOD, {'entry': 'k', 'parameters': ()}, 'kernel.py'), result)
+
+    def test_the_compiles_own_process_gives_back_values_and_errors(self):
+        with self.tool() as tool:
+            tool.WARNINGS, tool.compile_kernel = [], lambda func: func
+            self.assertEqual(tool.compile_apart('text', None, len), 4)
+            for error, kind in ((tool.TVMCompileError('no'), tool.TVMCompileError), (tool.ModuleRefused('no'), tool.ModuleRefused),
+                                (FileNotFoundError('no'), FileNotFoundError), (MemoryError('no'), MemoryError),
+                                (tool.CheckerUnsupportedError('no'), RuntimeError)):
+                with self.subTest(kind=kind), self.assertRaises(kind) as raised:
+                    tool.compile_kernel = mock.Mock(side_effect=error)
+                    tool.compile_apart('f', None)
+                self.assertEqual((type(raised.exception), str(raised.exception), raised.exception.func), (kind, 'no', 'f'))
+
+    def test_a_limit_or_want_of_memory_ends_the_command_as_before(self):
+        import signal
+        code = ('import os, resource, sys; resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); sys.path.insert(0, sys.argv[1]); '
+                'import endless_iteration as e; e.in_own_process(lambda: ({}))')
+        for call, number in (('os.kill(os.getpid(), 9)', signal.SIGKILL), ('os.kill(os.getpid(), 24)', signal.SIGXCPU),
+                             ('(os.write(2, b"std::bad_alloc\\n"), os.abort())', signal.SIGABRT)):
+            done = subprocess.run([sys.executable, '-c', code.format(call), str(BASE)], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, 'bad_alloc' in done.stderr), (-number, number == signal.SIGABRT), done.stderr)
+
     def test_the_gate_does_not_ask_the_compiler_about_an_unsupported_kernel(self):
         with self.tool() as tool:
-            tool.compile_kernel = None  # a call would fail
+            tool.compile_apart = None  # a call would fail
             result = {'tool': 'numsim', 'failure_kind': 'checker_unsupported', 'error': 'not supported'}
             self.assertEqual(tool.with_compiler_answer(result, None, GOOD, {}, 'kernel.py'), result)
             tool.WARNINGS = []
@@ -1985,7 +2039,7 @@ class UncompilableCallTests(HarnessTool):
                     error = tool.TVMCompileError(compiled)
                     error.func = given
                     raise error
-            tool.compile_kernel = compile_kernel
+            tool.compile_apart = lambda func, path: compile_kernel(func)
             tool.WARNINGS = [] if own else None
             try:
                 tool.refuse_uncompilable(func, '/w/kernel.py', self.SOURCE)
@@ -2081,7 +2135,7 @@ class ModuleRulesTests(HarnessTool):
             contract = sys.modules['factory_contract']
             contract.module_violations = lambda executable: found
             tool.compile_device_source = compiled.append
-            tool.dump_report = lambda func: {'ok': bool(tool.compile_kernel(func))}
+            tool.dump_report = lambda func, path: {'ok': bool(tool.compile_kernel(func))}
             with mock.patch.dict(sys.modules, {'tvm_tirx': tvm, 'tvm_tirx.tirx': tirx}):
                 return call(tool, kernel, Path(directory)), compiled
 

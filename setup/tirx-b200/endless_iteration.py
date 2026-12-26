@@ -14,6 +14,9 @@ Also here, because run_kernel.py on the GPU machine has this file and not harnes
 kernel are, the other reason why a load does not end (checked_expression). It only says so; harness_check.py refuses.
 And what a compiler's output says about errors (compiler_errors), for these two and for task_worker.py, which gets this
 file with the judge's common files.
+
+And the process of its own that harness_check.py and run_kernel.py compile a kernel in (in_own_process): the compiler can
+end its process instead of raising an error, and the command then still says what happened.
 """
 import os
 import sys
@@ -257,6 +260,113 @@ def nodes_below(root, seconds=EXPRESSION_SECONDS):
                 fields[kind] = [field.name for info in infos for field in info.fields if field.name not in ('loc', 'ty')]
             children = [getattr(node, name, None) for name in fields[kind]]
         stack += [(child, False) for child in children if isinstance(child, Object)]
+
+
+class ChildFailed(Exception):
+    """An exception of build() in in_own_process: the name of its type, its text, and its traceback's."""
+
+    def __init__(self, name, text, trace):
+        super().__init__(f'{name}: {text}\n{trace}')
+        self.name, self.text = name, text
+
+
+class CompilerCrashed(Exception):
+    """The compiler ended its process by a signal: COMPILER_CRASHED, and why where that is known."""
+
+
+CRASHES = ('SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGFPE', 'SIGILL')
+COMPILER_CRASHED = 'The compiler ended with {signal} instead of a message.'
+CRASH_PRINTED = ' It printed: {text}'
+# A crash for want of memory says nothing about the kernel.
+NO_MEMORY = r'bad_alloc|memory allocation of \d+ bytes failed|out of memory|Cannot allocate memory'
+# TVM's walk over the constraints of a kernel negates the condition of a value select with an operation that takes only
+# booleans, and what that raises inside a noexcept function ends the process: std::terminate, without the text. A causal
+# prefill episode saw only "ended with SIGABRT" from dump and run_kernel and removed one block after the other.
+SELECT_CONDITION = 'A select in the kernel has a condition of type {type}{place}. The compiler takes only a bool condition.'
+SELECT_USED = '; line {line} uses its value: `{code}`'  # an expression has no line of its own
+SELECT_CALLED = ' (called from line {lines})'
+
+
+def select_cause(func, path):
+    """SELECT_CONDITION for a select of the kernel whose condition is not boolean, else None."""
+    target, found, kind = os.path.realpath(str(path)), None, None
+    for node in nodes_below(func.body):
+        name = str(getattr(getattr(node, 'op', None), 'name', ''))
+        if found is None and (type(node).__name__ == 'Select' or name == 'prim.if_then_else'):
+            condition = node.condition if type(node).__name__ == 'Select' else node.args[0]
+            if not str(condition.ty).startswith('bool'):
+                found, kind = _handle(node), str(condition.ty)
+        lines = location_lines(getattr(node, 'loc', None), target) if found is not None else []
+        if lines and any(_handle(child) == found for child in nodes_below(node)):
+            with open(target) as source:
+                code = source.read().splitlines()[lines[0] - 1].split('#')[0].strip()[:160]
+            place = SELECT_USED.format(line=lines[0], code=code)
+            called = ', '.join(str(line) for line in lines[1:])
+            return SELECT_CONDITION.format(type=kind, place=place + (SELECT_CALLED.format(lines=called) if called else ''))
+    return SELECT_CONDITION.format(type=kind, place='') if found is not None else None
+
+
+def in_own_process(build, func=None, path=None):
+    """build()'s value, which JSON holds, from a forked child whose stderr is passed on at its end. Raises ChildFailed for an
+    exception of build(), and CompilerCrashed for a signal that a crash of the compiler sends, with the cause in the kernel
+    func of the file path. Any other signal (a limit, memory) ends this process as well, as if it had run build()."""
+    import json
+    import re
+    import signal
+    import tempfile
+    parent = os.getpid()
+    with tempfile.TemporaryFile() as answer, tempfile.TemporaryFile() as errors:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        child = os.fork()
+        if child == 0:
+            code = 1
+            try:
+                import ctypes
+                ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+                os.dup2(errors.fileno(), 2)
+                if os.getppid() == parent:
+                    try:
+                        said = {'value': build()}
+                    except BaseException as error:
+                        import traceback
+                        said = {'failed': [type(error).__name__, str(error), traceback.format_exc()]}
+                    answer.write(json.dumps(said).encode())
+                    answer.flush()
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    code = 0
+            finally:
+                os._exit(code)
+        try:
+            _, status = os.waitpid(child, 0)
+        except BaseException:  # this process was told to stop
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
+            raise
+        errors.seek(0)
+        printed = errors.read()
+        os.write(2, printed[-65536:])
+        if os.WIFSIGNALED(status):
+            number, printed = os.WTERMSIG(status), printed.decode(errors='replace')
+            if signal.Signals(number).name not in CRASHES or re.search(NO_MEMORY, printed, re.IGNORECASE):
+                if number != signal.SIGKILL:
+                    signal.signal(number, signal.SIG_DFL)
+                os.kill(parent, number)
+            text = COMPILER_CRASHED.format(signal=signal.Signals(number).name)
+            try:
+                cause = select_cause(func, path) if func is not None else None
+            except Exception:
+                cause = None
+            if cause:
+                raise CompilerCrashed(f'{text}\n{cause}')
+            printed = ' '.join(printed.replace('\0', '').split())[-600:]
+            raise CompilerCrashed(text + (CRASH_PRINTED.format(text=printed) if printed else ''))
+        answer.seek(0)
+        said = json.loads(answer.read() or b'{"failed": ["RuntimeError", "the compile gave no result", ""]}')
+    if 'failed' in said:
+        raise ChildFailed(*said['failed'])
+    return said['value']
 
 
 def checking_frame(frame):

@@ -1098,14 +1098,27 @@ def compile_stage(options, stdout):
     entry, func = noted_load(options.file, options.entry)
     params = parameters(func)
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
-    try:
-        executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
-    except Exception as error:
-        print(f'run_kernel: {entry} did not compile: {type(error).__name__}: {compile_text(str(error))}', file=stdout)
+    out, tools = Path(options.out), shared()
+
+    def build():
+        try:
+            executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+        except Exception as error:
+            return f'{type(error).__name__}: {compile_text(str(error))}'
+        out.mkdir(parents=True, exist_ok=True)
+        executable.export_library(str(out / 'kernel.so'))
+        return None
+
+    if hasattr(tools, 'in_own_process'):  # the compiler can end its process instead of raising an error
+        try:
+            refused = tools.in_own_process(build, func, options.file)
+        except tools.CompilerCrashed as crash:
+            refused = str(crash)
+    else:
+        refused = build()
+    if refused is not None:
+        print(f'run_kernel: {entry} did not compile: {refused}', file=stdout)
         return COMPILE_FAILED
-    out = Path(options.out)
-    out.mkdir(parents=True, exist_ok=True)
-    executable.export_library(str(out / 'kernel.so'))
     (out / 'kernel.json').write_text(json.dumps({'entry': entry, 'parameters': params}))
     print(f'compiled {entry}', file=stdout)
     return 0

@@ -147,7 +147,7 @@ class DeviceCompileTests(unittest.TestCase):
         shutil.rmtree(self.temp, ignore_errors=True)
 
     def test_environment_errors_equal_the_gates(self):
-        self.assertEqual(self.worker.ENVIRONMENT_ERRORS.pattern, assigned_regex(BASE / 'cpu_gate.py', 'ENVIRONMENT_ERRORS'))
+        self.assertEqual(self.worker.ENVIRONMENT_ERRORS.pattern, assigned_regex(BASE / 'harness_check.py', 'ENVIRONMENT_ERRORS'))
 
     def test_nvcc_in_tvm_compile_is_reported_by_its_errors(self):
         # The nvfp4 kernel of 5514192.177, episode 3: nvcc's text has the generated source first; the report had its end.

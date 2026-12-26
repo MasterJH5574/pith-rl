@@ -69,6 +69,7 @@ if __name__ == '__main__':
 
 import argparse
 import ast
+import builtins
 import contextlib
 import hashlib
 import importlib.util
@@ -758,7 +759,7 @@ def refuse_uncompilable(func, path, source):
                                      name=str(node.op.name).removeprefix('tirx.ptx.'))
         elif any(str(getattr(getattr(node, 'op', None), 'name', '')) == 'prim.fma' for node in nodes):
             try:  # a compiler that has CUDA code for it lets the kernel through
-                compile_kernel(func)
+                compile_apart(func, path)
             except TVMCompileError as error:
                 refused = unresolved_cause(source, str(error), only='prim.fma')
     except Exception:
@@ -2415,7 +2416,7 @@ def check_registry_task(path, mode, spec):
                       'analysis_normalization': normalization}
         else:
             stage = 'compile_error'
-            report = dump_report(func)
+            report = dump_report(func, path)
             COMPILED.add(source)
         result = {**identity, 'report': report}
         result = {**diagnostic(result), **result}
@@ -2447,14 +2448,17 @@ COMPILED = set()  # the sources that this command has compiled
 
 def with_compiler_answer(result, func, source, spec, path):
     """The result of a check that met something its simulator does not support, with `compiles`: True, or what the compiler said
-    when it refused the kernel (compile_error's text). Only the model's own check; status and failure kind stay."""
+    when it refused the kernel (compile_error's text). Only the model's own check; status and failure kind stay, and so does the
+    whole result where the compiler gave no answer: a missing compiler file or memory is no error of the kernel."""
     if WARNINGS is None or result.get('failure_kind') != 'checker_unsupported' or misaligned_tensor(result) or (
             'error' not in result and not met_unsupported(result['report'])):
         return result
     if source not in COMPILED:
         try:
-            compile_kernel(func)
+            compile_apart(func, path)
         except TVMCompileError as exc:
+            if ENVIRONMENT_ERRORS.search(str(exc)):
+                return result
             return {**result, 'compiles': explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path)}
         except Exception:  # not the compiler's answer
             return result
@@ -2585,6 +2589,46 @@ def compile_kernel(func):
         raise error from exc
 
 
+def compile_apart(func, path, read=lambda executable: None):
+    """read(compile_kernel(func)), which JSON holds, for the model's own check: compiled in a process of its own
+    (endless_iteration.in_own_process), so that a compiler that ends its process is a TVMCompileError with the reason, and
+    what the check has found is kept. The CPU gate has processes of its own (cpu_gate.preflight)."""
+    if WARNINGS is None:
+        return read(compile_kernel(func))
+    try:
+        return endless_iteration.in_own_process(lambda: read(compile_kernel(func)), func, path)
+    except endless_iteration.CompilerCrashed as crash:
+        error = TVMCompileError(str(crash))
+    except endless_iteration.ChildFailed as failed:
+        own = {kind.__name__: kind for kind in (TVMCompileError, ModuleRefused)}
+        error = (own.get(failed.name) or getattr(builtins, failed.name, RuntimeError))(failed.text)
+        error.__cause__ = failed
+    error.func = func  # for scope_cause
+    raise error
+
+
+# A compile failure that names the build environment, not the kernel: CUDA headers, the CUDA
+# toolkit, a missing tool or package, or NVRTC itself failing without a source diagnostic. The GPU
+# evaluation's own prepare step may well succeed, so such a failure is never the kernel's error.
+ENVIRONMENT_ERRORS = re.compile(
+    r'Cannot find CUDA (?:headers|path)|cuda-bindings. package is not available'
+    r'|Failed to (?:create NVRTC program|get (?:CUBIN|PTX)(?: size)?)'
+    r'|NVRTC compilation failed(?: \(couldn.t get log\))?: (?:\S*NVRTC_ERROR|-?\d)'
+    r'|NVRTC_ERROR_(?:OUT_OF_MEMORY|PROGRAM_CREATION_FAILURE|BUILTIN_OPERATION_FAILURE|INTERNAL_ERROR)'
+    r'|cannot open source file|catastrophic error|nvcc: (?:not found|command not found)'
+    r'|No such file or directory|Permission denied|out of memory|Cannot allocate memory'
+    r'|empty result is generated'
+    # A failed allocation, only as a line of its own: a real compile error may quote these words.
+    r'|(?m:^(?:InternalError: )?std::bad_alloc$|^memory allocation of \d+ bytes failed$)',
+    re.IGNORECASE)
+
+
+def crash_cause(path):
+    """Why the compiler ends its process on this kernel (endless_iteration.select_cause), else None: for the CPU gate."""
+    spec = registry_task()
+    return endless_iteration.select_cause(load_kernel(path, entry=spec['entry'], parameters=tuple(spec['parameters'])), path)
+
+
 def compile_check(path):
     """The kernel loaded and compiled as the GPU evaluation's prepare step does (load_kernel, then
     tvm.compile for sm_100a), and nothing else: no PTX/CUDA dump, no checker."""
@@ -2602,15 +2646,18 @@ def compile_check(path):
     return {**identity, 'status': 'passed', 'stage': 'compile', 'failure_kind': None}
 
 
-def dump_report(func):
+def dump_report(func, path):
     from tirx_harness.dump_kernel import dump_module
-    executable = compile_kernel(func)
-    dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+
+    def read(executable):
+        dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+        return {'ok': dump.ok, 'errors': list(dump.errors), 'cuda': str(dump.cuda), 'ptx': str(dump.ptx)}
+    dump = compile_apart(func, path, read)
     files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
-    write_dump({name: str(getattr(dump, suffix)) for suffix, name in zip(('cuda', 'ptx'), dump_files())})
-    errors = [endless_iteration.compiler_errors(text, STRING_KEPT) or text for text in dump.errors]
-    return {'ok': dump.ok, 'errors': errors, **({'compiler_output': dump.errors} if errors != dump.errors else {}), **files,
-            'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
+    write_dump({name: dump[suffix] for suffix, name in zip(('cuda', 'ptx'), dump_files())})
+    errors = [endless_iteration.compiler_errors(text, STRING_KEPT) or text for text in dump['errors']]
+    return {'ok': dump['ok'], 'errors': errors, **({'compiler_output': dump['errors']} if errors != dump['errors'] else {}), **files,
+            'has_tcgen05_mma': 'tcgen05.mma' in dump['ptx']}
 
 
 # NumSim's error of a deadlock lists every blocked warp and wait, so its last 4,000 characters begin inside one of them:

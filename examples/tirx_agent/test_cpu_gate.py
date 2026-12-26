@@ -671,6 +671,15 @@ class CheckerCrashDiagnosisTests(unittest.TestCase):
         checks = json.loads(out)
         self.assertEqual({c['failure_kind'] for c in checks.values()}, {'compile_error'})
         self.assertIn('as the GPU evaluation does (tvm.compile) crashed', checks['synccheck']['error'])
+        self.assertTrue(checks['synccheck']['error'].endswith('from these bytes.'))
+
+    def test_a_known_cause_of_the_crash_follows_it(self):
+        gate = load_gate(flood)
+        gate.crash_cause = lambda path: 'line 3: why'
+        self.assertEqual(gate.known_cause('kernel.py'), '\nline 3: why')
+        for unknown in (lambda path: None, lambda path: os.abort(), lambda path: 1 / 0):
+            gate.crash_cause = unknown
+            self.assertEqual(gate.known_cause('kernel.py'), '')
 
     def test_a_crash_without_a_compiler_diagnosis_still_ends_the_gate(self):
         import signal
@@ -2043,7 +2052,7 @@ class GateCommandLineTests(unittest.TestCase):
             opt = root / 'opt'
             opt.mkdir()
             (opt / 'cpu_gate.py').write_bytes(GATE.read_bytes())
-            (opt / 'harness_check.py').write_text('bound_result = check = compile_check = None\n')
+            (opt / 'harness_check.py').write_text('ENVIRONMENT_ERRORS = bound_result = check = compile_check = crash_cause = None\n')
             kernel = root / 'kernel.py'
             kernel.write_text('the model kernel\n')
             for argv in (['--help'], []):
