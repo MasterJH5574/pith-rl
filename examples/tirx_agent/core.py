@@ -1313,6 +1313,35 @@ def kernel_entry(metadata):
         return None
 
 
+def _exports(tree, entry):
+    """Whether a parsed kernel source has an export of either form: a module-level def of `entry` or a
+    module-level assignment to it."""
+    import ast
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == entry:
+            return True
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
+            node, (ast.AnnAssign, ast.AugAssign)) else []
+        if any(isinstance(t, ast.Name) and t.id == entry for t in targets):
+            return True
+    return False
+
+
+def export_line(entry):
+    """The regular expression of a line that starts an export of `entry` (used with re.MULTILINE)."""
+    return rf'^(?:(?:async +)?def +{re.escape(entry)} *\(|{re.escape(entry)} *=(?!=))'
+
+
+def defines_kernel(source, entry):
+    """Whether a file is a version of the task's kernel: it has an export (_exports) or, when it does not
+    parse (a draft with a syntax error or a missing end), a line that starts one."""
+    import ast
+    try:
+        return _exports(ast.parse(source), entry)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return re.search(export_line(entry), source, re.MULTILINE) is not None
+
+
 def missing_export(source, entry):
     """NO_EXPORT for a kernel source that parses and has no module-level def of `entry` and no
     module-level assignment to it; None otherwise (including a source that does not parse)."""
@@ -1321,13 +1350,8 @@ def missing_export(source, entry):
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == entry:
-            return None
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
-            node, (ast.AnnAssign, ast.AugAssign)) else []
-        if any(isinstance(t, ast.Name) and t.id == entry for t in targets):
-            return None
+    if _exports(tree, entry):
+        return None
     lines = source.splitlines()
     last = max((i for i, text in enumerate(lines, 1) if text.strip()), default=0)
     inside = ''
@@ -1811,10 +1835,21 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.metadata['tirx_context_overflow'] = {'window': len(sample.tokens), 'error': str(error)[:500]}
         return await finalize('context_limit', sample.Status.TRUNCATED)
 
-    async def read_file(path, ranges, drop):
-        """Lines of a sandbox file as the controller reads them now (compaction reattach)."""
-        from .compaction import reattach_command, reattach_lines
-        return reattach_lines(await environment.run(reattach_command(path, ranges, drop=drop)))
+    class Workspace:
+        """The sandbox's Python files as the controller reads them now (compaction reattach "recent")."""
+        entry = kernel_entry(task_metadata)
+
+        async def files(self):
+            """[(path, episode seconds of its last change, named as in WORKSPACE_SCRIPT)]."""
+            from .compaction import workspace_command, workspace_reply
+            reply = workspace_reply(await environment.run(workspace_command(entry=self.entry)))
+            now = costs()['elapsed_seconds']
+            return [(path, now - age, named) for path, age, named in reply or []]
+
+        async def read(self, path):
+            """(line count, [(number, text)]) of a file, or None."""
+            from .compaction import workspace_command, workspace_reply
+            return workspace_reply(await environment.run(workspace_command(path)))
 
     async def workspace_kernel():
         """The workspace kernel.py as the controller reads it now, or None (compaction_state)."""
@@ -1855,7 +1890,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
                 [{'role':'system','content':instructions},{'role':'user','content':prompt}],
                 template_args,max_context,max_generated_tokens,force=first_correct_compaction,
-                state=workspace_kernel, turns_remaining=max_turns, read_file=read_file)
+                state=workspace_kernel, turns_remaining=max_turns, workspace=Workspace())
         except ContextOverflow as error:
             return await overflow(error)
 
@@ -2300,7 +2335,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     [{'role':'system','content':instructions},{'role':'user','content':prompt}],
                     template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered,
                     generated=len(ids) if 'action' in event else 0, tail_observation=full_observation,
-                    state=workspace_kernel, turns_remaining=max_turns - turn - 1, read_file=read_file,
+                    state=workspace_kernel, turns_remaining=max_turns - turn - 1, workspace=Workspace(),
                     cut=max_turn_tokens if event.get('turn_cut') else None)
             except ContextOverflow as error:
                 return await overflow(error)

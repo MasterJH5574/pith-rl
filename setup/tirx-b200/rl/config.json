@@ -50,7 +50,7 @@
   "tail_tokens": 24576,
   "last_exchange_tokens": 12288,
   "tail_exchanges": 16,
-  "reattach": "kernel",
+  "reattach": "recent",
   "reattach_tokens": 12288,
   "state_record": "v2",
   "compaction_reasoning": "empty",
