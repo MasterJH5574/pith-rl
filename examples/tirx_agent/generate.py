@@ -528,6 +528,16 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError('helpers_later must be true or false')
     one_gate_run = one_gate_run_setting(config)
     long_check_from_probe = long_check_setting(config)
+    # "gpu_before_cpu_retry" (default false; an experiment): a kernel whose first CPU gate run reaches its time limit
+    # takes the GPU tests before the longer second run, which a failure there makes unnecessary
+    # (checked_evaluator._gpu_before_retry). Requires launch_deadline, and evaluate_reuse: a failure there leaves no
+    # finished CPU check, so without the reuse the same bytes would take both runs again. A kernel is still correct only after its CPU
+    # checks finished clean.
+    gpu_before_retry = config.get('gpu_before_cpu_retry', False)
+    if not isinstance(gpu_before_retry, bool):
+        raise ValueError('gpu_before_cpu_retry must be true or false')
+    if gpu_before_retry and config.get('evaluate_reuse') is not True:
+        raise ValueError('gpu_before_cpu_retry requires evaluate_reuse')
     # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
     # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
     precompile_python = config.get('precompile_python', False)
@@ -622,7 +632,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                execution_runtime=execution_runtime, launch_deadline=launch_deadline, quick_exit=quick_exit,
                                parallel_check=parallel_check, one_gate_run=one_gate_run,
                                known_long=(lambda sha256: long_check((sample.metadata or {}).get('tirx_events'), sha256))
-                               if long_check_from_probe else None)
+                               if long_check_from_probe else None, gpu_before_retry=gpu_before_retry)
 
     tracker = SandboxTracker()
 

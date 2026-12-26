@@ -529,7 +529,9 @@ judge's prepare step.
 ## 3. CPU-gate time (CPU, optional)
 
 Nothing to measure for a new task: every CPU gate has 600 s (`task_registry.CPU_GATE_SECONDS`), and one
-that reaches it runs once more with 8 CPUs and a longer limit (`checked_evaluator.ESCALATION_*`). The
+that reaches it runs once more with 8 CPUs and a longer limit (`checked_evaluator.ESCALATION_*`). With the
+RL config's `"gpu_before_cpu_retry": true` (an experiment, off by default) the GPU tests come before that
+second run, which a kernel that fails them does not need. The
 budgets in the notes above (4 × a reference kernel's gate time) are history. To see how long a task's
 control takes:
 

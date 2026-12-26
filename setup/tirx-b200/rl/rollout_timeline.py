@@ -9,6 +9,7 @@ Per episode the wall time (manifest.json -> episode.json) is split into
   generation   request received -> response sent, per SGLang (queue + prefill + decode)
   tool         sandbox commands (end = command-NNN.sh mtime, start = previous event end)
   cpu_gate     evaluation start -> GPU judge call (CPU safety analysis in a fresh sandbox)
+               plus a longer second run that began after that call (retry_after)
   judge_lock   waiting for one of our shared kcoral slots: the client_timing slot_wait_start ->
                slot_acquired of every attempt (.service.json, or .busy.json for a 503). Older
                traces without client_timing fall back to GPU judge call -> request written.
@@ -67,6 +68,13 @@ def union_length(intervals):
     return total
 
 
+def retry_after(stem, called):
+    """The seconds of the CPU gate's longer second run (and its repeat after a crash) that began after the
+    evaluation's first judge call, as with the RL config's gpu_before_cpu_retry."""
+    runs = [json.loads(p.read_text()) for p in stem.parent.glob(stem.name + '-escalated*.timing.json')]
+    return sum(r['exit_done'] - r['call_start'] for r in runs if 'exit_done' in r and r['call_start'] >= called)
+
+
 def episode_events(directory):
     events = []
     for _, data in reconstruct(directory, verify=False):
@@ -89,16 +97,16 @@ def episode_events(directory):
     preflights = []
     for path in sorted(evaluations.glob('preflight-*.py')):
         if re.fullmatch(r'preflight-\d+\.py', path.name) and path.with_suffix('.json').exists():
-            preflights.append((mtime(path), mtime(path.with_suffix('.json'))))
+            preflights.append((mtime(path), mtime(path.with_suffix('.json')), path.with_suffix('')))
     # Each judge call belongs to the latest evaluation started by then (mtimes tie at boundaries).
     owner = {}
     for t, p in gpu:
-        candidates = [i for i, (a, b) in enumerate(preflights) if a <= t <= b]
+        candidates = [i for i, (a, b, _) in enumerate(preflights) if a <= t <= b]
         if candidates:
             owner.setdefault(max(candidates), []).append((t, p))
-    for index, (start, end) in enumerate(preflights):
+    for index, (start, end, stem) in enumerate(preflights):
         calls = owner.get(index, [])
-        cpu_gate = (calls[0][0] - start) if calls else end - start
+        cpu_gate = (calls[0][0] - start) + retry_after(stem, calls[0][0]) if calls else end - start
         lock = execute = queue = lease_wait = lease_held = 0.0
         for called, stem_py in calls:
             stem = stem_py.with_suffix('')

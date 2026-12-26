@@ -944,8 +944,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds') and MARKER not in report
             and not unchecked):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
+        # Not after a GPU failure that left the second run out (checked_evaluator._gpu_before_retry).
         if (gate['limit_seconds'] < ESCALATION_SECONDS
-                and not (report.get('cpu_gate_unfinished') or report).get('escalation_not_started')):
+                and not (report.get('cpu_gate_unfinished') or report).get('escalation_not_started')
+                and not (report.get('cpu_check_cut_off') or {}).get('retry_avoided')):
             shown['cpu_check_time'] += CPU_CHECK_RERUN.format(rerun=ESCALATION_SECONDS)
     shown['best'] = None
     if best:
