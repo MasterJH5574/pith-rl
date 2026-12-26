@@ -1848,6 +1848,20 @@ class ExplainedContractTests(HarnessTool):
                 '  tcgen05_mma_lut_b_ss: tcgen05_mma_lut_b_ss: missing required modifier(s): decompress',
                 '  ... 2 more candidate forms not shown, each missing required modifiers'])
             self.assertEqual(tool.closest_rejections('no ptx instruction matches'), 'no ptx instruction matches')
+            # Window attention episode 5 passed the five operands that "expects 4 operand(s)" listed, twice.
+            listed = ('  cp_async_ca: cp_async_ca expects 3 operand(s) (dst_mem, src_mem, cp_size, cache_policy), got 5')
+            slot = lambda name, lanes=1: types.SimpleNamespace(name=name, lanes=lanes)
+            table = types.ModuleType('tvm_tirx.backend.cuda.ptx.table')
+            table.TABLE = {'cp_async_ca': types.SimpleNamespace(slots=(types.SimpleNamespace(name='api'),), operands=(
+                slot('dst_mem'), slot('src_mem'), slot('cp_size'), slot('cache_policy', len)))}
+            packages = {name: types.ModuleType(name) for name in ('tvm_tirx', 'tvm_tirx.backend', 'tvm_tirx.backend.cuda',
+                                                                  'tvm_tirx.backend.cuda.ptx')}
+            with mock.patch.dict(sys.modules, {**packages, table.__name__: table}):
+                self.assertEqual(tool.closest_rejections(tool.REJECTED + listed), tool.REJECTED + (
+                    '  cp_async_ca: cp_async_ca expects 3 operand(s) (dst_mem, src_mem, cp_size), got 5; not counted, because other '
+                    "modifiers than this call's add it: cache_policy"))
+                table.TABLE = {}
+                self.assertEqual(tool.closest_rejections(tool.REJECTED + listed), tool.REJECTED + listed)
         source, message = self.trace_failure(f'raise ValueError({self.REJECTIONS!r})\n')
         self.assertTrue(message.startswith('line 6: '), message)
         self.assertIn("candidates rejected it as:\n  tcgen05_mma_ts: tcgen05_mma_ts: operand", message)

@@ -1457,7 +1457,34 @@ REJECTIONS_SHOWN = 3
 MORE_REJECTIONS = '  ... {count} more candidate form{s} not shown{why}'
 MORE_MISSING = ', each missing required modifiers'
 OPERAND_COUNT = re.compile(r'expects (\d+) operand\(s\).*, got (\d+)')
+# TIRx lists every operand of a form, also those that the call's modifiers leave out: "expects 4 operand(s) (dst_mem,
+# src_mem, cp_size, src_size, cache_policy), got 5". Such a slot has its number of values computed from the modifiers.
+OPERAND_LIST = re.compile(r'(\w+) expects (\d+) operand\(s\) \(([^()]*)\), got \d+')
+OPERANDS_LEFT_OUT = '; not counted, because other modifiers than this call\'s add {them}: {names}'
 MISSING_MODIFIERS = re.compile(r'missing required modifier\(s\): (.*)')
+
+
+def counted_operands(row):
+    """A rejection whose list of operands holds more than it counts, with the operands that do not count named apart;
+    unchanged when the instruction's table does not say which they are."""
+    found = OPERAND_LIST.search(row)
+    if not found:
+        return row
+    names = found[3].split(', ')
+    over = sum(int(name.rstrip(']').partition('[')[2] or 1) for name in names) - int(found[2])
+    if over <= 0:
+        return row
+    try:
+        from tvm_tirx.backend.cuda.ptx.table import TABLE
+        by_modifiers = {slot.name for slot in TABLE[found[1]].operands if callable(getattr(slot, 'lanes', None))}
+    except Exception:
+        return row
+    left_out = [name for name in names if name in by_modifiers]
+    if len(left_out) != over:
+        return row
+    listed = ', '.join(name for name in names if name not in left_out)
+    text = found[0].replace(found[3], listed) + OPERANDS_LEFT_OUT.format(them='it' if over == 1 else 'them', names=', '.join(left_out))
+    return row[:found.start()] + text + row[found.end():]
 
 
 def rejection_rank(reason):
@@ -1479,9 +1506,7 @@ def closest_rejections(message):
         return message
     rows = tail.split('\n')
     count = next((i for i, row in enumerate(rows) if not row.startswith('  ')), len(rows))
-    listed, rest = rows[:count], rows[count:]
-    if len(listed) < 2:
-        return message
+    listed, rest = list(map(counted_operands, rows[:count])), rows[count:]
     ranked = sorted(listed, key=lambda row: rejection_rank(row))
     shown, hidden = ranked[:REJECTIONS_SHOWN], ranked[REJECTIONS_SHOWN:]
     if hidden:
