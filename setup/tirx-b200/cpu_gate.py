@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import traceback
+import harness_check
 from harness_check import ENVIRONMENT_ERRORS, bound_result, check, compile_check, crash_cause
 
 # Output is bounded by construction (harness_check.bound_result): the worker captures at most
@@ -113,6 +114,14 @@ def started(tool):
         os.write(MARKS, f'tirx-gate-timing {tool}_start {time.time()}\n'.encode())
 
 
+def mark_place():
+    """Leave the place of the running check (harness_check.place) as another mark (checked_evaluator.split_gate_place): in
+    the process that outlives the checks, before the gate's limit and when the checks' process was killed."""
+    where = harness_check.PLACE is not None and harness_check.place()
+    if where and MARKS is not None:
+        os.write(MARKS, f'tirx-gate-place {where["check"]} {where["said"]}\n'.encode())
+
+
 def checks_and_diagnosis(path):
     # racecheck first: most rejected candidates fail it, and its definite fault (definite_fault) is the
     # verdict whatever synccheck would report, so synccheck is not run and its result is absent. Any
@@ -172,7 +181,13 @@ def preflight(path):
     GPU evaluation's prepare step does (harness_check.compile_check: load_kernel and tvm.compile,
     nothing else): a compiler diagnosis, or that load and compile crashing on these bytes, is the
     kernel's compile error. Otherwise the crash ends the gate as before."""
-    checks, signum = in_child(checks_and_diagnosis, path)
+    quiet = harness_check.say_place_before('TIRX_GATE_LIMIT', mark_place)
+    try:
+        checks, signum = in_child(checks_and_diagnosis, path)
+    finally:
+        quiet()
+    if signum is not None:
+        mark_place()
     if signum is None:
         return checks
     if signum not in CRASH_SIGNALS:
@@ -204,6 +219,7 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
     sys.stdout.flush()
     result = os.dup(1)
     MARKS = os.dup(2)
+    harness_check.keep_place()
     failed = False
     try:
         with stderr_tail():

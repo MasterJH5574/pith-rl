@@ -220,6 +220,83 @@ class CompilerErrorTests(unittest.TestCase):
         self.assertTrue(whole.startswith(shown))
         self.assertEqual(int(left_out), len(whole) - len(shown))
 
+    CODE = [f'  int v{line} = {line};' for line in range(1, 21)]
+    PTX = [f'mov.u32 %r{line}, {line};' for line in range(1, 21)]
+
+    def compiled(self, log, keep=4000, apart=False, **options):
+        """compiler_errors of a log that NVRTC, a stand-in, gave for CODE, whose PTX is PTX."""
+        made, tool = [], harness_messages.load(BASE / 'endless_iteration.py', 'endless_iteration_under_test')
+        ptx = ''.join(line + '\n' for line in self.PTX).encode()
+
+        def get(program, text):
+            text[:] = ptx
+            return (0,)
+        create, build = lambda *a: made.append(a) or (0, a), lambda p, n, options: (0 if b'-arch=compute_100a' in options else 6,)
+        nvrtc = types.SimpleNamespace(
+            nvrtcResult=types.SimpleNamespace(NVRTC_SUCCESS=0), nvrtcCreateProgram=create, nvrtcCompileProgram=build,
+            nvrtcGetPTXSize=lambda p: (0, len(ptx)), nvrtcGetPTX=get, nvrtcDestroyProgram=lambda p: (0,))
+        with mock.patch.dict(sys.modules, {'cuda': types.ModuleType('cuda'),
+                                           'cuda.bindings': types.SimpleNamespace(nvrtc=nvrtc)}):
+            def compile():
+                with tool.generated_code():
+                    _, program = nvrtc.nvrtcCreateProgram('\n'.join(self.CODE).encode(), b'tvm_kernels.cu', 0, None, None)
+                    nvrtc.nvrtcCompileProgram(program, 1, [b'-arch=sm_100a'])
+                if apart:
+                    raise RuntimeError(log)
+            if apart:
+                with self.assertRaises(tool.ChildFailed):
+                    tool.in_own_process(compile)
+            else:
+                compile()
+            self.assertEqual((nvrtc.nvrtcCreateProgram, nvrtc.nvrtcCompileProgram), (create, build))
+            return tool.compiler_errors('NVRTC compilation failed:\n' + log, keep, **options), made
+
+    def cuda_error(self, line, quoted=None):
+        return f'tvm_kernels.cu({line}): error: bad argument\n  {quoted or self.CODE[line - 1].strip()}\n      ^\n\n'
+
+    def test_an_error_shows_the_generated_lines_around_the_one_it_names(self):
+        said, made = self.compiled(self.cuda_error(9))
+        self.assertEqual(said, 'NVRTC compilation failed:\ntvm_kernels.cu(9): error: bad argument\n  int v9 = 9;\n      ^\n\n'
+                         'CUDA generated from the kernel, around line 9 (it does not record the lines of the kernel file):\n'
+                         '  6 |   int v6 = 6;\n  7 |   int v7 = 7;\n  8 |   int v8 = 8;\n> 9 |   int v9 = 9;\n'
+                         '  10 |   int v10 = 10;\n  11 |   int v11 = 11;\n  12 |   int v12 = 12;')
+        self.assertEqual(len(made), 1)
+        alone = self.compiled(self.cuda_error(9), generated=False)[0]
+        self.assertEqual(alone, said.split('\n\n')[0])
+        tool = harness_messages.load(BASE / 'endless_iteration.py', 'endless_iteration_under_test')
+        self.assertEqual((tool.without_generated(said), tool.without_generated(alone)), (alone, alone))
+
+    def test_a_compile_in_a_process_of_its_own_shows_the_same_generated_lines(self):
+        for log in (self.cuda_error(9), "ptxas application ptx input, line 9; error   : Arguments mismatch for instruction 'mov'\n"):
+            said, made = self.compiled(log)
+            self.assertIn(' generated from the kernel, around line 9 ', said)
+            apart, here = self.compiled(log, apart=True)
+            self.assertEqual((apart, here), (said, []))
+
+    def test_only_two_places_and_only_a_line_that_the_message_shows(self):
+        said, _ = self.compiled(''.join(self.cuda_error(line) for line in (2, 2, 9, 16)))
+        self.assertEqual(re.findall('around line (\\d+)', said), ['2', '9'])
+        for log in (self.cuda_error(9, 'int other;'), self.cuda_error(9).replace('tvm_kernels.cu', 'cuda/header.h'),
+                    'tvm_kernels.cu(99): error: bad\n  int v9 = 9;\n'):
+            self.assertNotIn('generated from', self.compiled(log)[0])
+
+    def test_a_ptx_error_shows_the_ptx_if_the_line_has_the_name_it_quotes(self):
+        log = "ptxas application ptx input, line 5; error   : Feature '{}' not supported on .target 'sm_100a'\n"
+        said, made = self.compiled(log.format('mov.r5'))
+        self.assertIn('\n\nPTX generated from the kernel, around line 5 (', said)
+        self.assertIn('\n> 5 | mov.u32 %r5, 5;\n', said)
+        self.assertEqual(len(made), 2)
+        self.assertNotIn('generated from', self.compiled(log.format('mov.u32::cluster'))[0])
+
+    def test_the_generated_lines_stay_within_the_limits(self):
+        with mock.patch.object(type(self), 'CODE', ['x' * 5000] * 20):
+            log = ''.join(self.cuda_error(line) for line in (9, 16))
+            said, _ = self.compiled(log, keep=20_000)
+            self.assertLess(len(said.split('CUDA generated', 1)[1]), 1600)
+            self.assertLessEqual(len(self.compiled(log, keep=3000)[0]), 3000)
+        many = ''.join(self.cuda_error(line) for line in range(1, 21))
+        self.assertLessEqual(len(self.compiled(many, keep=1000)[0]), 1000)
+
     def test_the_evaluators_sandbox_gets_the_module(self):
         self.assertIn('endless_iteration.py', json.loads((BASE / 'tasks/index.json').read_text())['common_trusted_files'])
 

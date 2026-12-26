@@ -1102,7 +1102,8 @@ def compile_stage(options, stdout):
 
     def build():
         try:
-            executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+            with getattr(tools, 'generated_code', contextlib.nullcontext)():
+                executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
         except Exception as error:
             return f'{type(error).__name__}: {compile_text(str(error))}'
         out.mkdir(parents=True, exist_ok=True)

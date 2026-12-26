@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import unittest
 from unittest import mock
 
 from . import finding_feedback as ff
+from .checked_evaluator import GATE_PLACE_LINE
 from .test_harness_messages import BASE, HarnessTool, load
 
 
@@ -263,6 +265,29 @@ class ProgressStreamTests(HarnessTool):
         self.assertEqual(opened.call_args[0][0], '/proc/1/fd/2')
 
 
+class PlaceTests(HarnessTool):
+    def test_the_places_of_several_workers(self):
+        with self.tool() as tool:
+            tool.keep_place()
+            self.addCleanup(os.close, tool.PLACE)
+            self.addCleanup(os.environ.pop, tool.PLACE_FILE, None)
+            lines = [(10, 0), (12, 0), (20, 0), (30, 40), (50, 0)]
+            os.pwrite(tool.PLACE, struct.pack('11I', 5, *(n for line in lines for n in line)), tool.LINES_OFFSET)
+            for on, iterations, said in (
+                    ([[2, [[0, 1], [1, 5]]], [2, [[0, 1], [1, 9]]], [3, []]], True,
+                     ['line 20 (loops at lines 10 and 12, iterations 1 and 5 to 9 counting from 0)', 'line 30 (called at line 40)']),
+                    ([[3, [[0, 2], [0, 2], [1, 3], [1, 4]]]], False,
+                     ['line 30 (called at line 40; innermost loops at lines 10, 10, 12 and 12)']),
+                    ([[1, [[7, 3]]], [0, []], [2, []], [4, []], [4, []]], True, ['line 50', 'line 10', 'line 12', 'line 20'])):
+                with self.subTest(on):
+                    self.assertEqual(tool.simulated_places(on, iterations), said)
+                    for form in (tool.POSITIONS, tool.POSITIONS_SOME):
+                        text = tool.STEPS_SAID['simulating'] + form.format(places=tool._listed(said[:3]))
+                        self.assertTrue(GATE_PLACE_LINE.fullmatch(f'tirx-gate-place racecheck {text}'), text)
+            for step in tool.STEPS_SAID.values():
+                self.assertTrue(GATE_PLACE_LINE.fullmatch(f'tirx-gate-place dump {step}'), step)
+
+
 # The real command, supervise() included, with stand-in checks: `end` is what the step `at` does.
 STAND_IN = '''
 def step(path, mode, spec):
@@ -393,6 +418,55 @@ class StoppedCheckTests(unittest.TestCase):
         for fits in ('timeout 9 {tool}; exit $?', 'timeout 60 bash -c "timeout 9 {tool}"; exit $?'):  # the inner one ends first
             self.assertNotIn('around this command', said(fits), fits)
         self.assertNotIn('around this command', said('timeout 60 {tool}; exit $?', limit=None))  # an older worker
+
+    # What a running simulation leaves in the state file: the engine's line, and the lines of the operations 0, 1 and 2.
+    SIMULATES = ("at('preparing', fresh=True, check=mode, iterations={kept}); os.pwrite(PLACE, {engine!r}, 0); "
+                 "os.pwrite(PLACE, __import__('struct').pack('7I', 3, 212, 0, 180, 0, 0, 0), LINES_OFFSET); ")
+
+    def simulates(self, engine, kept=True):
+        return self.SIMULATES.format(kept=kept, engine=json.dumps(engine).encode() + b'\n') + 'time.sleep(50)'
+
+    def test_a_stopped_check_says_its_step_and_the_last_recorded_position(self):
+        at = {'on': [[0, [[1, 37]]]]}
+        place = 'racecheck was simulating the kernel; the last recorded position is line 212 (loop at line 180'
+        status, out, saved = self.command('probe', 'racecheck', self.simulates(at), 'timeout 2 {tool}')
+        printed = self.assert_stopped(out, saved, 'was stopped by SIGTERM', ['dump'])
+        self.assertIn(f' started. {place}, iteration 37 counting from 0). The steps before it', printed['reason'])
+        _, out, _ = self.command('racecheck', 'racecheck', self.simulates(at, kept=False), 'timeout 2 {tool}')
+        self.assertTrue(json.loads(out)['reason'].endswith(place + ').'))
+        for engine, said in (({'building': True}, 'was generating and compiling the program that simulates the kernel.'),
+                             ({'ended': True}, 'had simulated the kernel and was working on the result.'),
+                             ({}, 'had loaded the kernel and was preparing the check.'),
+                             # An operation without a line of the file, and what only the kernel's own Python would write
+                             ({'on': [[2, []], [9, []]]}, 'was simulating the kernel.')):
+            with self.subTest(engine):
+                _, out, _ = self.command('racecheck', 'racecheck', self.simulates(engine), 'timeout 2 {tool}')
+                self.assertTrue(json.loads(out)['reason'].endswith('after it started. racecheck ' + said), out)
+        many = {'on': [[0, [[1, n]]] for n in (4, 9)] + [[1, []], [0, []], [0, [[0, 1]]]]}
+        _, out, _ = self.command('racecheck', 'racecheck', self.simulates(many), 'timeout 2 {tool}')
+        self.assertTrue(json.loads(out)['reason'].endswith(
+            '; among the last recorded positions are line 212 (loop at line 180, iterations 4 to 9 counting from 0), line 180 '
+            'and line 212.'), out)
+        for engine in ({'on': 'text'}, {'on': [['text', []]]}, {'on': [[0, [[1, 'text']]]]}):
+            _, out, _ = self.command('racecheck', 'racecheck', self.simulates(engine), 'timeout 2 {tool}')
+            self.assertNotIn('text', json.loads(out)['reason'])
+
+    def test_a_stopped_load_says_its_line(self):
+        end = "at('loading', fresh=True, check=mode); at('loading', line=7); time.sleep(50)"
+        _, out, _ = self.command('dump', 'dump', end, 'timeout 2 {tool}')
+        self.assertTrue(json.loads(out)['reason'].endswith(
+            ' dump was loading the kernel, which traces it; the last recorded position is line 7.'), out)
+
+    def test_a_check_says_its_place_shortly_before_the_sandboxs_limit(self):
+        from .core import unfinished_check
+        with mock.patch.dict(os.environ, {'TIRX_COMMAND_LIMIT': f'900 {time.time() + 10:.0f}'}):
+            _, out, _ = self.command('racecheck', 'racecheck', self.simulates({'on': [[0, []]]}),
+                                     'timeout -s KILL 8 {tool}; sleep .3')
+        self.assertEqual(out, '')
+        self.assertRegex(self.err, r'\nracecheck: [1-6] s after it started, racecheck was simulating the kernel; the last '
+                                   r'recorded position is line 212\n')
+        self.assertEqual(unfinished_check('python /opt/harness_check.py racecheck kernel.py', self.err),
+                         ' racecheck did not finish: racecheck was running when the command was stopped.')
 
     def test_a_check_never_outlives_its_command(self):
         # command() finds no process of the tool left behind.

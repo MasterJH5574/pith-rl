@@ -765,6 +765,14 @@ CPU_CHECK_RERUN = '; a check that takes longer is run again with a {rerun} s lim
 # Which of the CPU checks a stopped gate did not finish (checked_evaluator._stopped_checks), after why.
 CHECKS_UNFINISHED = ' {names} did not finish.'
 CHECKS_NOT_STARTED = ' {names} was not started.'
+CHECKS_PLACE = ' {names} did not finish: it {place}.'
+
+
+def stopped_checks(stopped):
+    """CHECKS_UNFINISHED, with what the check was doing if that is known (CHECKS_PLACE), and CHECKS_NOT_STARTED."""
+    unfinished = CHECKS_PLACE if stopped.get('place') else CHECKS_UNFINISHED
+    return ''.join(text.format(names=' and '.join(stopped[key]), place=stopped.get('place')) for key, text in (
+        ('unfinished', unfinished), ('not_started', CHECKS_NOT_STARTED)) if stopped.get(key))
 
 
 def unfinished_reason(report, messages, message=None):
@@ -780,8 +788,7 @@ def unfinished_reason(report, messages, message=None):
         and not feedback.open_findings(check) and not lane_order_only(check)]}
     if stopped['unfinished'] and message == UNGRADED['checker_execution']:
         message = ''  # which one says it
-    return (message + ''.join(text.format(names=' and '.join(stopped[key])) for key, text in (
-        ('unfinished', CHECKS_UNFINISHED), ('not_started', CHECKS_NOT_STARTED)) if stopped.get(key))).strip()
+    return (message + stopped_checks(stopped)).strip()
 
 
 def _no_verdict_stop(checks, source, messages, engine=True):
@@ -898,6 +905,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                     details.pop('error', None)
             elif stop or gate_stop.get('failure_kind'):
                 details['cpu_check'] = stop or unfinished_reason(gate_stop, messages)
+            elif (report.get('cpu_checks_stopped') or {}).get('place'):
+                details['cpu_check'] = stopped_checks(report['cpu_checks_stopped']).strip()
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:

@@ -10,6 +10,174 @@ import sys
 ENDED = None        # how the child ended, in the process that outlived it
 PRINTED = None      # in the child: a pipe that main writes to once the result is printed
 
+# Where a running check is. A check that is stopped cannot say it, so its process keeps it in a file in memory of the
+# process that outlives it (supervise's, cpu_gate.main's), which reads it when the check was stopped and shortly before the
+# sandbox's limit, whose kill nothing outlives: 24 commands of three runs (340 minutes) ended with only "stopped after N s".
+# At PLACE_OFFSET one line of JSON: the kernel file, the check and its step (at); before and behind it what NumSim says of
+# its simulation (tirx_harness/numsim/position.py has the layout). The kernel's own Python can write to the file, so only
+# numbers and the texts below are shown from it.
+PLACE = None        # its file descriptor
+PLACE_FILE = 'NUMSIM_POSITION_FILE'
+PLACE_OFFSET, LINES_OFFSET = 8192, 16384
+AT = {}             # in the check's process: what it wrote last
+STEPS_SAID = {
+    'loading': 'was loading the kernel, which traces it',
+    'preparing': 'had loaded the kernel and was preparing the check',
+    'compiling': 'was compiling the kernel to CUDA and PTX',
+    'building': 'was generating and compiling the program that simulates the kernel',
+    'simulating': 'was simulating the kernel',
+    'simulated': 'had simulated the kernel and was working on the result'}
+POSITION = '; the last recorded position is {places}'
+POSITIONS = '; the last recorded positions are {places}'
+POSITIONS_SOME = '; among the last recorded positions are {places}'
+POSITIONS_SHOWN = 3
+LOOPS_KEPT = 4      # position.rs keeps so many loops of a place, the innermost
+# A check says where it is this long before the sandbox's limit, and again each PLACE_AGAIN seconds: the limit moves on
+# while a GPU tool of the same command waits or runs.
+PLACE_BEFORE, PLACE_AGAIN = 5, 60
+PLACE_LINE = '{tool}: {seconds:.0f} s after it started, {check} {place}'
+
+
+def keep_place():
+    """Make the file, in the process that outlives the check."""
+    global PLACE
+    try:
+        PLACE = os.memfd_create('check-place')
+        os.environ[PLACE_FILE] = f'/proc/{os.getpid()}/fd/{PLACE}'
+    except (AttributeError, OSError):
+        PLACE = None
+
+
+def at(step, fresh=False, **facts):
+    """Record the step that the check begins, or a new fact of the same step. fresh: it begins again."""
+    if PLACE is None:
+        return
+    import json
+    fresh = fresh or step != AT.get('step')
+    if fresh:
+        AT.pop('line', None)
+    AT.update(facts, step=step)
+    line = json.dumps(AT).encode() + b'\n'
+    try:
+        if fresh:
+            os.pwrite(PLACE, b'\n', 0)  # what NumSim said is of the step before
+        if len(line) <= LINES_OFFSET - PLACE_OFFSET:
+            os.pwrite(PLACE, line, PLACE_OFFSET)
+    except OSError:
+        pass
+
+
+def place():
+    """{'tool', 'check', 'said'} of the running check: said goes after its name, without a full stop. None if unknown."""
+    import json
+
+    def part(offset):
+        try:
+            found = json.loads(os.pread(PLACE, PLACE_OFFSET, offset).partition(b'\n')[0])
+        except ValueError:
+            return {}
+        return found if isinstance(found, dict) else {}
+    try:
+        kept, engine = part(PLACE_OFFSET), part(0)
+        step, check = kept.get('step'), kept.get('check')
+        tool = kept.get('tool', check)  # the CPU gate has none
+        if step not in STEPS_SAID or not {tool, check} <= {'dump', 'synccheck', 'racecheck', 'numsim', 'probe'}:
+            return None
+        places = []
+        if step == 'loading' and type(kept.get('line')) is int:
+            places = [f'line {kept["line"]}']
+        elif step == 'preparing':
+            step = ('building' if engine.get('building') else 'simulating' if 'on' in engine
+                    else 'simulated' if engine.get('ended') else step)
+            places = simulated_places(engine.get('on') or [], kept.get('iterations') is True)
+        shown = places[:POSITIONS_SHOWN]
+        text = (POSITION if len(places) == 1 else POSITIONS if places == shown else POSITIONS_SOME).format(
+            places=_listed(shown)) if places else ''
+        return {'tool': tool, 'check': check, 'said': STEPS_SAID[step] + text}
+    except (OSError, TypeError, ValueError, KeyError, IndexError):
+        return None
+
+
+def _listed(words):
+    return ' and '.join(filter(None, (', '.join(words[:-1]), words[-1])))
+
+
+def simulated_places(on, iterations):
+    """The places of the simulator's workers in the kernel file, the most frequent first. iterations: the simulated
+    loops are the kernel's own, so their iterations are."""
+    import struct
+    count = struct.unpack('I', os.pread(PLACE, 4, LINES_OFFSET).ljust(4, b'\0'))[0]
+
+    def lines(operation):
+        if type(operation) is not int or not 0 <= operation < count:
+            return 0, 0
+        return struct.unpack('2I', os.pread(PLACE, 8, LINES_OFFSET + 4 + 8 * operation).ljust(8, b'\0'))
+    found = {}
+    for operation, loops in on:
+        line, call = lines(operation)
+        if line:
+            known = [(lines(site)[0], int(iteration)) for site, iteration in loops]
+            key = (line, call, len(loops) == LOOPS_KEPT, tuple(one for one, _ in known if one))
+            found.setdefault(key, []).append([iteration for one, iteration in known if one])
+    said = []
+    for (line, call, cut, sites), seen in sorted(found.items(), key=lambda one: (-len(one[1]), one[0])):
+        notes = [f'called at line {call}'] if call else []
+        if sites:
+            many = 's' * (len(sites) > 1)
+            text = f'{"innermost " * cut}loop{many} at line{many} {_listed([str(site) for site in sites])}'
+            if iterations:
+                ranges = [f'{min(one)}' if min(one) == max(one) else f'{min(one)} to {max(one)}' for one in zip(*seen)]
+                many = 's' * (len(sites) > 1 or ' ' in ranges[0])
+                text += f', iteration{many} {_listed(ranges)} counting from 0'
+            notes.append(text)
+        said.append(f'line {line}' + (f' ({"; ".join(notes)})' if notes else ''))
+    return said
+
+
+def say_place_before(limit, say):
+    """Call say() PLACE_BEFORE seconds before the end that the environment variable `limit` gives, and every PLACE_AGAIN
+    seconds after it. Returns what stops that."""
+    import signal
+    import time
+    try:
+        left = float(os.environ.get(limit, '').split()[1]) - time.time()
+    except (IndexError, ValueError):  # no limit is known
+        return lambda: None
+    try:
+        before = signal.signal(signal.SIGALRM, lambda signum, frame: say())
+    except ValueError:  # not the main thread
+        return lambda: None
+    # Not siginterrupt(False): say would then run only after the wait for the check's process.
+    signal.setitimer(signal.ITIMER_REAL, max(.1, left - PLACE_BEFORE), PLACE_AGAIN)
+
+    def stop():
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    return stop
+
+
+def progress_stream():
+    """A file descriptor for progress lines, or None: stderr, unless it is stdout's own file (2>&1), where the lines
+    would break a JSON reader, or /dev/null. Then the first other stderr of the processes that started this
+    one: the command's shell, whose stderr the sandbox captures."""
+    def usable(fd):
+        found, out, null = os.fstat(fd), os.fstat(1), os.stat(os.devnull)
+        return (found.st_dev, found.st_ino) not in ((out.st_dev, out.st_ino), (null.st_dev, null.st_ino))
+    try:
+        if usable(2):
+            return 2
+        pid = os.getppid()
+        while pid:  # the sandbox runs the command's shell as process 1
+            fd = os.open(f'/proc/{pid}/fd/2', os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY)
+            if usable(fd):
+                return fd
+            os.close(fd)
+            with open(f'/proc/{pid}/stat') as stat:
+                pid = int(stat.read().rsplit(')', 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
 
 def supervise():
     global ENDED, PRINTED
@@ -17,6 +185,7 @@ def supervise():
     import time
     begun, clock, parent = time.time(), time.monotonic(), os.getpid()
     reader, writer = os.pipe()
+    keep_place()
     try:
         child = os.fork()
     except OSError:  # no process to spare: as without it
@@ -38,7 +207,19 @@ def supervise():
     handled = [s for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]
     for signum in handled:
         signal.signal(signum, stop)
+
+    def say():
+        where = place()
+        stream = where and progress_stream()
+        if stream is not None:
+            try:
+                os.write(stream, (PLACE_LINE.format(tool=where['tool'], seconds=time.monotonic() - clock,
+                                                    check=where['check'], place=where['said']) + '\n').encode())
+            except OSError:
+                pass
+    quiet = say_place_before('TIRX_COMMAND_LIMIT', say)
     _, status, usage = os.wait4(child, 0)
+    quiet()
     for signum in handled:
         signal.signal(signum, signal.SIG_IGN)
     if os.WIFEXITED(status):
@@ -482,12 +663,17 @@ LOADING_SECONDS = 20
 LOADING = '{tool}: loading the kernel, which traces it, has taken {seconds:.0f} s so far; it is at {place}'
 
 
-def running_line(frame, path):
-    """The innermost line of the file `path` that frame runs, as name:line and its text."""
-    path = Path(path)
+def running_frame(frame, path):
+    """The innermost frame of the file `path` among frame and its callers, or None."""
     target = os.path.realpath(path)
     while frame is not None and os.path.realpath(frame.f_code.co_filename) != target:
         frame = frame.f_back
+    return frame
+
+
+def running_line(frame, path):
+    """The innermost line of the file `path` that frame runs, as name:line and its text."""
+    path, frame = Path(path), running_frame(frame, path)
     if frame is None:
         return f'code outside {path.name}'
     try:
@@ -530,6 +716,10 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
             stops.append(_TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing `{entry}` ' + (
                 f'took more than {seconds} s.' if elapsed > seconds else f'used more than {memory / 1024**3:g} GiB of memory.')))
             raise stops[-1]
+        if PLACE is not None:
+            inner = running_frame(frame, path)
+            if inner is not None:
+                at('loading', line=inner.f_lineno)
         if PROGRESS and elapsed >= noted[0] + LOADING_SECONDS:
             noted[0] = elapsed
             large = endless_iteration.checked_expression(frame) if PROGRESS.expression is None else None
@@ -2046,6 +2236,7 @@ def in_time(run, seconds):
         report, why = None, 'failed'
     if report is None:
         cut_short()
+    at('preparing', fresh=True)  # what the child's simulation said last is of a process that is gone
     return report, why
 
 
@@ -2384,10 +2575,12 @@ def check_registry_task(path, mode, spec):
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
     entry, parameters = spec['entry'], spec['parameters'] and tuple(spec['parameters'])
     stage = 'source_contract'
+    at('loading', fresh=True, check=mode, source=os.path.realpath(path))
     try:
         validate(source, entry=entry, parameters=parameters)
         stage = 'trace_error'
         func = bounded_load(path, entry=entry, parameters=parameters)
+        at('preparing', iterations=False)
         if parameters:
             check_declared(func, spec)
         check_expression_size(func)
@@ -2403,6 +2596,7 @@ def check_registry_task(path, mode, spec):
             analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
+            at('preparing', iterations=check_record.loops_kept({'analysis_normalization': normalization}))
         if mode in ('synccheck', 'racecheck'):
             reached = []
             report = settle(mode, func, spec, normalized, inputs, normalization, reached)
@@ -2459,7 +2653,11 @@ def with_compiler_answer(result, func, source, spec, path):
         except TVMCompileError as exc:
             if ENVIRONMENT_ERRORS.search(str(exc)):
                 return result
-            return {**result, 'compiles': explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path)}
+            said, text = explain(source, spec['entry'], tuple(spec['parameters'] or ()), 'compile_error', exc, path=path), str(exc)
+            answer = {'compiles': said.replace(text, endless_iteration.compiler_errors(text, EXPLAINED_CHARS, generated=False) or text)}
+            if 'error' in result:
+                answer['compiles'] = said.replace(text, endless_iteration.compiler_errors(text, ERROR_KEPT // 2) or text)
+            return {**result, **answer}
         except Exception:  # not the compiler's answer
             return result
         COMPILED.add(source)
@@ -2569,15 +2767,18 @@ def compile_kernel(func):
     step's load runs (compile_device_source); a failure of either is a TVMCompileError."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
+    at('compiling')
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     try:
-        executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+        with endless_iteration.generated_code():
+            executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
         if WARNINGS is not None:  # the model's own check: refuse what prepare refuses here, in the same words
             from factory_contract import module_violations
             refused = module_violations(executable)
             if refused:
                 raise ModuleRefused('\n'.join(refused))
-        compile_device_source(executable)
+        with endless_iteration.generated_code():
+            compile_device_source(executable)
         return executable
     except (MemoryError, OSError, RecursionError, ModuleRefused):
         raise
@@ -2650,7 +2851,8 @@ def dump_report(func, path):
     from tirx_harness.dump_kernel import dump_module
 
     def read(executable):
-        dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+        with endless_iteration.generated_code():
+            dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
         return {'ok': dump.ok, 'errors': list(dump.errors), 'cuda': str(dump.cuda), 'ptx': str(dump.ptx)}
     dump = compile_apart(func, path, read)
     files = {suffix: '/workspace/' + name for suffix, name in zip(('cuda', 'ptx'), dump_files())}
@@ -2734,28 +2936,6 @@ def failure(identity, stage, exc, message=None, source=''):
 # How far the model's own command is (main sets it): the sandbox stops a command at its time limit, and one check
 # or probe can take longer. None in the CPU gate, whose output and files are unchanged.
 PROGRESS = None
-
-
-def progress_stream():
-    """A file descriptor for progress lines, or None: stderr, unless it is stdout's own file (2>&1), where the lines
-    would break a JSON reader, or /dev/null. Then the first other stderr of the processes that started this
-    one: the command's shell, whose stderr the sandbox captures."""
-    def usable(fd):
-        found, out, null = os.fstat(fd), os.fstat(1), os.stat(os.devnull)
-        return (found.st_dev, found.st_ino) not in ((out.st_dev, out.st_ino), (null.st_dev, null.st_ino))
-    try:
-        if usable(2):
-            return 2
-        pid = os.getppid()
-        while pid:  # the sandbox runs the command's shell as process 1
-            fd = os.open(f'/proc/{pid}/fd/2', os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY)
-            if usable(fd):
-                return fd
-            os.close(fd)
-            pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
 
 
 # An NVFP4 racecheck ran under `timeout 1180` until the sandbox stopped its command at 900 s.
@@ -3271,7 +3451,7 @@ def reason_of(result):
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         # An error without a full stop ends before our sentence, which stands on a line of its own there.
-        reason = re.sub(rf'(?<=[\w)\]])\n(?={re.escape(INCOMPLETE)})', '. ', result['error'].strip())
+        reason = re.sub(rf'(?<=[\w)\]])\n(?={re.escape(INCOMPLETE)})', '. ', endless_iteration.without_generated(result['error']).strip())
         if result.get('failure_kind') in ('source_contract', 'trace_error', 'compile_error'):
             # A longer text with a rule, up to there; without one its first line, which a compiler's output may follow.
             said = ' '.join(reason.split())
@@ -3460,7 +3640,7 @@ OWN_IMPORTS = frozenset(('__future__', 'collections', 'dataclasses', 'functools'
 OUTSIDE_NAMES = frozenset(('__import__', '__loader__', '__spec__', '__builtins__', 'compile', 'eval', 'exec', 'globals', 'hash',
                            'id', 'input', 'open', 'vars'))
 # The command's deadline, which differs in every command (cut_short), and what the shell itself changes.
-OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', 'PWD', 'OLDPWD', 'SHLVL', '_'))
+OTHER_ENVIRONMENT = frozenset(('TIRX_COMMAND_LIMIT', PLACE_FILE, 'PWD', 'OLDPWD', 'SHLVL', '_'))
 IMPORT_FILES, IMPORT_BYTES = 100, 64 * 1024**2
 STEPS = None  # main's Steps while the model's own check runs in a sandbox with CHECK_REUSE; None in the CPU gate
 
@@ -3701,6 +3881,7 @@ def command(options, workspace, stdout, steps):
             source = ''
         result = file_named(with_where(with_next_steps(with_facts(result, source), options.entry, source), source))
         return {**label, **(steps.note(options.mode) if steps else {}), **bound_result(result, SAVED_BUDGET)}
+    AT.update(tool=options.mode)
     WARNINGS = warnings = []
     MBARRIERS.clear()
     started = time.strftime(CHECKED_AT)
@@ -3830,6 +4011,9 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     else:
         how = CRASHED.format(signal=name)
     reason = ENDED_REASON.format(tool=options.mode, how=how, running=running, seconds=end['seconds'])
+    where = place()
+    if where and where['check'] == running:
+        reason += f' {running} {where["said"]}.'
     if steps:
         reason += ENDED_STEPS.format(steps=', '.join(name + ' without a verdict' * (name in undecided) for name in steps))
     large = kept.get('large_expression')

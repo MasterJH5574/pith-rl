@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -134,6 +135,56 @@ class GateOrderTests(unittest.TestCase):
         self.assertEqual(stopped('synccheck'), {'cpu_checks_stopped': {'unfinished': ['synccheck'], 'not_started': []}})
         self.assertEqual(stopped('dump'), {})
         self.assertEqual(_stopped_checks(types.SimpleNamespace(returncode=137)), {})
+
+    def test_a_stopped_gate_says_what_the_check_was_doing(self):
+        """The mark that the outliving process leaves, through the controller, to the model's text."""
+        from .checked_evaluator import _stopped_checks, split_gate_place, split_gate_timing
+        from .core import tool_result
+        doing = 'was loading the kernel, which traces it; the last recorded position is line 41'
+        for limit, ends in ((6, 'time.sleep(3)'), (900, 'os.kill(os.getpid(), 9)')):
+            with self.subTest(ends):
+                read, write = os.pipe()
+
+                def check(path, mode):
+                    gate.harness_check.at('loading', fresh=True, check=mode)
+                    gate.harness_check.at('loading', line=41)
+                    exec(ends)
+                    return {'source_sha256': 'x', 'failure_kind': 'source_contract'}
+                gate = load_gate(check)
+                gate.MARKS = write
+                gate.harness_check.keep_place()
+                said, leave = [], gate.mark_place
+                gate.mark_place = lambda: (said.append(time.monotonic()), leave())
+                self.addCleanup(os.environ.pop, gate.harness_check.PLACE_FILE, None)
+                with patch.dict(os.environ, {'TIRX_GATE_LIMIT': f'{limit} {time.time() + limit:.0f}'}):
+                    if limit == 900:
+                        with self.assertRaises(gate.ChildKilled):
+                            gate.preflight('kernel.py')
+                    else:
+                        began = time.monotonic()
+                        gate.preflight('kernel.py')
+                        self.assertLess(said[0] - began, 2)  # while the check still ran
+                os.close(gate.harness_check.PLACE)
+                os.close(write)
+                with os.fdopen(read) as stream:
+                    rest, place = split_gate_place(stream.read() + 'Killed\n')
+                self.assertEqual(place, {'racecheck': doing})
+                rest, marks = split_gate_timing(rest)
+                self.assertEqual(rest, 'Killed\n')
+                stopped = _stopped_checks(types.SimpleNamespace(returncode=137, check_marks=list(marks), check_place=place))
+                self.assertEqual(stopped['cpu_checks_stopped'],
+                                 {'unfinished': ['racecheck'], 'not_started': ['synccheck'], 'place': doing})
+                shown = tool_result({'evaluated_by': 'cpu_gate', 'failure_kind': 'cpu_check_budget_exceeded', 'budget_seconds': 600,
+                                     'ok': False, **stopped}, 1, None, messages='v11')
+                self.assertEqual(shown['details'], {'cpu_check': f'racecheck did not finish: it {doing}. synccheck was not started.'})
+                self.assertIn('did not finish within their 600 s limit.', shown['message'])
+
+    def test_a_place_with_words_of_the_kernel_is_no_place(self):
+        from .checked_evaluator import split_gate_place
+        for line in ('tirx-gate-place racecheck was simulating the kernel; the last recorded position is line 7 (pass it)\n',
+                     'tirx-gate-place numsim was simulating the kernel\n', 'tirx-gate-place racecheck is fine\n',
+                     'tirx-gate-place racecheck was simulating the kernel; the last recorded position is line ' + '7' * 900 + '\n'):
+            self.assertEqual(split_gate_place(line), (line, {}))
 
     def test_a_blocked_racecheck_still_gets_the_compile_diagnosis(self):
         blocked = {'status': 'unsupported', 'failure_kind': 'checker_unsupported', 'report': {'verdict': 'incomplete'}}
