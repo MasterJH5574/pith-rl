@@ -660,6 +660,9 @@ def finding_record(finding, kernel, operations=None, loops_known=False):
     return record
 
 
+ARRAY_ACCESSES = {'TensorLoad': 'load', 'TensorStore': 'store'}  # the node that an access written as x[i] is
+
+
 def instruction(op_name):
     """The instruction that an operation's name in the report stands for: tcgen05.mma for tirx.ptx.tcgen05_mma_ss."""
     if not isinstance(op_name, str) or not op_name:
@@ -676,7 +679,8 @@ def _error(finding, kernel, operations, places):
     def operation(record):
         source, ids = _dict(record.get('source')) or record, (record.get('kernel_index'), record.get('source_op_id'))
         chain = kernel.chain(source.get('source_span')) or operations.get(ids, ())
-        return {'operation': instruction(source.get('op_name')), 'place': kernel.place(chain) if chain else None}
+        name = source.get('op_name') or ARRAY_ACCESSES.get(source.get('kind'))
+        return {'operation': instruction(name), 'place': kernel.place(chain) if chain else None}
     # An uninitialized_read names its operation in the finding itself.
     own, subject = _dict(details.get('operation')) or details, _dict(details.get('subject'))
     # Of an unfinished analysis the reason is a name of the checker's.
