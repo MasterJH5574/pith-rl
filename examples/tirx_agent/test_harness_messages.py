@@ -819,6 +819,21 @@ class If:
             self.assertEqual(check(tool, start + shared, error_type='outside_declared_views', op='tirx.ptx.st')['failure_kind'],
                              'checker_execution')
 
+    def test_the_gate_keeps_what_the_engine_recorded_of_an_error_without_a_report(self):
+        exc = RuntimeError('native synccheck artifact execution failed: some error')
+        exc.finding = {'status': 'error', 'kind': 'engine_error', 'message': 'some error', 'details': {'reason': 'some error'}}
+        numsim = types.SimpleNamespace(UnsupportedTIRxError=type('Unsupported', (Exception,), {}))
+        with self.tool() as tool, mock.patch.dict(sys.modules, {'tirx_harness': mock.MagicMock(), 'tirx_harness.numsim': numsim}):
+            gate = tool.failure({'tool': 'synccheck'}, 'checker_execution', exc)
+            self.assertEqual((gate['failure_kind'], gate['error_finding']), ('checker_execution', exc.finding))
+            self.assertEqual(tool.bound_result(gate, 12_000)['error_finding'], exc.finding)
+            self.assertEqual(check_record.say(check_record.check_record(gate, check_record.Kernel()), 'engine'),
+                             'synccheck stopped with an error: some error')
+            with mock.patch.object(tool, 'WARNINGS', []):  # the model's own check says it in `error`
+                self.assertNotIn('error_finding', tool.failure({'tool': 'synccheck'}, 'checker_execution', exc))
+            del exc.finding
+            self.assertNotIn('error_finding', tool.failure({'tool': 'synccheck'}, 'checker_execution', exc))
+
     def test_the_lines_of_a_tensor_memory_access_are_named(self):
         error = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 16 failed: synchronization error: collective '
                  'tcgen05.access[op=0]@cta[2]#path=[] publication failed: TMEM access columns [24944, 24948) are outside [0, 512)')

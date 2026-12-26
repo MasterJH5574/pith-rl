@@ -2616,6 +2616,10 @@ def failure(identity, stage, exc, message=None, source=''):
               'error': error}
     if WARNINGS is not None and any(v.rule in ENTRY_RULES for v in violations):  # the model's own check: for with_next_steps
         result['entry_refused'] = True
+    if WARNINGS is None and stage == 'checker_execution' and isinstance(getattr(exc, 'finding', None), dict):
+        # What the engine recorded of an error that ended the check without a report, for evaluate's result: the model's own
+        # check says it in `error`.
+        result['error_finding'] = exc.finding
     if not reworded:
         result['traceback'] = traceback.format_exc()[-5000:]
     # Native NumSim exposes unsupported semantics as a typed exception.

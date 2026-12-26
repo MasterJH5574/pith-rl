@@ -901,6 +901,28 @@ class EngineStopTests(unittest.TestCase):
         cpu['cpu_checks']['racecheck']['report']['findings'][0]['kind'] = 'register_oversubscription'
         self.assertEqual(tool_result(report, 2, None, source=SOURCE)['details'], {'cpu_check': 'racecheck did not finish.'})
 
+    def test_an_error_before_the_check_had_a_report_is_named(self):
+        # Paged decode episode 9: `probe` named the TensorMap, and evaluate said only that the checks did not finish.
+        text = "implicit TensorMap 'k_tmap': TensorMap requires 301988352 global bytes, but its view has 75497472"
+        finding = {'status': 'error', 'kind': 'engine_error', 'message': text, 'details': {
+            'reason': text, 'subject': {'operand': 'k_tmap'}, 'operation': {'source': {**operation(1, 120)['source'], 'op_name': 'TensorMap'}}}}
+        check = {'status': 'failed', 'failure_kind': 'checker_execution', 'stage': 'checker_execution',
+                 'error': f'native synccheck artifact execution failed: {text}', 'error_finding': finding}
+        cpu = {'correct': False, 'eligible': False, 'failure_kind': 'checker_execution', 'evaluated_by': 'cpu_gate',
+               'cpu_checks': {tool: {'tool': tool, **check} for tool in ('synccheck', 'racecheck')}}
+        report = {'correct': False, 'eligible': True, 'failure_kind': 'runtime_crash', 'evaluated_by': 'gpu',
+                  'error': 'CUDA error: an illegal memory access was encountered', 'cpu_gate_unfinished': cpu}
+        shown = tool_result(report, 2, None, source=SOURCE)
+        said = f'TensorMap at line 120, operand k_tmap: {text}'
+        self.assertEqual(shown['details']['cpu_check'], f'synccheck stopped with an error: {said}')
+        self.assertEqual(failure_credit(report), -1)  # for the GPU's failure, as without it
+        self.assertIsNone(failure_credit(cpu))
+        # The words are those of the model's own check.
+        self.assertEqual(ff.check_record.stopped_at(finding, ff.Kernel(SOURCE)), said)
+        for item in cpu['cpu_checks'].values():  # an error that the engine recorded no facts of
+            del item['error_finding']
+        self.assertEqual(tool_result(report, 2, None, source=SOURCE)['details'], {'cpu_check': 'synccheck and racecheck did not finish.'})
+
     def test_an_unfinished_check_shown_on_its_own_keeps_the_engine_message_out(self):
         # The evaluate message of an ungraded CPU result keeps engine messages for the logs only
         # (test_cpu_gate test_an_engine_error_keeps_its_message_for_the_logs); the current gate sends such a

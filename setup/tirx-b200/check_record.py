@@ -1043,12 +1043,16 @@ def loops_kept(report):
 
 def check_record(result, kernel, classify=likely_class):
     """{tool, outcome, kind, engine, stop, finding}: engine is the record of the engine error that a check without a
-    verdict stopped at; stop says what else kept it from one (deadlock, barrier, limit, equal_writes, buffer_end, or
+    verdict stopped at, in its report or before it had one; stop says what else kept it from one (deadlock, barrier, limit, equal_writes, buffer_end, or
     error: an error that proves nothing) and finding is that finding's record. classify gives a finding's class (harness_check.finding_class)."""
     report = _dict(result.get('report'))
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     record = {'tool': result.get('tool') or 'check', 'outcome': outcome(result), 'kind': result.get('failure_kind'),
               'engine': None, 'stop': None, 'finding': None}
+    if record['outcome'] == 'no verdict' and not findings and isinstance(result.get('error_finding'), dict):
+        # An error that ended the check without a report, such as a TensorMap larger than its buffer (harness_check.failure).
+        found = finding_record(result['error_finding'], kernel)
+        return {**record, 'engine': found if 'error' in found['evidence'] else None}
     if record['outcome'] != 'no verdict' or not findings:
         return record
     operations = operation_lines(findings, kernel)
