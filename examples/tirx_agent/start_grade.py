@@ -97,8 +97,12 @@ def write_json(path, content):
     """Write a JSON file atomically: a reader sees the whole file or none."""
     path.parent.mkdir(parents=True, exist_ok=True)
     scratch = path.with_name(f'.{path.name}.{uuid.uuid4().hex}')
-    scratch.write_text(json.dumps(content, indent=1) + '\n')
-    os.replace(scratch, path)
+    try:
+        scratch.write_text(json.dumps(content, indent=1) + '\n')
+        os.replace(scratch, path)
+    except OSError:
+        scratch.unlink(missing_ok=True)
+        raise
 
 
 def timing_identity(variant, image):
@@ -202,13 +206,25 @@ async def measure_timing(variant, measure):
 
 async def shared_timing(path, variant, identity, measure):
     """The timing stored at path; measured and stored by this process if there is none once it holds the lock.
-    One that is off the recorded latency is returned with the reason ('off') and not stored."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    One that is off the recorded latency is returned with the reason ('off') and not stored. Where the store
+    cannot be written (a full quota), this process measures for its own episodes: only the shared copy is lost."""
+    async def timed():
+        report, off = await measure_timing(variant, measure)
+        timing = {'schema': TIMING_SCHEMA, 'identity': identity, 'timed_at': _now(),
+                  'report': {key: report[key] for key in TIMING if key in report}}
+        return {**timing, 'off': off} if off else timing
+
     while True:
         timing = read_timing(path, variant, identity)
         if timing is not None:
             return timing
-        with open(path.with_suffix('.lock'), 'a') as lock:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock = open(path.with_suffix('.lock'), 'a')
+        except OSError as error:
+            print(f'{variant.id}: start kernel timed for this process only: {error}', flush=True)
+            return await timed()
+        with lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -216,12 +232,12 @@ async def shared_timing(path, variant, identity, measure):
             else:
                 timing = read_timing(path, variant, identity)  # stored since the look above
                 if timing is None:
-                    report, off = await measure_timing(variant, measure)
-                    timing = {'schema': TIMING_SCHEMA, 'identity': identity, 'timed_at': _now(),
-                              'report': {key: report[key] for key in TIMING if key in report}}
-                    if off:
-                        return {**timing, 'off': off}
-                    write_json(path, timing)
+                    timing = await timed()
+                    if 'off' not in timing:
+                        try:
+                            write_json(path, timing)
+                        except OSError as error:
+                            print(f"{variant.id}: start kernel's timing not stored: {error}", flush=True)
                 return timing
         await asyncio.sleep(POLL_SECONDS)
 

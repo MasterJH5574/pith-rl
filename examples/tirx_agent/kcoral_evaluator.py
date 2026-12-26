@@ -22,6 +22,7 @@ import socket
 import sys
 import threading
 import time
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from statistics import median
@@ -699,8 +700,44 @@ def queue_key(now_ns, lease_seconds=None, retry=False):
     return now_ns + int(shift * 1e9)
 
 
+# A ticket no waiter holds is kept under this hidden name and taken again by the next one: on a full quota a file can
+# still be locked and renamed, but not created.
+FREE_TICKET = '.free-'
+
+
+def _free_ticket(tickets):
+    """The locked handle and path of a kept ticket, or None."""
+    for name in os.listdir(tickets):
+        if not name.startswith(FREE_TICKET):
+            continue
+        path = os.path.join(tickets, name)
+        try:
+            handle = open(path, 'r+')
+        except FileNotFoundError:
+            continue  # another waiter took it
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.path.samestat(os.fstat(handle.fileno()), os.stat(path)):
+                return handle, path
+        except (BlockingIOError, FileNotFoundError):
+            pass
+        except BaseException:
+            handle.close()
+            raise
+        handle.close()
+    return None
+
+
+def _keep_ticket(tickets, path):
+    """Put a ticket whose lock the caller holds aside for the next waiter; never raises."""
+    try:
+        os.rename(path, os.path.join(tickets, FREE_TICKET + uuid.uuid4().hex))
+    except OSError:
+        pass
+
+
 def _enqueue(tickets, key=None):
-    """Create and flock this waiter's ticket; return (name, handle).
+    """Take or create, and flock, this waiter's ticket; return (name, handle).
 
     The name orders the queue: the key (queue_key; default the wall-clock nanoseconds now),
     then host, pid and thread to break ties. The ticket is locked under a hidden name and then
@@ -709,24 +746,29 @@ def _enqueue(tickets, key=None):
     os.makedirs(tickets, exist_ok=True)
     key = time.time_ns() if key is None else key
     name = f'{key:020d}-{socket.gethostname()}-{os.getpid()}-{threading.get_ident()}'
-    hidden = os.path.join(tickets, '.' + name)
-    handle = open(hidden, 'w')
+    kept = _free_ticket(tickets)
+    if kept:
+        handle, hidden = kept
+    else:
+        hidden = os.path.join(tickets, '.' + name)
+        handle = open(hidden, 'w')
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
         os.rename(hidden, os.path.join(tickets, name))
     except BaseException:
+        if not kept:
+            try:
+                os.unlink(hidden)
+            except OSError:
+                pass
         handle.close()
-        try:
-            os.unlink(hidden)
-        except OSError:
-            pass
         raise
     return name, handle
 
 
 def _older_live_ticket(tickets, name):
     """Whether a live waiter queued before `name`. Tickets whose flock can be taken belong to
-    dead processes (the kernel released their lock) and are removed."""
+    dead processes (the kernel released their lock) and are put aside for a later waiter."""
     for other in sorted(os.listdir(tickets)):
         if other >= name:
             return False
@@ -742,10 +784,7 @@ def _older_live_ticket(tickets, name):
         except BlockingIOError:
             return True
         else:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+            _keep_ticket(tickets, path)
         finally:
             handle.close()
     return False
@@ -862,8 +901,9 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     expected lease_seconds, or to the front for a retry), and only the oldest live key may take
     a free slot. Without lease_seconds and retry the key is the arrival time: first come, first served.
 
-    If the ticket cannot be created (for example ENOSPC/EDQUOT on a full quota), the waiter
-    falls back to unordered polling for a slot rather than failing the evaluation.
+    A used ticket is kept for the next waiter (FREE_TICKET). If none is kept and none can be created
+    (ENOSPC/EDQUOT on a full quota), the waiter falls back to unordered polling for a slot rather than
+    failing the evaluation.
 
     The head of the queue (no older live ticket, checked on every poll) polls for a free slot
     every HEAD_POLL_SECONDS; every other waiter, and the unordered fallback, every poll_seconds.
@@ -937,10 +977,7 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
                     time.sleep(interval)
         finally:
             if ticket is not None:
-                try:
-                    os.unlink(os.path.join(tickets, name))
-                except OSError:
-                    pass
+                _keep_ticket(tickets, os.path.join(tickets, name))
                 ticket.close()
         index, handle = taken
         timing['slot_acquired'] = time.time()

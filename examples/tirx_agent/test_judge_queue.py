@@ -2,6 +2,7 @@
 
 python3 -m unittest examples.tirx_agent.test_judge_queue -v
 """
+import errno
 import os
 import tempfile
 import threading
@@ -93,6 +94,23 @@ class QueueOrderTests(unittest.TestCase):
         order = self.served_order([('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)],
                                   waiter_env={'TIRX_SLOT_CLASS': 'training', 'TIRX_SLOT_CLASS_CAP': '5'})
         self.assertEqual(order, ['retry', 'short', 'long'])
+
+    def test_kept_tickets_keep_the_order_on_a_full_disk(self):
+        from .kcoral_evaluator import FREE_TICKET
+        waiters = [('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)]
+        self.assertEqual(self.served_order(waiters), ['retry', 'short', 'long'])
+        tickets = os.path.join(self.runtime.name, 'kcoral-tickets')
+        kept = sorted(os.listdir(tickets))
+        self.assertTrue(len(kept) >= 3 and all(name.startswith(FREE_TICKET) for name in kept), kept)
+        inodes = {os.stat(os.path.join(tickets, name)).st_ino for name in kept}
+
+        def full(path, mode='r', *args, **kwargs):  # existing files open, none can be created
+            if mode == 'w' and str(path).startswith(tickets):
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return open(path, mode, *args, **kwargs)
+        with patch('examples.tirx_agent.kcoral_evaluator.open', full, create=True):
+            self.assertEqual(self.served_order(waiters), ['retry', 'short', 'long'])
+        self.assertEqual({os.stat(os.path.join(tickets, name)).st_ino for name in os.listdir(tickets)}, inodes)
 
     def test_an_arrival_time_ticket_sorts_among_shifted_ones(self):
         # Queued last with no shift, an older client's request still goes before a long one queued

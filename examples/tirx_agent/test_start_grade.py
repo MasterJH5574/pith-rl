@@ -2,6 +2,7 @@
 import asyncio
 import copy
 import dataclasses
+import errno
 import fcntl
 import importlib.util
 import io
@@ -314,6 +315,20 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
                 self.path.write_bytes(data)
                 self.assertEqual((await self.shared())['report'], good['report'])
                 self.assertEqual(self.calls, count)
+
+    async def test_a_store_that_cannot_be_written_costs_the_shared_copy_only(self):
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with mock.patch.object(Path, 'write_text', side_effect=full), redirect_stdout(io.StringIO()) as out:
+            timing = await self.shared()
+        self.assertEqual((timing['report']['latency_ms'], self.calls), (timed()['latency_ms'], 1))
+        self.assertIn('timing not stored', out.getvalue())
+        self.assertEqual([p.name for p in self.path.parent.iterdir()], ['t.lock'])
+        self.path = self.root / 'measured-elsewhere' / 't.json'
+        with mock.patch.object(Path, 'mkdir', side_effect=full), redirect_stdout(io.StringIO()) as out:
+            timing = await self.shared()
+        self.assertEqual((timing['report']['latency_ms'], self.calls), (timed()['latency_ms'], 2))
+        self.assertIn('for this process only', out.getvalue())
+        self.assertFalse(self.path.parent.exists())
 
     async def test_an_invalid_measurement_is_not_stored(self):
         async def measure():
