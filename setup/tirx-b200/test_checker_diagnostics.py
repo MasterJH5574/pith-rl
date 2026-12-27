@@ -248,26 +248,14 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
                         self.assertEqual([f['kind'] for f in result['report']['findings']], ['invalid_launch'])
                         self.assertIn('sm_100a', result['report']['findings'][0]['message'])
 
-    def test_alignment_requires_source_linked_native_fault(self):
-        text='warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:load active_mask:0xffffffff: load requires 4-byte alignment on lane 1'
-        for op,msg,expected in [('tirx.ptx.ld_vec',text,'checker_findings'),
-                                ('',text,'checker_execution'),('tirx.ptx.ld_vec','engine timed out','checker_execution')]:
-            finding={'kind':'engine_error','message':msg,'details':{'operation':{'source':{'op_name':op}}}}
-            r=diagnostic({'tool':'racecheck','report':{'verdict':'error','findings':[finding]}})
-            self.assertEqual(r['failure_kind'],expected)
-
     def test_misaligned_vector_store_is_a_finding(self):
-        # The engine names st.v2/v4 "vector store" (io.rs raw_store_vector_physical_ptr_warp).
-        prefix = 'warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:%s active_mask:0xffffffff: '
-        for kind, op, msg, expected in [
-                ('store', 'tirx.ptx.st_vec', 'vector store requires 16-byte alignment on lane 1', 'checker_findings'),
-                ('load', 'tirx.ptx.st_vec', 'vector store requires 16-byte alignment on lane 1', 'checker_execution'),
-                ('store', 'tirx.ptx.st_vec', 'vector store requires at least one value', 'checker_execution'),
-                ('store', 'tirx.ptx.st_vec', 'cp.async source requires 16-byte alignment on lane 1', 'checker_execution')]:
-            finding = {'kind': 'engine_error', 'message': prefix % kind + msg,
-                       'details': {'operation': {'source': {'op_name': op}}}}
+        # The engine's type decides (ERROR_TYPES), never the words of the message.
+        text = 'vector store requires 16-byte alignment on lane 1'
+        for error_type, expected in (('misaligned_load', 'checker_findings'), ('misaligned_store', 'checker_findings'),
+                                     ('misaligned_copy', 'checker_execution'), (None, 'checker_execution')):
+            finding = {'kind': 'engine_error', 'message': text, 'details': {'error_type': error_type}}
             r = diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}})
-            self.assertEqual(r['failure_kind'], expected, msg)
+            self.assertEqual(r['failure_kind'], expected, error_type)
         for col, expected in ((2, 'checker_findings'), (8, None)):  # 4 bytes into a row; 16 bytes
             self.path.write_text(self.VECTOR_STORE.replace('COL', str(col)))
             for mode in ('synccheck', 'racecheck'):
