@@ -70,7 +70,7 @@ def uninitialized(line, allocation=3):
     """As the checker reports it: anchored only to the kernel's definition."""
     return {'status': 'review', 'kind': 'uninitialized_read',
             'message': f'shared memory read [2856, 2856+4) from allocation#{allocation} includes uninitialized byte '
-                       '2856 was materialized with zero',
+                       '2856, which nothing has written; the simulator used 0x41 for each such byte',
             'details': {'status': 'review', 'kind': 'uninitialized_read', 'space': 'shared',
                         'allocation': allocation, 'byte_offset': 2856, 'byte_len': 4,
                         'source_anchor': {'scope': 'kernel', 'kernel_index': 0, 'source_text': 'kernel k',

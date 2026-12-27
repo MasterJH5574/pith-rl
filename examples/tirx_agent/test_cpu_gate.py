@@ -777,7 +777,8 @@ class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):
 
 
 UNINIT = {'status': 'review', 'kind': 'uninitialized_read',
-          'message': 'shared memory read [0, 0+4) from allocation#3 includes uninitialized byte 0 was materialized with zero'}
+          'message': 'shared memory read [0, 0+4) from allocation#3 includes uninitialized byte 0, '
+                     'which nothing has written; the simulator used 0x41 for each such byte'}
 SHARED_MISS = {'status': 'error', 'kind': 'oob', 'message': 'warp 10 failed: out-of-bounds access: raw shared address '
                '18720 exceeds allocation or does not name a declared shared-memory view'}
 RACE = {'status': 'error', 'kind': 'data_race', 'message': 'unordered write/read on allocation#0:[0, 4)'}

@@ -1491,7 +1491,7 @@ class WhereAndStopTests(HarnessTool):
 
     def test_without_a_line_it_says_what_is_known(self):
         uninitialized = anchored('shared memory read [32224, 32224+4) from allocation#6 includes uninitialized byte '
-                                 '32224 was materialized with zero', 'uninitialized_read', 'review')
+                                 '32224, which nothing has written; the simulator used 0x41 for each such byte', 'uninitialized_read', 'review')
         self.assertEqual(self.where(uninitialized),
                          'no kernel.py line recorded for the operation; the finding is attributed to the whole kernel '
                          '(kernel.py:1 `@kernel`), not to one statement')
