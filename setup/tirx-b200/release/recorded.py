@@ -15,6 +15,15 @@ KEEP = Path(os.environ['RELEASE_KEEP'])
 def no_verdict(t): return any(c[0] == 'passed' and c[2] in (None, 'error', 'incomplete') for c in t['checks'].values())
 
 
+def agrees(row, checks):
+    """The recorded result, or for a row with "varies" the same status, failure kind and verdict with at least the recorded kinds. Where the row's "one_of" names
+    the kinds a check may stop at, that check reports one or more of these and nothing else."""
+    if checks == row['expected']: return True
+    if not row.get('varies') or {k: v[:3] for k, v in checks.items()} != {k: v[:3] for k, v in row['expected'].items()}: return False
+    allowed = row.get('one_of', {})
+    return all(bool(checks[k][3]) and set(checks[k][3]) <= set(allowed[k]) if k in allowed else set(v[3]) <= set(checks[k][3]) for k, v in row['expected'].items())
+
+
 async def main():
     first = {'first': True, 'rest': False}[sys.argv[1]]
     sources = Path(json.loads(Path(os.environ['RELEASE_SITE']).read_text())['recorded_kernels'])
@@ -28,7 +37,7 @@ async def main():
         kept = KEEP / f"{r['name']}.json"; tries = json.loads(kept.read_text()) if kept.is_file() else []
         source = (sources / f"{r['sha256']}.py").read_text(); assert hashlib.sha256(source.encode()).hexdigest() == r['sha256'], r['name']
         now = int(os.environ.get('RELEASE_GATE_GB') or 64); tries = [t for t in tries if (t.get('gate_gb') or 64) >= now]  # with less memory it says nothing of this run
-        same = lambda t: not t['error'] and not no_verdict(t) and not r.get('no_verdict') and (t['checks'] == r['expected'] or bool(r.get('varies')) and {k: v[:3] for k, v in t['checks'].items()} == {k: v[:3] for k, v in r['expected'].items()} and all(set(v[3]) <= set(t['checks'][k][3]) for k, v in r['expected'].items()))
+        same = lambda t: not t['error'] and not no_verdict(t) and not r.get('no_verdict') and agrees(r, t['checks'])
         while not any(map(same, tries)) and len(tries) < 2:
             x = await gate(source, r['task'], name=f"{r['name']}-{len(tries)}", run=run, limit=r.get('limit'))
             if x['exit'] is None: broke.append(f"{r['name']}: {x['error'][:200]}"); print('NONE', broke[-1], flush=True); return  # the node's fault: not kept, so the next run asks again
