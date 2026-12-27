@@ -6,8 +6,9 @@ from pathlib import Path
 import image_tests as inside
 from runtime import OUT, REPO, ROOTFS, SETUP, finish, side_by_side
 
-ORACLES = ['test_attention_oracles', 'test_task_oracles', 'test_selection_oracles', 'test_gemm_oracle', 'test_b200_numerics']
 AGENT = REPO / 'examples/tirx_agent'
+# Large arrays: these run in the part with the most memory. By name, so that the oracles of a new task are among them.
+ORACLES = [*sorted(p.stem for p in AGENT.glob('test_*_oracle*.py')), 'test_b200_numerics']
 M = Path(ROOTFS or '/none') / 'opt/tirx-docs/tirx-wiki/references'
 ENV = {k: v for k, v in os.environ.items() if k not in ('TIRX_KNOWLEDGE_BASE', 'TIRX_SANDBOX_BACKEND')}  # tests expect the defaults and set what they need
 ENV.update(TIRX_KB_TREE=str(M / 'repos/tirx-kernels'), TIRX_KB_DOCS=f'{ROOTFS}/opt/tirx-docs', PTX_ISA_MANUAL=str(M / 'manuals/ptx_isa.rst'),
