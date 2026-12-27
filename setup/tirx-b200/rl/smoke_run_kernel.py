@@ -69,7 +69,7 @@ CASES = [
     ('not-whole-command', f"cd /workspace && {GPU} {S}affine.py", 2, ['the last command of a run_command', '--cpu'], ['[GPU run']),
     ('choose-entry-refused', f'{RUN} two.py', 2, ['defines 2 kernels', '--entry'], []),
     ('choose-entry', f"{RUN} two.py --entry second --expect 'Y=np.full(32, 2.0)'", 0, ['expect Y: MATCH'], []),
-    ('wrong-shape-refused', f"{RUN} affine.py --set 'X=np.zeros((3, 3))'", 2, ['has shape (8, 8)'], []),
+    ('wrong-shape-refused', f"{RUN} affine.py --set 'X=np.zeros((3, 3))'", 2, ['declared float32[8, 8]', 'has shape (3, 3)'], []),
     ('unknown-parameter-refused', f"{RUN} affine.py --set 'Q=1'", 2, ['has no parameter Q'], []),
     ('python-error', f"cd /workspace/samples && printf 'def broken(:\\n' > bad.py && python {run_tool.PATH} --cpu bad.py", 1,
      ['SyntaxError'], []),
@@ -103,7 +103,7 @@ GPU_CASES = [
     ('gpu-bench', f"{GPU} {S}affine.py --bench", 0, ['bench:', 'us per launch'], []),
     ('gpu-profile', f"{GPU} {S}affine.py --profile", 0, ['profile:'], []),
     ('gpu-entry-refused', f"{GPU} {S}two.py", 2, ['defines 2 kernels'], []),
-    ('gpu-wrong-shape', f"{GPU} {S}affine.py --set 'X=np.zeros((3, 3))'", 2, ['has shape (8, 8)'], []),
+    ('gpu-wrong-shape', f"{GPU} {S}affine.py --set 'X=np.zeros((3, 3))'", 2, ['declared float32[8, 8]', 'has shape (3, 3)'], []),
     ('gpu-missing-file', f"{GPU} /workspace/samples/none.py", 2, ['is not a regular file'], ['[GPU run']),
 ]
 # The tirx-harness tools (kcoral_*), through the same controller path.
