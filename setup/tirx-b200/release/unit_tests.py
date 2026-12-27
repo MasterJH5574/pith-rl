@@ -1,7 +1,9 @@
 """unit_tests.py rest | oracles | own (the release check's own test): the checkout's tests that need no sandbox, each module (of the oracles each class) in a process of its own, with the image's
 files where a test reads them. A failed one is run once more and told. Skipped tests are told by name, but for those that image_tests.py runs in the image.
-"rest" also fails when a test file exists that neither this nor image_tests.py runs: a new test file cannot be forgotten."""
-import asyncio, glob, os, re, sys, unittest
+"rest" also fails when a test file exists that neither this nor image_tests.py runs: a new test file cannot be forgotten.
+A stopped run goes on: what passed is kept beside the results of its key (RELEASE_KEEP), so only the others run again. Each row also has the files that were open by then,
+and they count as opened by the run that goes on: step.py judges every file that a result depends on."""
+import asyncio, glob, json, os, re, sys, unittest
 from pathlib import Path
 import image_tests as inside
 from runtime import OUT, REPO, ROOTFS, SETUP, finish, side_by_side
@@ -35,6 +37,11 @@ def work(part):
     return out
 
 
+def opened():
+    """The files of the checkout that this run's processes have opened so far (audit/)."""
+    return sorted({l for f in Path(os.environ['RELEASE_AUDIT_OUT']).iterdir() for l in f.read_text(errors='replace').splitlines()})
+
+
 def flat(suite):
     for t in suite:
         if isinstance(t, unittest.TestSuite): yield from flat(t)
@@ -42,11 +49,15 @@ def flat(suite):
 
 
 async def main():
-    part = sys.argv[1]; bad, again, skipped, count, forgotten = [], [], [], [0], []
+    part = sys.argv[1]; bad, again, skipped, count, forgotten, before = [], [], [], [0], [], set()
     if part == 'rest': forgotten = sorted({p.stem for p in SETUP.glob('test_*.py')} - {*inside.GATE, *inside.DATA, 'test_optimization_resume'})
     in_image = {n.split('.')[1] for n in inside.AGENT if '.' in n} | {n.split('.')[0] for n in inside.AGENT if '.' not in n} | {n.split('.')[-1] for n in inside.AGENT}
 
     async def one(label, folder, name):
+        kept = Path(os.environ['RELEASE_KEEP']) / f"{label.replace('/', '-').replace(' ', '-')}.json"
+        if kept.is_file():
+            row = json.loads(kept.read_text()); count[0] += row['tests']; skipped.extend(row['skipped']); again.extend([label] * row['again']); before.update(row['opened'])
+            print(label, 'passed before:', row['tests'], 'tests', flush=True); return
         for n in (1, 2):
             p = await asyncio.create_subprocess_exec(sys.executable, '-m', 'unittest', '-v', name, cwd=folder, env=ENV, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             text = (await p.communicate())[0].decode(errors='replace'); (OUT / f"{label.replace('/', '-')}.{n}.txt").write_text(text)
@@ -56,10 +67,14 @@ async def main():
             if p.returncode == 0: break
         if p.returncode: bad.append(f"{label}: {len(failed)} tests: {'; '.join(raised[:3]) or text[-300:]} | {failed[:3]}")
         elif n == 2: again.append(label)
-        count[0] += int((re.search(r'^Ran (\d+)', text, re.M) or [0, 0])[1])
+        ran, own = int((re.search(r'^Ran (\d+)', text, re.M) or [0, 0])[1]), []; count[0] += ran
         for test, where, why in re.findall(r'^(\w+) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. skipped (.*)$', text, re.M):
-            if not in_image & {*where.split('.')}: skipped.append(f'{where} ({why[:80]})')
+            if not in_image & {*where.split('.')}: own.append(f'{where} ({why[:80]})')
+        skipped.extend(own)
+        if p.returncode == 0:
+            tmp = kept.with_suffix('.new'); tmp.write_text(json.dumps({'tests': ran, 'skipped': own, 'again': n == 2, 'opened': opened()})); os.replace(tmp, kept)
     todo = work(part); await side_by_side([one(*w) for w in todo], 8 if part == 'oracles' else 4)
+    if before: (Path(os.environ['RELEASE_AUDIT_OUT']) / 'kept').write_text('\n'.join(sorted(before)) + '\n')
     if forgotten: bad.append(f'no part of the release check runs {forgotten}')
     finish(not bad, f'{len(bad)} of {len(todo)} failed: ' + ' | '.join(bad[:6]), [f'passed only on the second try: {" ".join(again)}'] * bool(again) + [f'skipped: {s}' for s in sorted(set(skipped))], tests=count[0], skipped=skipped)
 
