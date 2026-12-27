@@ -1,4 +1,40 @@
 {
  "version": 12,
- "waivers": {}
+ "waivers": {
+  "run:937360e15473-1227T092959--fs-mbz-gpu-637": {
+   "node": "fs-mbz-gpu-637",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-637 was preempted at 10:37 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  },
+  "run:b8bfbd14d6b1-1227T125307--fs-mbz-gpu-946": {
+   "node": "fs-mbz-gpu-946",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-946 was preempted at 13:00 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  },
+  "run:b8bfbd14d6b1-1227T131008--fs-mbz-gpu-959": {
+   "node": "fs-mbz-gpu-959",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-959 was preempted at 13:27 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  },
+  "run:c04bfebef0a3-1227T110214--fs-mbz-gpu-681": {
+   "node": "fs-mbz-gpu-681",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-681 was preempted at 11:17 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  },
+  "run:c04bfebef0a3-1227T112639--fs-mbz-gpu-574": {
+   "node": "fs-mbz-gpu-574",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-574 was preempted at 11:42 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  },
+  "run:c04bfebef0a3-1227T120325--fs-mbz-gpu-500": {
+   "node": "fs-mbz-gpu-500",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-500 was preempted at 12:41 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  },
+  "run:f17ebfbf0b2c-1227T085220--fs-mbz-gpu-524": {
+   "node": "fs-mbz-gpu-524",
+   "expires": 13,
+   "reason": "the allocation of fs-mbz-gpu-524 was preempted at 09:08 UTC on December 27, 2026, before the results on it were collected; the log of the run on the shared disk names no unexplained failure, and every check was repeated by another run"
+  }
+ }
 }
