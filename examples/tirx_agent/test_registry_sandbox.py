@@ -1050,9 +1050,13 @@ class TaskMountTests(unittest.TestCase):
             else:
                 self.skipTest('no process namespaces here')
 
+            # As the worker starts it: TERM and INT with their default effect, which unshare takes away, and no SSH_CLIENT, with
+            # which bash takes a first shell for sshd's and does not read BASH_ENV.
+            env = ['env', '--default-signal=TERM,INT', '-u', 'SSH_CLIENT', '-u', 'SSH2_CLIENT']
+
             def run(command, *environment):
                 begun = time.monotonic()
-                result = enroot_worker.execute([*own, 'env', *environment, '/bin/bash', '-c', command], timeout=30, limit=16000)
+                result = enroot_worker.execute([*own, *env, *environment, '/bin/bash', '-c', command], timeout=30, limit=16000)
                 self.assertLess(time.monotonic() - begun, 10)
                 self.assertAlmostEqual(result['wall_seconds'], time.monotonic() - begun, delta=1)
                 return result['exit_code'], result['stdout'].decode(), result['stderr'].decode()
