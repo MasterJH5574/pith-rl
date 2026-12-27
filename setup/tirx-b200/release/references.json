@@ -230,6 +230,83 @@
    "library_forms": {},
    "bytes": 67108864,
    "bytes_why": "only the new tokens of the cache are written"
+  },
+  "causal_conv_silu": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "b951233fbfa7c105",
+   "library_forms": {}
+  },
+  "causal_conv_silu:n2048_t4096_c5376_w4": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "aac5f84901f64550",
+   "library_forms": {}
+  },
+  "attention_residual": {
+   "recorded": "2026-12-25",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "01b690a3676f4733",
+   "library_forms": {}
+  },
+  "attention_residual:m2048_k2_h7168": {
+   "recorded": "2026-12-25",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "f6d3e79cff14a132",
+   "library_forms": {}
+  },
+  "top_k_varlen": {
+   "recorded": "2026-12-24",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "2eddf9e7c4390c21",
+   "library_forms": {
+    "FlashInfer top_k_ragged_transform (deterministic, ties small)": {
+     "ms": 0.038528,
+     "at": "2026-12-24"
+    }
+   }
+  },
+  "block_sparse_attention": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "caffdcb4c0ba358e",
+   "library_forms": {}
+  },
+  "block_sparse_attention:t16380_h4_d128": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "9dfa83a133e4f366",
+   "library_forms": {}
+  },
+  "gemm_bf16_fp8": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "6a93e0ba34c4980a",
+   "library_forms": {}
+  },
+  "video_qkv_projection": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "0ae4c642707c1a72",
+   "library_forms": {}
+  },
+  "gemm_bf16_nvfp4:m128_n17920_k5120": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "b315ba067bc0734b",
+   "library_forms": {}
+  },
+  "gemm_bf16_nvfp4": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "1d292291d286d49b",
+   "library_forms": {}
+  },
+  "paged_gqa_decode_fp8kv": {
+   "recorded": "2026-12-26",
+   "timing_sha256": "bd72a1519f6f633d",
+   "control_sha256": "2d1e197734eb32f8",
+   "library_forms": {}
   }
  }
 }

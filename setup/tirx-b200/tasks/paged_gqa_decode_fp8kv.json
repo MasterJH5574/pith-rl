@@ -1,6 +1,6 @@
 {
   "name": "paged_gqa_decode_fp8kv",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Paged GQA decode attention over an FP8 KV cache, head dimension 256: 16 sequences of one BF16 query token [16, 16, 256] against E4M3 pages [576, 64, 4, 256] with one float32 scale for the keys and one for the values (page table, lengths 256..4096), BF16 O.",
   "entry": "paged_gqa_decode_fp8kv",
   "parameters": ["Q", "K_CACHE", "V_CACHE", "K_SCALE", "V_SCALE", "PAGE_TABLE", "KV_LEN", "O"],

@@ -1370,48 +1370,183 @@
         "version": "v0.6.18",
         "sha256": "2d16fcbcc08ccabfc7f535dccacd446dcbe37ab3cfd18a8a95a51dddcab5deb3"
       }
-    }
-  },
-  "pending": {
+    },
     "causal_conv_silu_bf16_b200_2048_4096_5376_w4_v1": {
+      "reference_ms": 0.0610715,
+      "reference_from": "control",
+      "control_ms": 0.0610715,
+      "pytorch_ms": 0.350336,
+      "pytorch_range_ms": [
+        0.350048,
+        0.35111950000000003
+      ],
+      "requests": 9,
       "worker": "causal_conv_silu_n2048_t4096_c5376_w4_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh causal_conv_silu --shape n2048_t4096_c5376_w4 (control rl/controls/causal_conv_silu_n2048_t4096_c5376_w4.py), then record it with rl/record_calibration.py"
-    },
-    "video_qkv_projection_bf16_b200_512_16_128_5376_v1": {
-      "worker": "video_qkv_projection_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh video_qkv_projection (control rl/controls/video_qkv_projection.py), then record_calibration.py moves this entry into tasks"
-    },
-    "gemm_bf16_nvfp4_b200_512_4096_4096_v1": {
-      "worker": "gemm_bf16_nvfp4_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_nvfp4 (control rl/controls/gemm_bf16_nvfp4.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "gemm_bf16_nvfp4_b200_128_17920_5120_v1": {
-      "worker": "gemm_bf16_nvfp4_m128_n17920_k5120_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh gemm_bf16_nvfp4 --shape m128_n17920_k5120 (control rl/controls/gemm_bf16_nvfp4_m128_n17920_k5120.py), then record it with rl/record_calibration.py"
-    },
-    "gemm_bf16_fp8_b200_512_3584_3584_v1": {
-      "worker": "gemm_bf16_fp8_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gemm_bf16_fp8 (control rl/controls/gemm_bf16_fp8.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1": {
-      "worker": "paged_gqa_decode_fp8kv_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh paged_gqa_decode_fp8kv (control rl/controls/paged_gqa_decode_fp8kv.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+      "worker_sha256": "5d3d874b926c4e4f45927587fcfd586e7a9226d301f16891e5f578f33474e9ab",
+      "reference_sha256": "6057cdbd317f36c084f86373681a44ede3d0d249b4d8e7fb099e667ace969d1d",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     },
     "block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1": {
+      "reference_ms": 0.0610395,
+      "reference_from": "control",
+      "control_ms": 0.0610395,
+      "pytorch_ms": 0.10519999999999999,
+      "pytorch_range_ms": [
+        0.1038725,
+        0.136832
+      ],
+      "requests": 9,
       "worker": "block_sparse_attention_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): the recorded times were for an older oracle and case; calibrate again with calibrate_registry_task.sh block_sparse_attention (control rl/controls/block_sparse_attention.py), then record it with rl/record_calibration.py"
+      "worker_sha256": "c470c0df8490306367ddea4aaf43fa1f50789d1eb9ce3dcc375a1f148aca02fa",
+      "reference_sha256": "76b728e9e9a3547200967890a775e4844674d906617a3e3cae770d75057909e7",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     },
     "block_sparse_attention_bf16_b200_16380_4_128_q128_k64_v1": {
+      "reference_ms": 0.07502400000000001,
+      "reference_from": "control",
+      "control_ms": 0.07502400000000001,
+      "pytorch_ms": 0.14351999999999998,
+      "pytorch_range_ms": [
+        0.14116800000000002,
+        0.176944
+      ],
+      "requests": 9,
       "worker": "block_sparse_attention_t16380_h4_d128_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): the recorded times were for an older oracle and case; calibrate again with calibrate_registry_task.sh block_sparse_attention --shape t16380_h4_d128 (control rl/controls/block_sparse_attention_t16380_h4_d128.py), then record it with rl/record_calibration.py"
+      "worker_sha256": "66e7bf15113e9379386eb5ac0a77d2ea554d4e4f7471351d5368848692b68b7e",
+      "reference_sha256": "7719e517105752cfadfe9c84209e46103c00bd996c4bb555687073fc1f13b67d",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_fp8_b200_512_3584_3584_v1": {
+      "reference_ms": 0.035232,
+      "reference_from": "control",
+      "control_ms": 0.035232,
+      "pytorch_ms": 0.061744,
+      "pytorch_range_ms": [
+        0.040704000000000004,
+        0.08195150000000001
+      ],
+      "requests": 9,
+      "worker": "gemm_bf16_fp8_worker.py",
+      "worker_sha256": "a5631246d21fba86df591201123d75c79b90cbce876b72ca639cb697835a05c9",
+      "reference_sha256": "899a9ae56a632cce54df781e1211ed81cec4e73391e465038897276578c0845f",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "video_qkv_projection_bf16_b200_512_16_128_5376_v1": {
+      "reference_ms": 0.051984,
+      "reference_from": "control",
+      "control_ms": 0.051984,
+      "pytorch_ms": 0.8699835,
+      "pytorch_range_ms": [
+        0.85856,
+        0.942017
+      ],
+      "requests": 9,
+      "worker": "video_qkv_projection_worker.py",
+      "worker_sha256": "712310d894a03cf56f545e0cf2a7d6edc07402b99c21f75e5d84957126ed9b37",
+      "reference_sha256": "3d538e3752a8909b193d888f879b05246c2557ce1760dfab0f86cc41cb16e970",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_nvfp4_b200_128_17920_5120_v1": {
+      "reference_ms": 0.051584,
+      "reference_from": "control",
+      "control_ms": 0.051584,
+      "pytorch_ms": 0.111248,
+      "pytorch_range_ms": [
+        0.111184,
+        0.11136
+      ],
+      "requests": 9,
+      "worker": "gemm_bf16_nvfp4_m128_n17920_k5120_worker.py",
+      "worker_sha256": "4fe3b878338a747c190624367446c20dc8ee1fea0edbed3208266935d339956c",
+      "reference_sha256": "b164fb8b0b155b9c079f68795925875acccbaf3a92bdc2bd055bfc437a30b81a",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_nvfp4_b200_512_4096_4096_v1": {
+      "reference_ms": 0.035103999999999996,
+      "reference_from": "control",
+      "control_ms": 0.035103999999999996,
+      "pytorch_ms": 0.070256,
+      "pytorch_range_ms": [
+        0.059408,
+        0.108864
+      ],
+      "requests": 9,
+      "worker": "gemm_bf16_nvfp4_worker.py",
+      "worker_sha256": "a774e19ed60da7db54aac8120410b4de7adaf829ab045ce518d5cb5ea3c81f0a",
+      "reference_sha256": "b3b993f206eb1934b1f72c29af21938c04a45c30278f99feed0a26d878aa8b28",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1": {
+      "reference_ms": 0.0308155,
+      "reference_from": "control",
+      "control_ms": 0.0308155,
+      "pytorch_ms": 6.0670885000000006,
+      "pytorch_range_ms": [
+        5.223190000000001,
+        9.413969999999999
+      ],
+      "requests": 9,
+      "worker": "paged_gqa_decode_fp8kv_worker.py",
+      "worker_sha256": "7828eab47f0b4cbd5140fa814c38669ae93f3c781e1ff08b23cef90aace9cfc5",
+      "reference_sha256": "c708f05ff9ade6fa8c101952db43d0114fbb4dba5afca9ce3f044f4bd0791b35",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
-  }
+  },
+  "pending": {}
 }

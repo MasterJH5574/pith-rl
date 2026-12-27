@@ -2315,6 +2315,7 @@ class CompressedWeightGemm(BlockScaledGemm):
 
 class GemmBf16Nvfp4Tests(CompressedWeightGemm, unittest.TestCase):
     TASK = 'gemm_bf16_nvfp4'
+    ACTIVE = True
     ONE_SIGN = 'e4m3_subnormal_scales'
     WRONG = {**CompressedWeightGemm.WRONG,
              'block_scales_ignored': ({'sfb': 'ignored'}, None),
@@ -2355,6 +2356,7 @@ class GemmBf16Nvfp4Tests(CompressedWeightGemm, unittest.TestCase):
 
 class GemmBf16Fp8Tests(CompressedWeightGemm, unittest.TestCase):
     TASK = 'gemm_bf16_fp8'
+    ACTIVE = True
     ONE_SIGN = 'e4m3_subnormal_codes'
 
     def inputs(self):
@@ -2497,6 +2499,7 @@ class Nvfp4T512D14336Tests(Nvfp4Tests):
 
 class GemmBf16Nvfp4M128N17920K5120Tests(GemmBf16Nvfp4Tests):
     SHAPE = 'm128_n17920_k5120'
+    CALIBRATED = True
 
 
 class ShapeOracleCopyTests(unittest.TestCase):

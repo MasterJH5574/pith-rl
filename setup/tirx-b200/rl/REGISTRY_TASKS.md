@@ -463,7 +463,7 @@ BF16 channels, 8 earlier blocks. Step 4 does not apply. FlashInfer 0.6.18 and ti
   Triton version, with the same omissions, took 64.3 us.
 
 Video query, key and value projection (`video_qkv_projection`, `video_qkv_projection_bf16_b200_512_16_128_5376_v1`,
-cpu_only, for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16
+for evaluation: `training_hold`): the second half of FlashInfer main's `minimax_h3_bf16_pre_attention`, a BF16
 GEMM of 512 x 6144 x 5376 whose Q and K heads are normalized and rotated by a 3D position. Step 4 does not apply. The
 input norm, AdaLN and the packing for several GPUs are left out. FlashInfer 0.6.18 has no such kernel. Of tirx_kernels,
 the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and a rotation, but no norm and another output.
@@ -486,7 +486,7 @@ the projection for MXFP8 with a rotary embedding is nearest: it has the GEMM and
   GPU node. It passes NumSim on every case.
 - 512 tokens, below the 20 us rule (the compute bound is near 14 us): the CPU checks took 337 s at 768 and 462 s at 1024.
 
-GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_512_4096_4096_v1`, December 24, `cpu_only`): BF16
+GEMM with NVFP4 weights (`gemm_bf16_nvfp4`, `gemm_bf16_nvfp4_b200_512_4096_4096_v1`, December 24): BF16
 activations of 512 tokens times a 4096x4096 projection of Llama 3.1 8B in `nvfp4_gemm`'s weight format, BF16 out;
 FlashInfer's `mm_bf16_fp4`. Step 4 does not apply; step 5 remains.
 - The weights stay compressed in memory, so a kernel decodes them on the way to a BF16 MMA; no tensor-core
@@ -510,7 +510,7 @@ Its second shape, `m128_n17920_k5120` (for evaluation), is one branch of Phi-4's
 weights, 52 MB with their scales, each decoded for 128 rows. In the default shape 512 rows share each decoded weight. The control
 has 140 tiles of 128x128.
 
-GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_512_3584_3584_v1`, December 24, `cpu_only`, for evaluation:
+GEMM with FP8 weights (`gemm_bf16_fp8`, `gemm_bf16_fp8_b200_512_3584_3584_v1`, December 24, for evaluation:
 `training_hold` keeps it out of `tasks.jsonl`): `gemm_bf16_nvfp4` with E4M3 codes and one FP32 scale for the whole matrix,
 to see whether its skill carries over. The shape is Qwen2.5 7B's query projection on 512 tokens; FlashInfer's `mm_bf16_fp8`
 was added after 0.6.18, the judge's version. This is not MXFP8: no block scales, and the activations are BF16.
@@ -542,7 +542,7 @@ December 24): the 2048 largest of up to 65536 FP32 scores in each of 64 rows, as
 - The scores steer the kernel, so synccheck and racecheck need the run on the public case's data (`training_hold`).
 
 Paged decode over an FP8 KV cache (`paged_gqa_decode_fp8kv`, `paged_gqa_decode_fp8kv_e4m3_b200_16_16_4_256_p64_v1`,
-December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does not apply; step 5 remains.
+December 24, active December 26): `paged_gqa_decode` with K and V in E4M3.
 - One FP32 scale for the keys and one for the values, which multiply, as FlashInfer's paged decode takes them (`k_scale`,
   `v_scale`). FlashInfer also has scales per head as an option; the task does not use them.
 - Shapes, page table, lengths, cases and tolerance are `paged_gqa_decode`'s, whose oracle module it imports: a change of
@@ -553,9 +553,11 @@ December 24, `cpu_only`): `paged_gqa_decode` with K and V in E4M3. Step 4 does n
   applied twice or as divisors, subnormal codes flushed or read as normal, dropped signs, E5M2 or int8 codes, and
   neighbouring elements exchanged.
 - The Torch baseline decodes the pages with `torch.float8_e4m3fn` inside the timed part, as a kernel has to.
-- The control is `rl/controls/paged_gqa_decode.py` with the decoding added and up to four pages loaded ahead by TMA. One
-  CTA has a whole sequence, so the longest one bounds its time: 3604 positions of 512 bytes, about 34 us at one SM's share
-  of 8 TB/s (all 31744 positions of the timed case: 8 us).
+- The control splits the sequences: clusters of four CTAs, 128 CTAs in all, each cluster for one KV head of a long and a
+  short sequence, paired by rank on the GPU, and a merge of the partial softmax results over the cluster. In the timed
+  case every CTA has 15 or 16 pages. It takes 30.8 us. Until December 26 one CTA had a whole sequence: 132.5 us on B200, for 3604
+  positions in the longest one. FlashInfer 0.6.18 takes 64.0 us, with the lengths, the split and the scales
+  prepared on the host. Reading all 31744 positions of the timed case at 8 TB/s takes 8 us.
 
 Block-sparse attention (`block_sparse_attention`, `block_sparse_attention_bf16_b200_8160_8_128_q128_k64_v1`,
 active December 24): the attention of video diffusion models. 8160 BF16 tokens, 8 heads of dimension 128, no causal mask; each
@@ -582,7 +584,7 @@ until synccheck and racecheck run on its lists and its first 20 rollouts are in.
   64). The kernel library's three block-sparse kernels follow the same shapes: the closest (vsa, blk64) has this layout
   and 64-token key blocks, but 64-row query blocks and one length for all lists. None has 128 rows by 64 tokens with
   offsets, a partial last block and empty lists; a port has to change these.
-- Calibration: PENDING. One request each gave 61.2 us and, for the second shape, 75.0 us. The matrix products of the
+- The control takes 61.0 us and, for the second shape, 75.0 us. The matrix products of the
   timed lists are 25.0 GFLOP, 11 us at the 2243 TFLOP/s of `tcgen05` in BF16; reading Q, K and V and writing O takes
   about 29 us.
 - The PyTorch form is FlexAttention with the lists as its block mask, compiled as a whole: three kernels and no wait for
@@ -709,3 +711,12 @@ Move the entry from `harness-calibration.json` `pending` into `tasks`. Then set 
 `test_task_registry`'s golden record pins `TASK_IDS`, the prepare_data rows and the calibration
 tasks. Those fields change on purpose when a task is activated, so update them in the same commit.
 The GEMM entries must stay identical.
+
+Times of the new tasks (December 26, nine judge requests of each shape, all correct; a wrong kernel of each shape was refused). The
+control is the reference of every one: causal_conv_silu n2048_t4096_c5376_w4 61.07 us, block_sparse_attention 61.04 us and
+t16380_h4_d128 75.02 us, video_qkv_projection 51.98 us, gemm_bf16_nvfp4 35.10 us and m128_n17920_k5120 51.58 us, gemm_bf16_fp8 35.23 us,
+paged_gqa_decode_fp8kv 30.82 us (30.67 to 31.06).
+The best correct PyTorch forms of the two compressed-weight GEMMs take 60.8 us (NVFP4) and 72.6 us (FP8), of which kernels run for
+34 us and 26 us. The requests ran on a tree whose oracles, workers, controls and timer have this tree's bytes, but with gate11's other
+judge files (task_worker.py, measure_launcher.py, staged_measure.py, public_case.py and the contract files), so record_calibration.py
+accepted them there and refuses them here; the entries were carried over.
