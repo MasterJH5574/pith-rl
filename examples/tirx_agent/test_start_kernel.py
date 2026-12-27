@@ -28,7 +28,7 @@ SLOW_MEDIAN = {'gqa_varlen_prefill', 'gemm_mlp', 'gqa_prefill_d256', 'gqa_window
 WITH_BEST = {'gqa_prefill_d256', 'gqa_window_attention', 'gdn_verify'}
 # Of the tasks above and these, a start may be of another shape than the default one: the rungs of each (task, shape).
 SHAPED = {('attention_residual', None): {'slow', 'median'}, ('attention_residual', 'm2048_k2_h7168'): {'slow', 'median'},
-          ('gemm_bf16_nvfp4', None): {'slow', 'median'}, ('gemm_bf16_nvfp4', 'm128_n17920_k5120'): {'slow', 'median'},
+          ('gemm_bf16_nvfp4', None): {'slow', 'median'}, ('gemm_bf16_nvfp4', 'm128_n17920_k5120'): {'slow'},
           ('gemm_bf16_fp8', None): {'slow', 'median', 'best'}, ('paged_gqa_decode', None): {'slow', 'median'},
           ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'): {'slow', 'median', 'best'},
           ('grouped_gemm', None): {'slow', 'median'}, ('top_k_varlen', None): {'slow'}, ('video_qkv_projection', None): {'slow'}}
