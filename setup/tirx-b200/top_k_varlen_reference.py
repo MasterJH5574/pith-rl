@@ -99,21 +99,36 @@ def _early(rng, n):
     return -1.0 * (np.arange(n) // 7)
 
 
+def _tied_end(rng, n):
+    """The last 2 to 5 scores are equal. In a row longer than K the cut falls among them: at least one is chosen and
+    at least one is not. In a shorter row all are chosen."""
+    ties = min(int(rng.integers(2, 6)), n)
+    chosen = rng.integers(max(1, ties - (n - K)), ties) if n > K else ties
+    x = rng.uniform(-1, 0, size=n)
+    x[rng.permutation(n - ties)[:K - chosen]] += 2
+    x[n - ties:] = 0.5
+    return x
+
+
 KINDS = {'normal': _normal, 'ties': _ties, 'last_bits': _last_bits, 'all_equal': _all_equal, 'late': _late,
-         'negative': _negative, 'wide': _wide, 'early': _early}
+         'negative': _negative, 'wide': _wide, 'early': _early, 'tied_end': _tied_end}
+
+
+def _row(rng, length, kind):
+    """S scores: a row of this kind and, past its length, the largest finite value, values above and values among its
+    scores."""
+    rest = np.resize([3.0e38, 1.0e30, 2.0, 0.0], S - length)
+    if length:
+        rest[4:] = rng.permutation(rest[4:])
+    return np.concatenate([KINDS[kind](rng, length) + 0.0, rest])
 
 
 def _case(rng, lengths, kinds):
-    """Rows of these lengths and kinds (repeated as needed). Past its length a row holds the largest finite value,
-    values above and values among its scores."""
+    """Rows of these lengths and kinds (repeated as needed)."""
     lengths = np.array(np.resize(lengths, B), dtype='int32')
     scores = np.empty((B, S), dtype='float32')
     for b, length in enumerate(lengths):
-        rest = np.resize([3.0e38, 1.0e30, 2.0, 0.0], S - length)
-        if length:
-            rest[4:] = rng.permutation(rest[4:])
-        scores[b, length:] = rest
-        scores[b, :length] = KINDS[kinds[b % len(kinds)]](rng, length) + 0.0
+        scores[b] = _row(rng, length, kinds[b % len(kinds)])
     return {'SCORES': scores, 'SEQ_LEN': lengths}
 
 
@@ -134,6 +149,12 @@ def cases(seed):
     yield 'first_positions', _case(rng, _lengths(rng), ['early'])
     yield 'all_negative', _case(rng, _lengths(rng), ['negative'])
     yield 'wide_magnitudes', _case(rng, _lengths(rng), ['wide'])
+    # Random values of its own, so that the other cases of a seed stay as they were. Half of the rows have K+1 .. K+8
+    # scores; every second one of these stands before a row of at most K scores.
+    own = np.random.default_rng([seed, 1])
+    lengths = _lengths(own)
+    lengths[::2] = K + 1 + np.arange(B // 2) // 2 % 8
+    yield 'ties_at_the_row_end', _case(own, lengths, ['tied_end'])
     # The workers time the candidate on the last case: every seed has these lengths.
     yield 'timed_lengths', _case(rng, TIMED_LENGTHS, ['normal'])
 
@@ -141,12 +162,17 @@ def cases(seed):
 def numsim_case():
     """A case of its own, not one of cases(): the only one a kernel's author can run, so it must fail the usual
     mistakes (examples/tirx_agent, assert_rejected). Every kind of row at random lengths and at the lengths around 0,
-    K and S. The last row is full: a read past it leaves the buffer."""
+    K and S. The last row is full: a read past it leaves the buffer. In four rows the cut falls among equal scores at the
+    very end; each stands before a row of at most K scores, whose first entry shows a position too many."""
     rng = np.random.default_rng(0)
     lengths = np.array(_lengths(rng))
     lengths[::4] = rng.permutation(EDGES)
     lengths[-1] = S
-    return 'mixed', _case(rng, lengths, list(KINDS))
+    inputs = _case(rng, lengths, [kind for kind in KINDS if kind != 'tied_end'])
+    own = np.random.default_rng([0, 1])
+    for b, length in zip((18, 22, 34, 38), (K + 2, K + 3, K + 7, S - 1)):  # two of 8 'last_bits' and of 8 'wide' rows
+        inputs['SCORES'][b], inputs['SEQ_LEN'][b] = _row(own, length, 'tied_end'), length
+    return 'mixed', inputs
 
 
 def assess(before, after, expected):

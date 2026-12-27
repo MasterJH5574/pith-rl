@@ -12,7 +12,7 @@
   },
   "oracle": {
     "module": "top_k_varlen_reference.py",
-    "cases": ["random_lengths", "ties_at_the_cut", "last_bit_differences", "all_equal", "boundary_lengths", "last_positions", "first_positions", "all_negative", "wide_magnitudes", "timed_lengths"],
+    "cases": ["random_lengths", "ties_at_the_cut", "last_bit_differences", "all_equal", "boundary_lengths", "last_positions", "first_positions", "all_negative", "wide_magnitudes", "ties_at_the_row_end", "timed_lengths"],
     "tolerance": "positions exact; inputs bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "top_k_varlen_reference.py"],

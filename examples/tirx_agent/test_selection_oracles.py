@@ -419,6 +419,9 @@ class TopKVarlenTests(SelectionContract, unittest.TestCase):
         'ties_inside_chunks': ({'ties': 'chunks'}, ['ties_at_the_cut', 'all_equal']),
         'ties_all_kept': ({'ties': 'all'}, ['ties_at_the_cut']),
         'ties_dropped': ({'ties': 'none'}, ['ties_at_the_cut', 'all_equal']),
+        # The equal scores in the incomplete group of 4 at the end of a row are not counted against the cut, so all of
+        # them are chosen (a kernel of a rollout, 5543506.484): the positions too many go into the next row's entries.
+        'ties_of_the_last_group_not_counted': ({'ties': 'last_group'}, ['ties_at_the_row_end']),
         'bf16_ranking': ({'rank': lambda x: x.astype(BF16)}, ['last_bit_differences', 'random_lengths']),
         'fp16_ranking': ({'rank': lambda x: x.astype('float16')}, ['last_bit_differences', 'random_lengths']),
         'low_10_bits_ignored': ({'rank': lambda x: (x.view('int32') & ~1023).view(F32)}, ['last_bit_differences']),
@@ -447,6 +450,10 @@ class TopKVarlenTests(SelectionContract, unittest.TestCase):
                 tied = x[ranked] == x[ranked[most]]
                 chosen = ranked[(np.arange(len(x)) < most) & ~tied] if ties == 'none' else \
                     ranked[(np.arange(len(x)) < most) | tied]
+            elif ties == 'last_group' and most < len(x):
+                last = ranked[most - 1]
+                if last >= len(x) // 4 * 4:
+                    return np.sort(np.append(chosen, last + 1 + np.flatnonzero(x[last + 1:] == x[last])))
             if order == 'position':
                 chosen = np.sort(chosen)
             elif order == 'chunks':
@@ -455,13 +462,16 @@ class TopKVarlenTests(SelectionContract, unittest.TestCase):
 
         def run(state):
             lengths = state['SEQ_LEN'] if length is None else length(state['SEQ_LEN'])
-            out = state['OUT'].copy()
+            out, spilled = state['OUT'].copy(), []
             for b, n in enumerate(lengths):
                 x = state['SCORES'][b, :n]
-                chosen = choose(x if rank is None else rank(x))
+                chosen, more = np.split(choose(x if rank is None else rank(x)), [o.K])
+                spilled.append(more)
                 out[b, :len(chosen)] = chosen
                 if fill is not None:
                     out[b, len(chosen):] = fill
+            for b, more in enumerate(spilled[:-1], 1):
+                out[b, :len(more)] = more
             return {**state, 'OUT': out}
         return run
 
@@ -494,6 +504,17 @@ class TopKVarlenTests(SelectionContract, unittest.TestCase):
                 self.assertGreater((x >= x[out['ties_at_the_cut'][b]].min()).sum(), o.K)
         for b, n in enumerate(state['last_positions']['SEQ_LEN']):
             self.assertEqual(out['last_positions'][b].max(), n - 1)
+        rows = zip(state['ties_at_the_row_end']['SCORES'], state['ties_at_the_row_end']['SEQ_LEN'], out['ties_at_the_row_end'])
+        chosen_ties = set()
+        for x, n, chosen in rows:
+            if n > o.K:  # equal scores up to the row's end, some of them chosen and some not
+                ties = np.flatnonzero(x[:n] == x[n - 1])
+                self.assertEqual(ties.tolist(), list(range(n - len(ties), n)))
+                chosen_ties.add((len(ties), int(np.isin(ties, chosen).sum())))
+        self.assertTrue(all(2 <= ties <= 5 and 1 <= chosen < ties for ties, chosen in chosen_ties), chosen_ties)
+        self.assertGreaterEqual(len(chosen_ties), 6)
+        lengths = state['ties_at_the_row_end']['SEQ_LEN']
+        self.assertEqual(np.unique(lengths[(lengths > o.K) & (lengths <= o.K + 8)]).tolist(), list(range(o.K + 1, o.K + 9)))
         x, n = state['last_bit_differences']['SCORES'][0], state['last_bit_differences']['SEQ_LEN'][0]
         self.assertEqual(len(np.unique(x[:n])), n)
 

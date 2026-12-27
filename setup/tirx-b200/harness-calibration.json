@@ -1355,7 +1355,7 @@
       "requests": 9,
       "worker": "top_k_varlen_worker.py",
       "worker_sha256": "a55a34535e8e134abb204520b9ff894d08cc7c0b95ba567257685bbcde8ca17f",
-      "reference_sha256": "6ff3f9c1d120ce32bba3286adf707e8a6b87bdb87ed94a0536338a7cfa580005",
+      "reference_sha256": "d450e5dc5e30f4de317f4c1cc1b888c5aaa7ebf2520cc43413d31058d1e099d9",
       "timing_backends": [
         "cupti",
         "cupti",
