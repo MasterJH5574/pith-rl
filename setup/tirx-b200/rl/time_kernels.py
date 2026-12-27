@@ -71,7 +71,7 @@ def references():
 
 
 def starts():
-    return [Job(v.id, v.task, get_task(v.task).default_shape, v.source, MORE_REQUESTS.get(v.task, REQUESTS))
+    return [Job(v.id, v.task, v.shape or get_task(v.task).default_shape, v.source, MORE_REQUESTS.get(v.task, REQUESTS))
             for v in start_kernel.variants().values()]
 
 

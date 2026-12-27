@@ -50,14 +50,14 @@ def chosen(names):
     every = variants()
     fastest = {}
     for variant in sorted(every.values(), key=lambda v: v.latency_ms):
-        if 'task_worker.py' in trusted_files(variant.task)[3]:  # as KcoralEvaluator.staged
+        if 'task_worker.py' in trusted_files(variant.task, variant.shape)[3]:  # as KcoralEvaluator.staged
             fastest.setdefault(variant.task, variant)
     picked = [fastest.get(name) or get_variant(name) for name in names] or list(fastest.values())
     return list({variant.id: variant for variant in picked}.values())
 
 
 def judge_files(variant):
-    _, worker, _, files = trusted_files(variant.task)
+    _, worker, _, files = trusted_files(variant.task, variant.shape)
     files = {**files, 'kernel.py': variant.source}
     return worker, files, {**files, **{name: (BASE / name).read_text() for name in (LAUNCHER, STAGED)}}
 

@@ -80,14 +80,15 @@ async def main():
         async with slots:
             try:
                 image = default_image(runtime, variant.task)
-                kept, said = start_steps.find(variant, image, runtime)
+                kept, said = start_steps.find(variant, image, runtime, variant.shape)
                 if kept:
                     print(f"{variant.id}: kept the record made at {said['recorded_at']}, {kept['path']}", flush=True)
                     return True
-                async with make_environment(image, task=variant.task, runtime=runtime, log_dir=args.output / variant.id,
+                async with make_environment(image, task=variant.task, shape=variant.shape, runtime=runtime,
+                                            log_dir=args.output / variant.id,
                                             memory=SANDBOX_MEMORY, workspace_size='4g', command_timeout=PROBE_SECONDS,
                                             start_kernel=variant.sha256, check_reuse=True) as env:
-                    content = await probe(env, variant, start_steps.identity(variant, image, runtime))
+                    content = await probe(env, variant, start_steps.identity(variant, image, runtime, variant.shape))
                 path = start_steps.save(content)
             except Exception as error:  # noqa: BLE001 (the other kernels still get their record)
                 print(f'{variant.id}: NOT recorded: {type(error).__name__}: {str(error)[:800]}', flush=True)
