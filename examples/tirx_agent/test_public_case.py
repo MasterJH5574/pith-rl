@@ -284,6 +284,18 @@ class ParameterNamesTests(unittest.TestCase):
             self.assertTrue(printer.text().startswith('task case c: ' + shown), printer.text())
             self.assertEqual("uses the task's names" in printer.text(), shown != 'MATCH')
 
+    def test_the_integer_inputs_are_named_with_the_verdict(self):
+        buffers = [('X', (2,), 'float32', 'input'), ('CU', (4,), 'int32', 'input'), ('LEN', (64,), 'int32', 'input'),
+                   ('N', (2,), 'int32', 'output')]
+        before = {'X': np.zeros(2, 'float32'), 'CU': np.array([0, 1000, 3048, 4096], 'int32'),
+                  'LEN': np.arange(3, 67, dtype='int32'), 'N': np.zeros(2, 'int32')}
+        case = self.cases.Case('c', buffers, before, lambda after: {'ok': True, 'failed_elements': 0})
+        case.values('k', [('x', (2,), 'float32'), ('cu', (4,), 'int32'), ('n', (64,), 'int32'), ('out', (2,), 'int32')])
+        printer = self.kernel.Printer()
+        self.kernel.compare_case(printer, case, {'out': before['N']})
+        self.assertEqual(printer.text().splitlines()[0],
+                         'task case c (cu = [0, 1000, 3048, 4096], n = int32[64] from 3 to 66): MATCH')
+
     def test_the_parameter_that_differs_is_named(self):
         for params, text in (
                 ([('X', (2, 4), 'float32')], 'it has 1 parameters, the task 2'),

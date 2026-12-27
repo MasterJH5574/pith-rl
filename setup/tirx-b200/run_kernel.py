@@ -119,6 +119,7 @@ class RunError(Exception):
 
 NO_TASK_CASE = ('--task-case works only in a task\'s workspace, when run_kernel.py is run by itself or as the application of '
                 'kcoral_ncu.py, kcoral_nsys.py, kcoral_compute_sanitizer.py or kcoral_iket.py')
+CASE_INTEGERS = 16  # values of an integer input of the task case shown in full; of a longer one, its range
 # The result of a profiler's application on the task case.
 CASE_NOT_COMPARED = ('ran on the task case; the outputs were not compared with its expected values under a profiler '
                      '(run_kernel.py --task-case by itself compares them)')
@@ -771,13 +772,26 @@ def compare_values(printer, name, actual, expected, atol, rtol, part_of=None):
         printer.add(f'  ... {len(bad) - MISMATCHES} more')
 
 
+def case_integers(case):
+    """' (NAME = values, ...)' of the case's integer inputs, under the kernel's names; '' without any. The CPU checks may run
+    on shorter lengths and print those: a time read as the time of those lengths looks far too slow."""
+    np, roles, given = _numpy(), {name: role for name, _, _, role in case.buffers}, []
+    for name, buffer in case.names.items():
+        values = np.asarray(case.before[buffer])
+        if roles[buffer] == 'output' or values.dtype.name not in ('int32', 'uint32', 'int64', 'uint64') or not values.size:
+            continue
+        given.append(f'{name} = {values.tolist()}' if values.size <= CASE_INTEGERS else
+                     f'{name} = {values.dtype.name}{list(values.shape)} from {values.min()} to {values.max()}')
+    return f' ({", ".join(given)})' if given else ''
+
+
 def compare_case(printer, case, outputs):
     """Print the case's verdict on the outputs, then each output's failed elements (public_case.difference), under the
     task's names."""
     report = case.report({case.names[name]: value for name, value in outputs.items()})
     mismatches = report.pop('mismatches', [])
     ok = report.pop('ok')
-    printer.add(f'task case {report.pop("case")}: ' + ('MATCH' if ok else 'MISMATCH'))
+    printer.add(f'task case {report.pop("case")}{case_integers(case)}: ' + ('MATCH' if ok else 'MISMATCH'))
     if ok:
         printer.add('  The task case is a test you can use; evaluate runs other cases.')
     renamed = [f'{buffer} is {name} here' for name, buffer in case.names.items() if name != buffer]
