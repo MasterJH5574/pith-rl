@@ -26,6 +26,12 @@ LOW_PRECISION = {'mxfp8_gemm': 'mxfp8_gemm__start_slow_9dcae04b', 'nvfp4_gemm': 
 SLOW_MEDIAN = {'gqa_varlen_prefill', 'gemm_mlp', 'gqa_prefill_d256', 'gqa_window_attention', 'gdn_decode', 'gdn_verify',
                'kda_decode', 'mxfp8_gemm', 'nvfp4_gemm'}
 WITH_BEST = {'gqa_prefill_d256', 'gqa_window_attention', 'gdn_verify'}
+# Of the tasks above and these, a start may be of another shape than the default one: the rungs of each (task, shape).
+SHAPED = {('attention_residual', None): {'slow', 'median'}, ('attention_residual', 'm2048_k2_h7168'): {'slow', 'median'},
+          ('gemm_bf16_nvfp4', None): {'slow', 'median'}, ('gemm_bf16_nvfp4', 'm128_n17920_k5120'): {'slow', 'median'},
+          ('gemm_bf16_fp8', None): {'slow', 'median', 'best'}, ('paged_gqa_decode', None): {'slow', 'median'},
+          ('paged_gqa_decode', 'b64_hq32_hkv8_d128_p16'): {'slow', 'median', 'best'},
+          ('grouped_gemm', None): {'slow', 'median'}, ('top_k_varlen', None): {'slow'}, ('video_qkv_projection', None): {'slow'}}
 # Tasks with one start too, less far from the reference (LOW_PRECISION's are over 5x): the least start / reference time.
 ONE_START = {'top_k_top_p': ('top_k_top_p__start_slow_22103e2e', 2.5),
              'mla_decode': ('mla_decode__start_slow_d77aa394', 1.5),
@@ -60,7 +66,7 @@ Budget: 180 turns, 131072 context tokens.
 
 class VariantRegistrationTests(unittest.TestCase):
     def test_probe_set_is_three_rungs_of_four_tasks_and_one_control(self):
-        others = {*SLOW_MEDIAN, *ONE_START, *SUCCESSIVE}
+        others = {*SLOW_MEDIAN, *ONE_START, *SUCCESSIVE, *(task for task, _ in SHAPED)}
         variants = {k: v for k, v in start_kernel.variants().items() if v.task not in others}
         self.assertEqual(len(variants), 13)
         self.assertEqual({v.task for v in variants.values()}, PROBE)
@@ -75,6 +81,28 @@ class VariantRegistrationTests(unittest.TestCase):
                 self.assertEqual(set(latency), {'slow', 'median'} | ({'best'} if task in WITH_BEST else set()))
                 self.assertGreater(latency['slow'], 1.5 * latency['median'])
                 self.assertGreater(latency['median'], latency.get('best', 0))
+
+    def test_the_new_tasks_have_their_starts_at_each_shape(self):
+        found = {}
+        for v in start_kernel.variants().values():
+            if v.task in {task for task, _ in SHAPED}:
+                found.setdefault((v.task, v.shape), {})[v.rung] = v.latency_ms
+        self.assertEqual({key: set(rungs) for key, rungs in found.items()}, SHAPED)
+        for key, latency in found.items():
+            with self.subTest(key=key):
+                self.assertGreater(latency['slow'], 1.4 * latency.get('median', 0))
+                self.assertGreater(latency.get('median', 9), 1.4 * latency.get('best', 0))
+                task_id = task_registry.get_task(key[0]).shape(key[1]).task_id
+                self.assertGreater(latency.get('median', latency['slow']), 1.2 * task_registry.calibration(task_id)['reference_ms'])
+
+    def test_a_row_of_another_shape_than_the_start_kernels_is_refused(self):
+        variant = next(v for v in start_kernel.variants().values() if v.shape)
+        row = start_kernel.row(variant.id, 180, 131072)
+        self.assertEqual(row['metadata']['shape'], variant.shape)
+        self.assertIn(start_kernel.task_prompt(variant.task, variant.shape, 180, 131072).split('\n\n')[0], row['prompt'])
+        for shape in (None, 'another'):
+            with self.assertRaisesRegex(ValueError, f'at {variant.shape}'):
+                start_kernel.for_row({**row['metadata'], 'shape': shape})
 
     def test_successive_starts_get_faster(self):
         for task, ids in SUCCESSIVE.items():
@@ -134,8 +162,8 @@ class VariantRegistrationTests(unittest.TestCase):
                 self.assertGreater(variant.latency_ms, 0)
                 # The base task's identity: the same timed shape, so the same oracle, reference,
                 # calibration and timing.
-                self.assertEqual(task_registry.require_runnable(variant.task).task_id,
-                                 task_registry.get_task(variant.task).shape().task_id)
+                self.assertEqual(task_registry.require_runnable(variant.task, variant.shape).task_id,
+                                 task_registry.get_task(variant.task).shape(variant.shape).task_id)
                 self.assertNotIn(variant_id, task_registry.tasks())
 
     def test_kernels_have_no_comments_or_docstrings(self):
@@ -173,7 +201,8 @@ class VariantRegistrationTests(unittest.TestCase):
                 row = json.loads((DATA / f'{variant_id}.jsonl').read_text())
                 self.assertEqual(row, start_kernel.row(variant_id, 180, 131072))
                 self.assertEqual(row['metadata'], {'task': variant.task, 'start_kernel': variant_id,
-                                                   'task_id': task_registry.get_task(variant.task).shape().task_id})
+                                                   **({'shape': variant.shape} if variant.shape else {}),
+                                                   'task_id': task_registry.get_task(variant.task).shape(variant.shape).task_id})
                 # The cohort check of one_step admits the row as its base task's.
                 self.assertEqual(task_registry.row_task_id(row['metadata']), row['metadata']['task_id'])
                 self.assertIs(start_kernel.for_row(row['metadata']), variant)
@@ -208,7 +237,7 @@ class PromptTests(unittest.TestCase):
         for variant_id, variant in start_kernel.variants().items():
             with self.subTest(variant=variant_id):
                 task = task_registry.get_task(variant.task)
-                base = task_registry.task_prompt(variant.task, None, 180, 131072)
+                base = task_registry.task_prompt(variant.task, variant.shape, 180, 131072)
                 prompt = start_kernel.prompt(variant_id, 180, 131072)
                 statement = base[:base.index('\n\nWrite /workspace/kernel.py')]
                 self.assertTrue(prompt.startswith(statement + '\n\n'))
