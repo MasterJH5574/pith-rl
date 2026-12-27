@@ -50,7 +50,7 @@ async def main():
     name = os.environ['RELEASE_ONLY']
     if '--start' in sys.argv:
         from examples.tirx_agent.start_kernel import get_variant
-        v = get_variant(name); source, expect = v.source, {'task': v.task, 'right': 'passes'}
+        v = get_variant(name); source, expect = v.source, {'task': v.task, 'size': v.shape, 'right': 'passes'}
     else:
         folder = HERE / 'cases' / name; source, expect = (folder / 'kernel.py').read_text(), json.loads((folder / 'expect.json').read_text())
         assert hashlib.sha256(source.encode()).hexdigest() == expect['sha256'], 'not the kernel that was recorded'

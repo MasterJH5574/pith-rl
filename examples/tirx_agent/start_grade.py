@@ -109,7 +109,7 @@ def timing_identity(variant, image):
     """{part: digest} of what a timing of this kernel depends on: its bytes and task, the sandbox image that
     builds it, every file the judge runs (the timer, and the oracle for the inputs it is timed on), the
     compiler and the judge's GPU. Digests only, so the file names no path."""
-    files = {**trusted_files(variant.task)[3], **{name: (BASE / name).read_text() for name in JUDGE_FILES}}
+    files = {**trusted_files(variant.task, variant.shape)[3], **{name: (BASE / name).read_text() for name in JUDGE_FILES}}
     return {'sha256': variant.sha256, 'task_id': _task_id(variant), 'image': _digest(image),
             'judge_files': _digest(files), 'judge': _digest([COMPILER, DEVICE])}
 
@@ -123,7 +123,7 @@ def evaluator_identity(variant, image, runtime):
 
 
 def _task_id(variant):
-    return get_task(variant.task).shape().task_id
+    return get_task(variant.task).shape(variant.shape).task_id
 
 
 def correctness_record(variant, report, identity, large_compile):
@@ -260,7 +260,8 @@ async def time_kernel(variant, large_compile, image, runtime, judge_url, directo
     """One timing-only request for the kernel, sent again only while the judge refuses or drops it."""
     from .kcoral_evaluator import (EvaluationInfrastructureError, JudgeWindow, KcoralEvaluator, judge_retry,
                                    judge_wait_seconds)
-    evaluator = KcoralEvaluator(directory, url=judge_url, task=variant.task, image=image, execution_runtime=runtime)
+    evaluator = KcoralEvaluator(directory, url=judge_url, task=variant.task, size=variant.shape, image=image,
+                                execution_runtime=runtime)
     window = JudgeWindow(judge_wait_seconds())
     while True:
         try:
@@ -415,7 +416,7 @@ def configure(config, variant, image, runtime, output, directory=CORRECTNESS, gr
     if variant is None:
         return None, None
     record = {'sha256': variant.sha256, 'used': False, 'reason': None}
-    if 'task_worker.py' not in trusted_files(variant.task)[3]:
+    if 'task_worker.py' not in trusted_files(variant.task, variant.shape)[3]:
         return None, {**record, 'reason': 'the task has no staged measure'}
     now = evaluator_identity(variant, image, runtime)
     record.update(checked_at=correctness['checked_at'],

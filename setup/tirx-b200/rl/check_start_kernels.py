@@ -34,7 +34,7 @@ UNANSWERED_DELAYS = (30, 60, 120)
 
 
 async def evaluate(evaluator, variant, sleep):
-    metadata = {'task_id': get_task(variant.task).shape().task_id}
+    metadata = {'task_id': get_task(variant.task).shape(variant.shape).task_id}
     for delay in (*UNANSWERED_DELAYS, None):
         try:
             return await evaluator(variant.source, metadata)
@@ -87,7 +87,7 @@ async def main():
             directory = args.output / 'evaluations' / variant.id
             directory.mkdir(parents=True, exist_ok=True)
             evaluator = CheckedEvaluator(directory, image, os.environ['TIRX_KCORAL_URL'], task=variant.task,
-                                         execution_runtime=runtime)
+                                         size=variant.shape, execution_runtime=runtime)
             try:
                 return await check(variant, evaluator, start_grade.evaluator_identity(variant, image, runtime),
                                    args.output)

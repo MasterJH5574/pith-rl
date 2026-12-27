@@ -1,6 +1,6 @@
 """Start-kernel task variants: "make this correct kernel faster" episodes of a registered task.
 
-A variant is a dataset row of a base task (its default shape) whose metadata also names the variant
+A variant is a dataset row of a base task (its default shape, or the one its entry names) whose metadata also names the variant
 (``start_kernel``). It keeps the base task's oracle, reference, calibration, timing, sandbox and
 reward; only the prompt and the workspace differ. The episode starts with the variant's kernel at
 /workspace/kernel.py, written by the controller before the first turn as the stub is (kernel_stub.seed),
@@ -42,7 +42,7 @@ import shlex
 import tokenize
 
 from . import kernel_stub
-from .task_registry import BASE, HARNESS_CALIBRATION, UncalibratedTask, get_task, require_runnable, task_prompt
+from .task_registry import BASE, HARNESS_CALIBRATION, UncalibratedTask, get_task, require_runnable, row_shape, task_prompt
 
 DIRECTORY = BASE / 'start-kernels'
 VARIANTS = DIRECTORY / 'variants.json'
@@ -63,6 +63,7 @@ class Variant:
     latency_ms: float
     latency_source: str
     latency_timer: str
+    shape: str | None = None  # a non-default shape's label, as the row names it
 
     @property
     def path(self):
@@ -140,9 +141,11 @@ def variants():
     _check(data.get('schema') == 1, 'schema')
     out = {}
     for key, entry in data['variants'].items():
-        _check(set(entry) == {'task', 'rung', 'sha256', 'latency_ms', 'latency_source', 'latency_timer'},
+        _check(set(entry) - {'shape'} == {'task', 'rung', 'sha256', 'latency_ms', 'latency_source', 'latency_timer'},
                f'{key}: fields {sorted(entry)}')
-        _check(get_task(entry['task'], status='active') is not None, f'{key}: task')
+        task = get_task(entry['task'], status='active')
+        _check(task is not None, f'{key}: task')
+        _check('shape' not in entry or entry['shape'] in set(task.shapes) - {task.default_shape}, f'{key}: shape')
         _check(entry['rung'] in RUNGS, f'{key}: rung {entry["rung"]!r}')
         _check(re.fullmatch(r'[0-9a-f]{64}', entry['sha256']) is not None, f'{key}: sha256')
         _check(key == f"{entry['task']}__start_{entry['rung']}_{entry['sha256'][:8]}", f'{key}: id')
@@ -150,7 +153,7 @@ def variants():
         _check(isinstance(latency, (int, float)) and not isinstance(latency, bool) and math.isfinite(latency)
                and latency > 0, f'{key}: latency_ms')
         variant = Variant(key, entry['task'], entry['rung'], entry['sha256'], float(latency), entry['latency_source'],
-                          entry['latency_timer'])
+                          entry['latency_timer'], entry.get('shape'))
         _check(variant.path.is_file(), f'{key}: missing kernels/{variant.sha256}.py')
         _check(hashlib.sha256(variant.path.read_bytes()).hexdigest() == variant.sha256, f'{key}: kernel bytes')
         out[key] = variant
@@ -176,7 +179,7 @@ def prompt(variant_id, max_turns, max_context):
     write paragraph), the entry, its guide and the budget. Refuses a base prompt not of that layout."""
     variant = get_variant(variant_id)
     task = get_task(variant.task)
-    base = task_prompt(variant.task, None, max_turns, max_context)
+    base = task_prompt(variant.task, variant.shape, max_turns, max_context)
     tail = f'\n\n{write_paragraph(task)}\n\nBudget: {max_turns} turns, {max_context} context tokens.\n'
     if not base.endswith(tail) or base.count(write_paragraph(task)) != 1:
         raise ValueError(f'The {variant.task} prompt does not end with the standard write paragraph and budget line')
@@ -187,13 +190,13 @@ def prompt(variant_id, max_turns, max_context):
 
 def for_row(metadata):
     """The Variant a dataset row names (metadata start_kernel), or None. The row must be the variant's
-    base task at its default shape."""
+    base task at the variant's shape."""
     variant_id = metadata.get(FIELD)
     if variant_id is None:
         return None
     variant = get_variant(variant_id)
-    if metadata.get('task') != variant.task or metadata.get('shape') is not None:
-        raise ValueError(f'Start-kernel variant {variant_id} is of {variant.task} at its default shape')
+    if metadata.get('task') != variant.task or row_shape(metadata) != variant.shape:
+        raise ValueError(f'Start-kernel variant {variant_id} is of {variant.task} at {variant.shape or "its default shape"}')
     return variant
 
 
@@ -220,8 +223,8 @@ def row(variant_id, max_turns, max_context):
     """The dataset row of a variant, as prepare_data writes it."""
     variant = get_variant(variant_id)
     return {'prompt': prompt(variant_id, max_turns, max_context),
-            'metadata': {'task': variant.task, 'task_id': get_task(variant.task).shape().task_id,
-                         FIELD: variant_id}}
+            'metadata': {'task': variant.task, 'task_id': get_task(variant.task).shape(variant.shape).task_id,
+                         **({'shape': variant.shape} if variant.shape else {}), FIELD: variant_id}}
 
 
 # The system text's account of a pass (profiles/provider-neutral-coding.json), and what replaces it here: a pass
