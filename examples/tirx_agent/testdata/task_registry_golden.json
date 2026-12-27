@@ -575,7 +575,7 @@
   "video_qkv_projection": "886f2813b461d25c334168234c2c9f34f8cfd565db34e9cd1f7bea5c25518e06"
  },
  "default_image": {
-  "gemm": "sha256:c3eccc8b0b5b5da5f32e679c1ff7adc9e777a35b88c5781d025e073ba41f451c"
+  "gemm": "sha256:47623b53e4e9783a20a6d41ae9e889633bd5e5c66f1cf6127653b4320ea9615c"
  },
  "default_image_enroot": {
   "gemm": "G"
